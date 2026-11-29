@@ -220,17 +220,46 @@ function readsOnly(text) {
 }
 
 // Splits the text before `index` at ; | newlines { } && and grouping parens outside quotes; a paren right after a
-// name or ] opens a method call and does not split. Returns the simple command up to the reference and, when the
-// reference sits inside a longer quoted string, that string's own text up to it.
+// name or ] opens a method call and does not split. PowerShell here-strings (@'...\n'@ and @"...\n"@) stay open across
+// inner quotes until a line-opening '@ or "@. Returns the simple command up to the reference and, when the reference
+// sits inside a longer quoted string or here-string, that string's own text up to it.
 function referenceContext(command, index) {
   let start = 0
   let quote = ''
+  let here = false
   let quoteStart = -1
   let innerStart = -1
   for (let i = 0; i < index; i++) {
     const ch = command[i]
-    if (quote && ch === quote) { quote = ''; continue }
-    if (!quote && (ch === '"' || ch === "'")) { quote = ch; quoteStart = i; innerStart = i + 1; continue }
+    if (quote && here) {
+      if (ch === '\n' && command[i + 1] === quote && command[i + 2] === '@') {
+        quote = ''
+        here = false
+        i += 2
+        continue
+      }
+    } else if (quote && ch === quote) {
+      quote = ''
+      continue
+    } else if (!quote && ch === '@' && (command[i + 1] === "'" || command[i + 1] === '"')) {
+      let eol = i + 2
+      while (eol < command.length && (command[eol] === ' ' || command[eol] === '\t')) eol++
+      if (command[eol] === '\r') eol++
+      if (command[eol] === '\n') {
+        quote = command[i + 1]
+        here = true
+        quoteStart = i
+        innerStart = Math.min(eol + 1, index)
+        i = eol
+        continue
+      }
+    } else if (!quote && (ch === '"' || ch === "'")) {
+      quote = ch
+      here = false
+      quoteStart = i
+      innerStart = i + 1
+      continue
+    }
     const doubled = ch === '&' && command[i + 1] === '&'
     if (/[;|\r\n{}]/.test(ch) || doubled || (ch === '(' && !/[\w\]]/.test(command[i - 1] || ''))) {
       if (doubled) i++
@@ -238,8 +267,9 @@ function referenceContext(command, index) {
       else start = i + 1
     }
   }
-  return quote ? { outer: command.slice(start, quoteStart), inner: command.slice(innerStart, index) }
-    : { outer: command.slice(start, index), inner: null }
+  return quote
+    ? { outer: command.slice(start, quoteStart), inner: command.slice(innerStart, index), quote, here, quoteStart }
+    : { outer: command.slice(start, index), inner: null, quote: '', here: false, quoteStart: -1 }
 }
 
 // A reference counts unless it only names the file: an argument of a command that reads, copies, writes or searches
@@ -1511,15 +1541,27 @@ function expandingPayload(command) {
   return null
 }
 
-// Inside a quoted string a delete verb is text when the string opens its statement or belongs to a command that only
-// reads or prints it (rg -n '...|rm)', git commit -m '...; rm x'), and a payload in any other string (bash -c '...',
-// cmd /c "..."); $( runs its contents even inside double quotes.
+const PIPED_TO_SHELL = /^\s*\|\s*(?:&\s*)?['"]?(?:[^\s|;'"]*[\\/])?(?:pwsh|powershell|bash|sh|zsh|cmd)(?:\.exe)?\b/i
+
+function closingStringEnd(command, quoteStart, quote, here) {
+  if (here) {
+    const pos = command.indexOf(`\n${quote}@`, quoteStart + 2)
+    return pos < 0 ? command.length : pos + 3
+  }
+  const pos = command.indexOf(quote, quoteStart + 1)
+  return pos < 0 ? command.length : pos + 1
+}
+
+// Inside a quoted string a delete verb is text when the string opens its statement (unless piped into a shell) or
+// belongs to a command that only reads or prints it (rg -n '...|rm)', git commit -m '...; rm x'), and a payload in any
+// other string (bash -c '...', cmd /c "..."); $( runs its contents even inside double quotes.
 function deletesAt(command, match) {
   const [whole, rest] = match
   if (/\s-whatif\b/i.test(rest) || NON_FILE_PROVIDER.test(rest)) return false
   if (command[match.index] === '(' && command[match.index - 1] === '$') return true
-  const { outer, inner } = referenceContext(command, match.index + whole.length - rest.length)
-  const text = inner !== null && (!outer.trim() || (!runsHere(outer) && readsOnly(outer)))
+  const { outer, inner, quote, here, quoteStart } = referenceContext(command, match.index + whole.length - rest.length)
+  const pipedShell = inner !== null && !outer.trim() && PIPED_TO_SHELL.test(command.slice(closingStringEnd(command, quoteStart, quote, here)))
+  const text = inner !== null && ((!outer.trim() && !pipedShell) || (!runsHere(outer) && readsOnly(outer)))
   return !text
 }
 
@@ -2524,7 +2566,13 @@ if (process.argv.includes('--self-test')) {
     [(evaluate({ tool_name: 'Write', tool_input: { file_path: 'D:\\repo\\tools\\bad-pid.ps1', content: '$pId = 1\n' }, cwd: 'D:\\repo' }, io) || '').includes('$PID'),
       'Rule 26 denies Write of .ps1 assigning $pId'],
     [reason('PowerShell', '$env:HOME = "D:/tmp"; $obj = @{ pid = 1 }; $obj.pid = 2; $null = 1; $procId = $PID; "# $pId = 1"') === '',
-      'Rule 26 allows env:, hashtable keys, member access, $null discard, reads and strings']
+      'Rule 26 allows env:, hashtable keys, member access, $null discard, reads and strings'],
+    [reason('PowerShell', "@'\n# Inspect every host's skills\nrm = subprocess.run(['git', 'remote', '-v'])\n'@ | python -") === '',
+      'Rule 16 allows Python variable assignment rm = ... inside @\'...\'@ | python - across inner apostrophes'],
+    [reason('PowerShell', "@'\n# host's\nRemove-Item D:\\x.txt\n'@ | pwsh -NoProfile -Command -").includes('Invoke-ManagedRecycle.ps1'),
+      'Rule 16 still denies delete command inside @\'...\'@ piped to pwsh'],
+    [reason('PowerShell', "@'\nhost's\n'@ ; Remove-Item D:\\x.txt").includes('Invoke-ManagedRecycle.ps1'),
+      'Rule 16 still denies delete command after closing \'@']
   ]
   for (const [ok, label] of checks) {
     if (!ok) {

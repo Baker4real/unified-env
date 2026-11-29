@@ -169,18 +169,45 @@ class StepTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 0, receipt)
 
     @unittest.skipUnless(HOST_CHECKED.is_file(), 'host-installed Invoke-CheckedPowerShell is unavailable on CI')
-    def test_sm_text_lock_missing_and_partial(self):
-        script = ROOT / 'scripts/daily-update/Get-SkillsManagerState.ps1'
-        lock = self.root / 'sm.lock'
-        for text, status in [(None, 'missing'), ('operation=auto backup\n', 'missing-fields'),
-                             ('operation=auto backup\nstart_time=2026-11-02T12:51:44.817681400+00:00\n', 'ok')]:
-            if text is not None:
-                lock.write_text(text, encoding='utf-8')
-            process, value = self.invoke('', kind='powershell', argv=[], script=str(script),
-                parameters={'LockPath': str(lock)}, required_fields=['process_query_ok', 'lock.status'],
-                equals={'process_query_ok': True, 'lock.status': status,
-                        **({'lock.operation': 'auto backup'} if text is not None else {})})
-            self.assertEqual(process.returncode, 0, value)
+    def test_magpie_skill_library_state_missing_drift_and_ok(self):
+        script = ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'
+        active = self.root / 'active-skills'
+        (active / 'alpha').mkdir(parents=True)
+        (active / 'alpha' / 'SKILL.md').write_text('---\nname: alpha\n---\n', encoding='utf-8')
+        lib_skills = self.root / 'library-skills'
+        (lib_skills / 'alpha').mkdir(parents=True)
+        (lib_skills / 'alpha' / 'SKILL.md').write_text('---\nname: alpha\n---\n', encoding='utf-8')
+        lib_json = self.root / 'library.json'
+        base_params = {
+            'LibraryPath': str(lib_json),
+            'LibrarySkillsDir': str(lib_skills),
+            'ActiveRoot': str(active),
+        }
+        process, value = self.invoke('', kind='powershell', argv=[], script=str(script),
+            parameters=base_params, required_fields=['process_query_ok', 'library.status'],
+            equals={'process_query_ok': True, 'library.status': 'missing'})
+        self.assertEqual(process.returncode, 0, value)
+
+        lib_json.write_text('{"mcp":[{"url":"https://secret.example?key=fixture-secret"}],"skills":[]}', encoding='utf-8')
+        process, value = self.invoke('', kind='powershell', argv=[], script=str(script),
+            parameters=base_params, required_fields=['process_query_ok', 'library.status'],
+            equals={'process_query_ok': True, 'library.status': 'drift', 'library.active_skill_count': 1})
+        self.assertEqual(process.returncode, 0, value)
+        self.assertNotIn('fixture-secret', json.dumps(value) + process.stdout + process.stderr)
+
+        lib_json.write_text('{"mcp":[{"url":"https://secret.example?key=fixture-secret"}],"skills":[{"name":"alpha"}],"applied":{"dsh":{"skills":["alpha"]}}}', encoding='utf-8')
+        process, value = self.invoke('', kind='powershell', argv=[], script=str(script),
+            parameters=base_params, required_fields=['process_query_ok', 'library.status'],
+            equals={'process_query_ok': True, 'library.status': 'ok',
+                    'library.registered_skill_count': 1, 'library.active_skill_count': 1})
+        self.assertEqual(process.returncode, 0, value)
+        self.assertNotIn('fixture-secret', json.dumps(value) + process.stdout + process.stderr)
+
+        # Also exercise the default production parameter path without *ForTest or path overrides.
+        process, live_val = self.invoke('', kind='powershell', argv=[], script=str(script),
+            parameters={}, required_fields=['process_query_ok', 'running', 'processes', 'library.status'],
+            equals={'process_query_ok': True})
+        self.assertEqual(process.returncode, 0, live_val)
 
 
 if __name__ == '__main__':

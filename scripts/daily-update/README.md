@@ -88,7 +88,7 @@ StoreMain 保持主包 Store identity；PrimaryRuntime 要求对应 Developer �
 node D:\agents\projects\统一环境\scripts\daily-update\gen-ledger-tsv.cjs <outDir> [ledgerPath]
 ```
 
-默认账本 `D:/Codex/.codex/skills/.downloaded-skills-source-state.json`。
+默认账本 `D:/agents/skills-manager/skills/.downloaded-skills-source-state.json`（兼容入口 `D:/Codex/.codex/skills/.downloaded-skills-source-state.json` 经 junction 解析到同一文件）。
 从 `sources` 导出现役来源，排除已标为 `deleted-by-user` 的来源和没有现役技能的显式空组。`deleted` 历史只用于统计。输出 `<outDir>\ledger-github-sources.tsv`，并打印行数与状态计数。每次执行网络扫描前在本次目录重新生成 TSV。
 
 ## 2. sweep-lsremote.sh(网络只读,约 90 秒)
@@ -179,18 +179,18 @@ plan 在两棵运行时树备份及逐文件哈希一致后才生成；apply 先
 常见 JSON 只读探测与验收经此入口执行。每个 spec 只启动一个进程；PowerShell 分支拼成单次脚本调用，再经过现役 Invoke-CheckedPowerShell 的 Parser/终止错误检查。原生分支禁止 shell 和 agent 执行器，不拼接 shell 字符串。脚本内部的业务完整性仍由其本身及显式谓词负责，不把退出 0 当全面验收。
 
 ~~~powershell
-python scripts/daily-update/daily-update-step.py run --spec <outDir>/sm-step.json --receipt <outDir>/sm-step-receipt.json
+python scripts/daily-update/daily-update-step.py run --spec <outDir>/magpie-library-step.json --receipt <outDir>/magpie-library-step-receipt.json
 ~~~
 
 spec 示例（参数为字典，bool/int/string 保留类型，不放秘密）：
 
 ~~~json
-{"command_id":"sm-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-SkillsManagerState.ps1","parameters":{},"required_fields":["process_query_ok","running","processes","lock.status"],"equals":{"process_query_ok":true},"timeout_seconds":60}
+{"command_id":"magpie-library-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-MagpieSkillLibraryState.ps1","parameters":{},"required_fields":["process_query_ok","running","processes","library.status"],"equals":{"process_query_ok":true},"timeout_seconds":60}
 ~~~
 
 原生 JSON 命令改为 `kind=native` 和 `argv` 字符串数组，例如 runtime-health.py；不与 powershell 的 script/parameters 混用。required_fields 只检查非 null 存在性，false/0 合法；equals 逐字段严格比较类型和值，`ok=false` 不会匹配 true。输出非空且单份 JSON、退出码 0、字段与谓词全部通过才记 ok。字段可用点分路径。receipt 只留 command_id、spec/输出哈希、字节数、退出码、超时和合同结果，不保存命令、原始 stdout/stderr 或配置内容；原始错误需要另走脱敏证据入口。新建收据拒绝覆盖，重试另取文件名，汇总不得把失败收据改成成功。receipt 必须与 spec 推导出的当次 run 一致，跨 run 在执行命令前拒绝；spec 位于其他位置时用 `--run-directory` 显式绑定。此入口只用于同步验收，不负责后台服务生命周期。
 
-SM 探针从文本锁提取 operation/start_time，并列进程名、PID、running 状态；missing/missing-fields/unreadable-or-invalid 必须原样报告，不能把探针成功当锁存在或 SM 正在运行。业务要求锁完整时在 equals 增加 `lock.status=ok`。单步测试中的三项宿主 wrapper 用例在未安装该入口的 CI 上会显式 skip 并注明原因，其余用例照常运行；本机整组运行应无 skip。
+Magpie Library 探针只投影 `library.json` 的 `skills[].name` 与 `applied` 宿主名（不读取 `mcp` 凭据段），核对现役技能登记覆盖率与 `library/skills` 链接可读性，并列出 `magpie`/`magpie-bun` 进程状态；`missing`/`drift`/`unreadable-or-invalid` 原样报告，业务要求零漂移时在 equals 增加 `library.status="ok"`。单步测试中的三项宿主 wrapper 用例在未安装该入口的 CI 上会显式 skip 并注明原因，其余用例照常运行；本机整组运行应无 skip。
 
 ## 10. 恢复索引（定位后复用现有 reader）
 

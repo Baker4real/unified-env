@@ -97,6 +97,7 @@ foreach ($case in $denyCases) {
 $allowCases = @(
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "rg -n foo D:\agents\projects\home-network -g '*.js'" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'git status --short' } }; cwd = 'D:\agents\projects\misc' },
+    @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "@'`n# Inspect host's skills`nrm = subprocess.run(['git', 'remote', '-v'])`n'@ | python -" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'edit_file'; args = @{ Path = 'D:\agents\projects\home-network\AGENTS.md'; Target = 'a'; Replacement = 'b' } }; cwd = 'D:\agents\projects\misc' }
 )
 foreach ($case in $allowCases) {

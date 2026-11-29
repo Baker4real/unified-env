@@ -149,6 +149,16 @@ function runSelfTest() {
       'allow'
     ],
     [
+      'allow python here-string with apostrophe and rm variable assignment',
+      { toolCall: { name: 'run_command', args: { CommandLine: "@'\n# Inspect host's skills\nrm = 1\n'@ | python -" } }, cwd: 'D:\\repo' },
+      'allow'
+    ],
+    [
+      'deny here-string delete piped to pwsh',
+      { toolCall: { name: 'run_command', args: { CommandLine: "@'\n# host's\nRemove-Item D:\\x.txt\n'@ | pwsh -NoProfile -Command -" } }, cwd: 'D:\\repo' },
+      'deny'
+    ],
+    [
       'allow unknown tool',
       { toolCall: { name: 'read_file', args: { Path: 'D:\\agents\\projects\\home-network\\AGENTS.md' } }, cwd: 'D:\\repo' },
       'allow'
