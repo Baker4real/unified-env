@@ -34,10 +34,11 @@ function Invoke-PublicCli {
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(15000)) {
+        # Under 4-way concurrent diagnostics on 2-4 vCPU CI runners, cold-loading Roslyn in Add-Type can exceed 15s.
+        if (-not $process.WaitForExit(45000)) {
             $process.Kill($true)
             $null = $process.WaitForExit(5000)
-            throw 'Public CLI exceeded its 15-second test timeout.'
+            throw 'Public CLI exceeded its 45-second test timeout.'
         }
         # An inherited-handle fixture may also hold this controller's capture pipes.
         # Observe CLI exit and reclaim only its handshaken worker before draining them.

@@ -59,7 +59,18 @@ function Format-DiagnosticsFailure($Result) {
     try {
         $report = $Result.stdout | ConvertFrom-Json -ErrorAction Stop
         foreach ($suite in @($report.suites | Where-Object status -eq 'failed')) {
-            $detail = if ($suite.evidence) { Get-Content -LiteralPath $suite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop | ConvertTo-Json -Depth 20 -Compress } else { 'no JSON evidence' }
+            if ($suite.evidence) {
+                $evObj = Get-Content -LiteralPath $suite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
+                if ($null -ne $evObj.PSObject.Properties['results']) {
+                    $failedItems = @($evObj.results | Where-Object status -eq 'failed')
+                    if ($failedItems.Count -gt 0) {
+                        $lines.Add('failed cases in ' + $suite.name + ': ' + (Get-Excerpt ($failedItems | ConvertTo-Json -Depth 10 -Compress)))
+                    }
+                }
+                $detail = $evObj | ConvertTo-Json -Depth 20 -Compress
+            } else {
+                $detail = 'no JSON evidence'
+            }
             $lines.Add('failed suite ' + $suite.name + ': ' + (Get-Excerpt $detail))
         }
     }
