@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$SkipScale
+    [switch]$SkipScale,
+    [switch]$SkipBaseline
 )
 
 Set-StrictMode -Version Latest
@@ -14,11 +15,14 @@ $ErrorActionPreference = 'Stop'
 # 3. Invoke-CodexSafeTreeDeleteQuarantine — session cache, IdentityMismatch, cleanup
 # 4. Observable Apply success / rejection, not SessionHashCache internals
 # -SkipScale skips the 1k/10k Apply wall-clock slices.
+# -SkipBaseline / CODEX_SKIP_SCALE_BASELINE=1 keeps 1k/10k production reuse slices and reuses frozen 10k baseline metrics.
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
 $libraryPath = Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1'
+$frozenScale10000Path = Join-Path $projectRoot 'reports\safe-tree-delete-issue32-20260819\scale-10000.json'
+$effectiveSkipBaseline = [bool]$SkipBaseline -or ([string]$env:CODEX_SKIP_SCALE_BASELINE -ceq '1')
 $evidenceHome = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'hashreuse'
 $fixtureRoot = Join-Path $evidenceHome ('fixtures-{0}' -f ([guid]::NewGuid().ToString('N')))
 $targetPath = Join-Path $fixtureRoot 'candidate'
@@ -415,7 +419,34 @@ try {
     Assert-True (-not $afterApply.Hit) 'Apply 正常完成时必须清理 SessionHashCache'
     Assert-True ([IO.Directory]::Exists([string]$applyResult.quarantinePath)) 'Apply 成功后 quarantine 必须存在'
     Assert-True (-not [IO.Directory]::Exists($targetPath)) 'Apply 成功后原目标必须移走'
-    Remove-TestTree -Path ([string]$applyResult.quarantinePath)
+    $fixturePurge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$applyResult.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$applyResult.transactionSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($fixturePurge.purged -eq $true) 'fixture Apply 后 Purge 清理必须成功'
+
+    [void][IO.Directory]::CreateDirectory($nestedPath)
+    [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
+    [IO.File]::WriteAllBytes($childPath, $childBytes)
+    $noReuseFixturePlan = New-CodexSafeTreeDeletePlan `
+        -TargetPath $targetPath `
+        -CapabilityRoot $fixtureRoot `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    $noReuseFixtureApply = Invoke-CodexSafeTreeDeleteQuarantine `
+        -PlanPath ([string]$noReuseFixturePlan.planPath) `
+        -ApprovedPlanSha256 ([string]$noReuseFixturePlan.planSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot `
+        -DisableApplyHashReuseForTest
+    Assert-True ($noReuseFixtureApply.quarantined -eq $true) 'DisableApplyHashReuseForTest 小夹具路径必须仍可成功隔离'
+    $noReuseFixturePurge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$noReuseFixtureApply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$noReuseFixtureApply.transactionSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($noReuseFixturePurge.purged -eq $true) 'DisableApplyHashReuseForTest 小夹具清理必须成功'
 
     [void][IO.Directory]::CreateDirectory($nestedPath)
     [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
@@ -499,7 +530,12 @@ try {
         (Join-Path $evidenceHome 'scale-1000.json'),
         ($scale1000Record | ConvertTo-Json -Depth 6),
         [Text.UTF8Encoding]::new($false))
-    Remove-TestTree -Path ([string]$scale1000Apply.quarantinePath)
+    $scale1000Purge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$scale1000Apply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$scale1000Apply.transactionSha256) `
+        -PolicyPath $scale1000PolicyPath `
+        -EvidenceRoot $scale1000EvidenceRoot
+    Assert-True ($scale1000Purge.purged -eq $true) '1000 文件清理 Purge 必须成功'
 
     Write-Stage -Name 'scale-create-reuse'
     [void][IO.Directory]::CreateDirectory($scale10000Root)
@@ -512,17 +548,9 @@ try {
         -DeniedPath $scale10000EvidenceRoot `
         -Id 'apply-hash-reuse-scale-10000'
     $scale10000 = New-ScaleTree -Path $scale10000ReuseTarget -FileCount 10000 -BytesPerFile 4096
-    Write-Stage -Name 'scale-create-baseline'
-    [void](New-ScaleTree -Path $scale10000BaselineTarget -FileCount 10000 -BytesPerFile 4096)
     Write-Stage -Name 'scale-plan-reuse'
     $reusePlan = New-CodexSafeTreeDeletePlan `
         -TargetPath $scale10000ReuseTarget `
-        -CapabilityRoot $scale10000Root `
-        -PolicyPath $scale10000PolicyPath `
-        -EvidenceRoot $scale10000EvidenceRoot
-    Write-Stage -Name 'scale-plan-baseline'
-    $baselinePlan = New-CodexSafeTreeDeletePlan `
-        -TargetPath $scale10000BaselineTarget `
         -CapabilityRoot $scale10000Root `
         -PolicyPath $scale10000PolicyPath `
         -EvidenceRoot $scale10000EvidenceRoot
@@ -532,28 +560,62 @@ try {
         -ApprovedPlanSha256 ([string]$reusePlan.planSha256) `
         -PolicyPath $scale10000PolicyPath `
         -EvidenceRoot $scale10000EvidenceRoot
-    Write-Stage -Name 'scale-apply-baseline'
-    $baselineApply = Invoke-CodexSafeTreeDeleteQuarantine `
-        -PlanPath ([string]$baselinePlan.planPath) `
-        -ApprovedPlanSha256 ([string]$baselinePlan.planSha256) `
-        -PolicyPath $scale10000PolicyPath `
-        -EvidenceRoot $scale10000EvidenceRoot `
-        -DisableApplyHashReuseForTest
     Assert-True ($reuseApply.quarantined -eq $true) '10k 文件 Apply（复用）必须成功'
-    Assert-True ($baselineApply.quarantined -eq $true) '10k 文件 Apply（无复用 baseline）必须成功'
+
+    $baselineReused = $false
+    if ($effectiveSkipBaseline) {
+        Assert-True ([IO.File]::Exists($frozenScale10000Path)) (
+            'SkipBaseline 必须能读到冻结 snapshot 中的 issue32 scale-10000.json'
+        )
+        $frozenScale10000 = Get-Content -Raw -LiteralPath $frozenScale10000Path |
+            ConvertFrom-Json -Depth 32 -DateKind String -ErrorAction Stop
+        Assert-True ([int]$frozenScale10000.fileCount -eq 10000) '冻结 issue32 baseline fileCount 必须是 10000'
+        Assert-True ([int]$frozenScale10000.bytesPerFile -eq 4096) '冻结 issue32 baseline bytesPerFile 必须是 4096'
+        Assert-True ([long]$frozenScale10000.baselineElapsedMs -gt 0) '冻结 issue32 baselineElapsedMs 必须为正'
+        Assert-True ([long]$frozenScale10000.baselineBytesHashed -gt 0) '冻结 issue32 baselineBytesHashed 必须为正'
+        $baselineElapsedMsValue = [long]$frozenScale10000.baselineElapsedMs
+        $baselineBytesHashedValue = [long]$frozenScale10000.baselineBytesHashed
+        $baselineReused = $true
+        Write-Stage -Name 'scale-baseline-reused'
+    } else {
+        Write-Stage -Name 'scale-create-baseline'
+        [void](New-ScaleTree -Path $scale10000BaselineTarget -FileCount 10000 -BytesPerFile 4096)
+        Write-Stage -Name 'scale-plan-baseline'
+        $baselinePlan = New-CodexSafeTreeDeletePlan `
+            -TargetPath $scale10000BaselineTarget `
+            -CapabilityRoot $scale10000Root `
+            -PolicyPath $scale10000PolicyPath `
+            -EvidenceRoot $scale10000EvidenceRoot
+        Write-Stage -Name 'scale-apply-baseline'
+        $baselineApply = Invoke-CodexSafeTreeDeleteQuarantine `
+            -PlanPath ([string]$baselinePlan.planPath) `
+            -ApprovedPlanSha256 ([string]$baselinePlan.planSha256) `
+            -PolicyPath $scale10000PolicyPath `
+            -EvidenceRoot $scale10000EvidenceRoot `
+            -DisableApplyHashReuseForTest
+        Assert-True ($baselineApply.quarantined -eq $true) '10k 文件 Apply（无复用 baseline）必须成功'
+        $baselineElapsedMsValue = [long]$baselineApply.metrics.elapsedMs
+        $baselineBytesHashedValue = [long]$baselineApply.metrics.bytesHashed
+    }
+
     Write-Stage -Name 'scale-record'
     $reuseMs = [double]$reuseApply.metrics.elapsedMs
-    $baselineMs = [double]$baselineApply.metrics.elapsedMs
+    $baselineMs = [double]$baselineElapsedMsValue
     $speedup = if ($reuseMs -gt 0) { $baselineMs / $reuseMs } else { 0 }
     $scale10000Record = [pscustomobject][ordered]@{
         artifactType = 'env-governance.codex-safe-tree-delete-issue32-scale-10000'
         fileCount = 10000
         bytesPerFile = 4096
-        method = 'two sibling 10k trees; Apply with SessionHashCache vs -DisableApplyHashReuseForTest'
+        baselineReused = [bool]$baselineReused
+        method = $(if ($baselineReused) {
+            '10k x 4KB production Apply with SessionHashCache; baseline reused from frozen reports/safe-tree-delete-issue32-20260819/scale-10000.json'
+        } else {
+            'two sibling 10k trees; Apply with SessionHashCache vs -DisableApplyHashReuseForTest'
+        })
         reuseElapsedMs = [long]$reuseApply.metrics.elapsedMs
-        baselineElapsedMs = [long]$baselineApply.metrics.elapsedMs
+        baselineElapsedMs = [long]$baselineElapsedMsValue
         reuseBytesHashed = [long]$reuseApply.metrics.bytesHashed
-        baselineBytesHashed = [long]$baselineApply.metrics.bytesHashed
+        baselineBytesHashed = [long]$baselineBytesHashedValue
         speedup = [Math]::Round($speedup, 3)
         targetRange = '1.5-2x vs no-reuse baseline'
         metTarget = ($speedup -ge 1.5)
@@ -563,15 +625,28 @@ try {
         ($scale10000Record | ConvertTo-Json -Depth 6),
         [Text.UTF8Encoding]::new($false))
     Write-Stage -Name 'scale-cleanup-reuse'
-    Remove-TestTree -Path ([string]$reuseApply.quarantinePath)
-    Write-Stage -Name 'scale-cleanup-baseline'
-    Remove-TestTree -Path ([string]$baselineApply.quarantinePath)
+    $reuseCleanupPurge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$reuseApply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$reuseApply.transactionSha256) `
+        -PolicyPath $scale10000PolicyPath `
+        -EvidenceRoot $scale10000EvidenceRoot
+    Assert-True ($reuseCleanupPurge.purged -eq $true) '10k reuse quarantine 清理 Purge 必须成功'
+    if (-not $baselineReused -and $null -ne $baselineApply) {
+        Write-Stage -Name 'scale-cleanup-baseline'
+        $baselineCleanupPurge = Invoke-CodexSafeTreeDeletePurge `
+            -TransactionPath ([string]$baselineApply.transactionPath) `
+            -ApprovedTransactionSha256 ([string]$baselineApply.transactionSha256) `
+            -PolicyPath $scale10000PolicyPath `
+            -EvidenceRoot $scale10000EvidenceRoot
+        Assert-True ($baselineCleanupPurge.purged -eq $true) '10k baseline quarantine 清理 Purge 必须成功'
+    }
 
     Write-Stage -Name 'done'
     [pscustomobject][ordered]@{
         ok = $true
         suite = 'CodexSafeTreeDeleteHashReuse'
         skipScale = $false
+        baselineReused = [bool]$baselineReused
         scale1000ElapsedMs = [long]$scale1000Apply.metrics.elapsedMs
         scale10000Speedup = $scale10000Record.speedup
         scale10000MetTarget = [bool]$scale10000Record.metTarget

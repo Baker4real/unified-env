@@ -9,6 +9,14 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if (-not $SmokeOnly -and
+    -not $SkipBenchmark -and
+    -not $PSBoundParameters.ContainsKey('EvidenceHome') -and
+    -not $PSBoundParameters.ContainsKey('SampleCount') -and
+    ([string]$env:CODEX_SKIP_SCALE_BASELINE -ceq '1')) {
+    $SmokeOnly = $true
+}
+
 # Seams under test (GitHub #40 / ParallelismDegreeBenchmark):
 # 1. ParallelPurgeCoordinator — constructor-injected allowedRoot + FileSystemCapabilities; Purge() on fixture trees only
 # 2. FileSystemCapabilities.RecommendParallel + RecommendedMaxParallelism — one capabilities object per DOP 1/2/4/8/16
@@ -466,7 +474,66 @@ $smokeRecord = [ordered]@{
 }
 Write-JsonFile -LiteralPath (Join-Path $evidenceHome 'smoke.json') -Value $smokeRecord
 
+function Assert-FileSystemCapabilitiesContract {
+    param(
+        [int]$MeasuredSmallPeak = 2,
+        [int]$MeasuredMediumPeak = 2,
+        [int]$MeasuredLargePeak = 2
+    )
+    $defaultOpt = [CodexSafeTreeDelete.FileSystemCapabilities]::FromDetection('NTFS', $false, $true)
+    $detectedVal = [int]$defaultOpt.RecommendedMaxParallelism
+    Assert-True ($defaultOpt.RecommendParallel -eq $true) 'NTFS 本地 FromDetection 必须仍推荐并行'
+    Assert-True ($defaultOpt.RecommendedMaxParallelism -eq 2) (
+        "FromDetection optimize 必须等于 #40 复测钉定的 2（本机实测小文件峰值 DOP=$MeasuredSmallPeak 仅记录，不作合同），实际为 $detectedVal"
+    )
+    $fatCapsCheck = [CodexSafeTreeDelete.FileSystemCapabilities]::FromDetection('FAT32', $false, $false)
+    $netCapsCheck = [CodexSafeTreeDelete.FileSystemCapabilities]::FromDetection('NTFS', $true, $true)
+    Assert-True ($fatCapsCheck.RecommendParallel -eq $false) 'FAT32 RecommendParallel 必须仍为 false'
+    Assert-True ($fatCapsCheck.RecommendedMaxParallelism -eq 1) 'FAT32 RecommendedMaxParallelism 必须仍为 1'
+    Assert-True ($netCapsCheck.RecommendParallel -eq $false) '网络卷 RecommendParallel 必须仍为 false'
+    Assert-True ($netCapsCheck.RecommendedMaxParallelism -eq 1) '网络卷 RecommendedMaxParallelism 必须仍为 1'
+    $recType = [CodexSafeTreeDelete.FileSystemCapabilities]
+    Assert-True ($null -ne $recType.GetMethod('RecommendOptimizeMaxParallelism')) '必须有 RecommendOptimizeMaxParallelism'
+    Assert-True ($null -ne $recType.GetMethod('RecommendMaxParallelismForTypicalFileBytes')) '必须有 RecommendMaxParallelismForTypicalFileBytes'
+    Assert-True (
+        [CodexSafeTreeDelete.FileSystemCapabilities]::RecommendOptimizeMaxParallelism() -eq 2
+    ) "典型小文件推荐必须是 #40 复测钉定的 2（本机实测 $MeasuredSmallPeak 仅记录）"
+    Assert-True (
+        [CodexSafeTreeDelete.FileSystemCapabilities]::RecommendMaxParallelismForTypicalFileBytes(1024) -eq 2
+    ) "1KB 必须推荐 #40 复测钉定的 2（本机实测 $MeasuredSmallPeak 仅记录）"
+    Assert-True (
+        [CodexSafeTreeDelete.FileSystemCapabilities]::RecommendMaxParallelismForTypicalFileBytes(10240) -eq 2
+    ) "10KB 必须推荐 #40 复测钉定的 2（本机实测 $MeasuredMediumPeak 仅记录）"
+    Assert-True (
+        [CodexSafeTreeDelete.FileSystemCapabilities]::RecommendMaxParallelismForTypicalFileBytes(1048576) -eq 2
+    ) "1MB 必须推荐 #40 复测钉定的 2（本机实测 $MeasuredLargePeak 仅记录）"
+}
+
+$defaultSmokeTree = Join-Path $workRoot 'smoke-default-tree'
+$defaultSmokeJournal = Join-Path $workRoot 'smoke-default-journal'
+Remove-FixtureFilesThenEmptyDirs -LiteralPath $defaultSmokeTree | Out-Null
+Remove-FixtureFilesThenEmptyDirs -LiteralPath $defaultSmokeJournal | Out-Null
+[void][IO.Directory]::CreateDirectory($defaultSmokeJournal)
+$defaultSmokeCreated = [CodexSafeTreeDeleteIssue40.FixtureTrees]::CreateTree($defaultSmokeTree, 32, 64, 32)
+Assert-True ($defaultSmokeCreated -eq 32) "默认 DOP smoke 树必须写出 32 个文件，实际为 $defaultSmokeCreated"
+$defaultSmokeCaps = [CodexSafeTreeDelete.FileSystemCapabilities]::FromDetection('NTFS', $false, $true)
+$defaultSmokeCoordinator = [CodexSafeTreeDelete.ParallelPurgeCoordinator]::new(
+    $defaultSmokeTree,
+    $defaultSmokeJournal,
+    $evidenceHome,
+    $defaultSmokeCaps)
+try {
+    Assert-True ($defaultSmokeCoordinator.MaxDegreeOfParallelism -eq 2) '默认 NTFS FromDetection 实例 MaxDegreeOfParallelism 必须是 2'
+    $defaultSmokeResult = $defaultSmokeCoordinator.Purge()
+} finally {
+    $defaultSmokeCoordinator.Dispose()
+}
+Assert-True ($defaultSmokeResult.DeletedCount -eq 32) '默认 DOP=2 smoke Purge 必须删掉 32 个文件'
+Assert-True ($defaultSmokeResult.FailedCount -eq 0) '默认 DOP=2 smoke Purge 不得失败'
+Remove-FixtureFilesThenEmptyDirs -LiteralPath $defaultSmokeTree | Out-Null
+
 if ($SmokeOnly) {
+    Assert-FileSystemCapabilitiesContract
     Assert-FrozenIssue40EvidenceUnchanged
     [pscustomobject][ordered]@{
         ok = $true

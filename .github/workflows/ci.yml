@@ -11,30 +11,31 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # On main a run in progress always finishes; GitHub keeps one pending run per group, so a newer push replaces
-  # only the pending one. Cancelling in-progress main runs left most pushes without a result when the safe-delete
-  # fixtures were a single ~90-minute job.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Pull requests cancel superseded runs on the same PR ref; pushes on main and manual dispatches use unique groups
+  # so rapid pushes on main never cancel queued runs with zero executed jobs.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CI_PROJECT_ROOT: D:\agents\projects\统一环境
 
 jobs:
-  # A push or pull request that changes only docs/**/*.md skips the safe-delete-fixtures job. Any other event, the
-  # first push of a branch, or a diff that cannot be computed runs every job.
+  # A push or pull request that changes only docs/**/*.md skips the safe-delete-fixtures job. Routine pushes/PRs that do
+  # not touch safe-tree-delete or host-safety libraries/scale suites reuse frozen 10k slow baselines while still running
+  # every 10k production path. Any other event, first branch push, or uncomputable diff runs everything in full.
   changes:
     name: Changed paths
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      skip_scale_baseline: ${{ steps.classify.outputs.skip_scale_baseline }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Classify the changed paths
+      - name: Classify changed paths and reject UTF-8 BOM
         id: classify
         shell: bash
         env:
@@ -44,102 +45,61 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          set -euo pipefail
           range=
           case "$EVENT" in
             push) [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ] && range="$PUSH_BEFORE..$PUSH_AFTER" ;;
-            pull_request) range="$PR_BASE...$PR_HEAD" ;;
+            pull_request) [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] && range="$PR_BASE...$PR_HEAD" ;;
           esac
           docs_only=false
+          skip_scale_baseline=false
           files=
           if [ -n "$range" ] && files=$(git -c core.quotePath=false diff --name-only "$range" --) && [ -n "$files" ]; then
             if ! grep -qvE '^docs/.+\.md$' <<<"$files"; then docs_only=true; fi
+            if ! grep -qE '^(scripts/lib/Codex(SafeTreeDelete|HostSafety)|scripts/[Ii]nvoke-[Cc]odex-[Ss]afe-[Tt]ree-[Dd]elete|scripts/Invoke-CodexSafeTreeDelete|tests/Test-CodexSafeTreeDelete(HashReuse|PurgeHashReuse|PurgeBatch|Phase1Integration|Phase3Integration|ParallelismBenchmark)\.ps1$|reports/safe-tree-delete-issue(32|33|36|37|40|42)-)' <<<"$files"; then
+              skip_scale_baseline=true
+            fi
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "range: ${range:-none}; docs_only=$docs_only"
+          echo "skip_scale_baseline=$skip_scale_baseline" >> "$GITHUB_OUTPUT"
+          echo "range: ${range:-none}; docs_only=$docs_only; skip_scale_baseline=$skip_scale_baseline"
           sed -n '1,50p' <<<"$files"
 
-  module-boundaries:
-    name: Module boundaries
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
+          bom_range="${range:-HEAD~1..HEAD}"
+          python3 - "$bom_range" <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.19.0'
-
-      - name: Prepare canonical project path
-        shell: pwsh
-        run: |
-          $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
-          New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
-          New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force |
-            Copy-Item -Destination $env:CI_PROJECT_ROOT -Recurse -Force
-
-      - name: Validate ownership and interfaces
-        shell: pwsh
-        run: |
-          Set-Location -LiteralPath $env:CI_PROJECT_ROOT
-          node .\tests\Test-ModuleBoundaries.cjs
-          $testExit = $LASTEXITCODE
-          if ($testExit -ne 0) { exit $testExit }
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-
-      - name: Verify read-only Codex config checker
-        shell: pwsh
-        working-directory: ${{ env.CI_PROJECT_ROOT }}
-        run: |
-          python -B tests/Test-CodexConfig.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Reject UTF-8 BOM in changed text files
-        shell: pwsh
-        working-directory: ${{ env.CI_PROJECT_ROOT }}
-        env:
-          EVENT: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          $range = $null
-          if ($env:EVENT -eq 'push' -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -ne '0000000000000000000000000000000000000000') {
-            $range = "$($env:PUSH_BEFORE)..$($env:PUSH_AFTER)"
-          } elseif ($env:EVENT -eq 'pull_request' -and $env:PR_BASE -and $env:PR_HEAD) {
-            $range = "$($env:PR_BASE)...$($env:PR_HEAD)"
-          } else {
-            $range = 'HEAD~1..HEAD'
-          }
-          $changed = @(& git -c core.quotePath=false diff --name-only --diff-filter=ACMR $range -- 2>$null | Where-Object { $_ -match '\.(?:ps1|psm1|py|json|md|mjs|cjs)$' })
-          $bad = @()
-          foreach ($rel in $changed) {
-            $full = Join-Path $env:CI_PROJECT_ROOT $rel
-            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
-            $fs = [IO.File]::OpenRead($full)
-            try {
-              $buf = New-Object byte[] 3
-              $n = $fs.Read($buf, 0, 3)
-              if ($n -eq 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { $bad += $rel }
-            } finally { $fs.Dispose() }
-          }
-          if ($bad.Count -gt 0) {
-            Write-Error ("UTF-8 BOM rejected in changed file(s): " + ($bad -join ', '))
-            exit 1
-          }
-          Write-Output ("BOM check passed on $($changed.Count) changed text file(s) ($range)")
+          diff_range = sys.argv[1]
+          proc = subprocess.run(
+              ['git', '-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=ACMR', diff_range, '--'],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          pattern = re.compile(r'\.(?:ps1|psm1|py|json|md|mjs|cjs)$', re.IGNORECASE)
+          changed = [line for line in proc.stdout.splitlines() if pattern.search(line)]
+          bad = []
+          for rel in changed:
+              p = pathlib.Path(rel)
+              if p.is_file() and p.read_bytes()[:3] == b'\xef\xbb\xbf':
+                  bad.append(rel)
+          if bad:
+              print('UTF-8 BOM rejected in changed file(s): ' + ', '.join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f'BOM check passed on {len(changed)} changed text file(s) ({diff_range})')
+          PY
 
   fixtures:
     name: ${{ matrix.name || format('{0} fixtures', matrix.module) }}
+    needs: changes
     runs-on: windows-latest
-    # Per-suite timings put the slowest shard near 9 minutes on the slowest runners seen; 30 stops a hung suite early.
+    # Per-suite timings put the slowest shard near 4 minutes after sharding/parallelism; 30 stops a hung suite early.
     timeout-minutes: 30
+    env:
+      CODEX_SKIP_SCALE_BASELINE: ${{ needs.changes.outputs.skip_scale_baseline == 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -151,20 +111,24 @@ jobs:
           - module: skill-supply-chain
             profile: fixture
           # The host-safety fixture suites split by name into shards across two jobs. The 10k-file scale suites take
-          # most of the time, so each runs in its own heavy shard; rest A-M takes Test-CodexSafeTreeDelete.ps1 and
-          # Test-CodexSafeTreeDelete[A-M]*.ps1 except HashReuse. Those six shards make up the safe-delete-fixtures job
-          # below. rest, here, skips the heavy suites and those names, so a new suite lands in exactly one shard. Edit a
-          # heavy shard's only pattern and both rest patterns together. A heavy pattern that matches no suite fails its
-          # job, so renaming a scale suite cannot drop it silently. rest stays in this job, which a docs-only change
-          # still runs, because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1 reads docs/specs.
+          # most of the time, so each runs in its own heavy shard; rest A-C and rest D-M take Test-CodexSafeTreeDelete.ps1
+          # and Test-CodexSafeTreeDelete[A-M]*.ps1 except HashReuse. Those seven shards make up the safe-delete-fixtures
+          # job below. rest, here, skips the heavy suites and those names, so a new suite lands in exactly one shard.
+          # rest stays in this job, which a docs-only change still runs, because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1
+          # reads docs/specs.
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (rest)
             skip: '^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration|[A-M]\w*)?\.ps1$'
-          # Host diagnostics finish in minutes; a separate job keeps their feedback off the long safe-delete shards.
+          # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish in ~2 minutes.
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics
+            only: '^Test-HostDiagnostics\.ps1$'
+          - module: host-safety
+            profile: diagnostics
+            name: host-safety diagnostics (remote)
+            skip: '^Test-HostDiagnostics\.ps1$'
     steps:
       - uses: actions/checkout@v6
 
@@ -173,9 +137,15 @@ jobs:
           node-version: '24.19.0'
 
       - uses: actions/setup-python@v6
-        if: matrix.module == 'skill-supply-chain' || matrix.module == 'host-safety'
+        if: matrix.module == 'skill-supply-chain' || matrix.profile == 'diagnostics'
         with:
           python-version: '3.15'
+
+      - uses: actions/cache@v6
+        if: matrix.module == 'skill-supply-chain'
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
 
       - name: Prepare canonical project path
         shell: pwsh
@@ -183,15 +153,16 @@ jobs:
           $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
           New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
           New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force |
-            Copy-Item -Destination $env:CI_PROJECT_ROOT -Recurse -Force
+          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
 
       - name: Prepare managed Python runtime
         if: matrix.module == 'skill-supply-chain'
         shell: pwsh
         run: |
           $sourcePython = Join-Path $env:pythonLocation 'python.exe'
-          & $sourcePython -I -m pip install 'PyYAML==6.0.3'
+          & $sourcePython -I -m pip install --disable-pip-version-check --no-input 'PyYAML==6.0.3'
           $pipExit = $LASTEXITCODE
           if ($pipExit -ne 0) { exit $pipExit }
 
@@ -199,8 +170,9 @@ jobs:
           $managedToolsRoot = Split-Path -Parent $managedPythonRoot
           New-Item -ItemType Directory -Path $managedToolsRoot -Force | Out-Null
           New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:pythonLocation -Force |
-            Copy-Item -Destination $managedPythonRoot -Recurse -Force
+          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
 
           $managedPython = Join-Path $managedPythonRoot 'python.exe'
           & $managedPython -I -c 'import yaml; assert callable(yaml.safe_load)'
@@ -223,6 +195,7 @@ jobs:
 
   python-node-fixtures:
     name: Python and Node fixtures
+    needs: changes
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -236,28 +209,35 @@ jobs:
         with:
           python-version: '3.15'
 
+      - uses: actions/cache@v6
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
+
       - name: Prepare canonical project path
         shell: pwsh
         run: |
           $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
           New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
           New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force |
-            Copy-Item -Destination $env:CI_PROJECT_ROOT -Recurse -Force
+          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
 
       # The tests pin the managed Python and pwsh entrypoints and use D:\Codex\tmp as their fixture parent.
       - name: Prepare managed host paths
         shell: pwsh
         run: |
           $sourcePython = Join-Path $env:pythonLocation 'python.exe'
-          & $sourcePython -I -m pip install 'PyYAML==6.0.3'
+          & $sourcePython -I -m pip install --disable-pip-version-check --no-input 'PyYAML==6.0.3'
           $pipExit = $LASTEXITCODE
           if ($pipExit -ne 0) { exit $pipExit }
 
           $managedPythonRoot = 'D:\Codex\tools\python315-official'
           New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:pythonLocation -Force |
-            Copy-Item -Destination $managedPythonRoot -Recurse -Force
+          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
           & (Join-Path $managedPythonRoot 'python.exe') -I -c 'import yaml; assert callable(yaml.safe_load)'
           $probeExit = $LASTEXITCODE
           if ($probeExit -ne 0) { exit $probeExit }
@@ -265,8 +245,9 @@ jobs:
           # Tests launch this pwsh path to create junctions and run the overlay deployment fixture; the runner's PowerShell 7 stands in.
           $managedPwshRoot = 'D:\Codex\tools\PowerShell\7.6.5'
           New-Item -ItemType Directory -Path $managedPwshRoot -Force | Out-Null
-          Get-ChildItem -LiteralPath $PSHOME -Force |
-            Copy-Item -Destination $managedPwshRoot -Recurse -Force
+          & robocopy $PSHOME $managedPwshRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
           & (Join-Path $managedPwshRoot 'pwsh.exe') -NoProfile -NonInteractive -Command '"Managed pwsh stand-in: PowerShell $($PSVersionTable.PSVersion)"'
           $pwshExit = $LASTEXITCODE
           if ($pwshExit -ne 0) { exit $pwshExit }
@@ -284,18 +265,20 @@ jobs:
           TMP: D:\Codex\temp
         run: |
           Set-Location -LiteralPath $env:CI_PROJECT_ROOT
-          node .\scripts\Run-ManifestTests.cjs --exclude-host-bound
+          node .\scripts\Run-ManifestTests.cjs --exclude-host-bound --jobs 4
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
-  # The heavy host-safety shards and rest A-M (see the fixtures matrix), the longest jobs at up to ~9 minutes. Their
-  # suites read no docs/ file (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
+  # The heavy host-safety shards and rest A-C / D-M (see the fixtures matrix). Their suites read no docs/ file
+  # (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
   safe-delete-fixtures:
     name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      CODEX_SKIP_SCALE_BASELINE: ${{ needs.changes.outputs.skip_scale_baseline == 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,8 +305,12 @@ jobs:
             only: '^Test-CodexSafeTreeDeletePhase3Integration\.ps1$'
           - module: host-safety
             profile: fixture
-            name: host-safety fixtures (rest A-M)
-            only: '^Test-CodexSafeTreeDelete([A-M]\w*)?\.ps1$'
+            name: host-safety fixtures (rest A-C)
+            only: '^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1$'
+          - module: host-safety
+            profile: fixture
+            name: host-safety fixtures (rest D-M)
+            only: '^Test-CodexSafeTreeDelete[D-M]\w*\.ps1$'
             skip: '^Test-CodexSafeTreeDeleteHashReuse\.ps1$'
     steps:
       - uses: actions/checkout@v6
@@ -332,18 +319,15 @@ jobs:
         with:
           node-version: '24.19.0'
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.15'
-
       - name: Prepare canonical project path
         shell: pwsh
         run: |
           $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
           New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
           New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force |
-            Copy-Item -Destination $env:CI_PROJECT_ROOT -Recurse -Force
+          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
 
       - name: Run module fixture tests
         shell: pwsh

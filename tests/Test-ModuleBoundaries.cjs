@@ -173,6 +173,8 @@ assert.throws(
 for (const [args, message] of [
   [['--module', 'missing-module', '--list'], /Unknown module: missing-module/],
   [['--kind', 'powershell', '--list'], /Unknown test kind: powershell/],
+  [['--jobs', '0', '--list'], /Invalid --jobs value: 0/],
+  [['--jobs'], /--jobs requires a positive integer/],
 ]) {
   const rejected = runManifestRunner(args);
   assert.equal(rejected.status, 1);

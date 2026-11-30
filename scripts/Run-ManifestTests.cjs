@@ -1,6 +1,6 @@
 'use strict';
 
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -116,12 +116,16 @@ function getPythonExecutable() {
   return PYTHON_EXECUTABLE;
 }
 
-function run(test, pythonExecutable) {
-  console.log(`Running ${test.testPath}`);
+function getTestCommand(test, pythonExecutable) {
   const testFile = path.join(PROJECT_ROOT, ...test.testPath.split('/'));
-  const [executable, args] = test.kind === 'python'
+  return test.kind === 'python'
     ? [pythonExecutable, ['-B', testFile]]
     : [process.execPath, [testFile]];
+}
+
+function run(test, pythonExecutable) {
+  console.log(`Running ${test.testPath}`);
+  const [executable, args] = getTestCommand(test, pythonExecutable);
   const result = spawnSync(executable, args, {
     cwd: PROJECT_ROOT,
     stdio: 'inherit',
@@ -132,10 +136,70 @@ function run(test, pythonExecutable) {
   return result.status;
 }
 
+function runParallel(tests, pythonExecutable, maxJobs) {
+  if (tests.length === 0) return Promise.resolve([]);
+  return new Promise((resolve, reject) => {
+    const failures = [];
+    let nextIndex = 0;
+    let activeCount = 0;
+    let settled = false;
+
+    const launchNext = () => {
+      while (!settled && activeCount < maxJobs && nextIndex < tests.length) {
+        const orderIndex = nextIndex;
+        const test = tests[nextIndex];
+        nextIndex += 1;
+        activeCount += 1;
+        const [executable, args] = getTestCommand(test, pythonExecutable);
+        const child = spawn(executable, args, {
+          cwd: PROJECT_ROOT,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+        child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+        child.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        });
+        child.on('close', (code) => {
+          if (settled) return;
+          console.log(`Running ${test.testPath}`);
+          if (stdoutChunks.length > 0) process.stdout.write(Buffer.concat(stdoutChunks));
+          if (stderrChunks.length > 0) process.stderr.write(Buffer.concat(stderrChunks));
+          if (code !== 0) {
+            failures.push({ ...test, status: code, orderIndex });
+          }
+          activeCount -= 1;
+          if (nextIndex >= tests.length && activeCount === 0) {
+            failures.sort((left, right) => left.orderIndex - right.orderIndex);
+            resolve(failures.map(({ orderIndex: _ignored, ...rest }) => rest));
+          } else {
+            launchNext();
+          }
+        });
+      }
+    };
+
+    launchNext();
+  });
+}
+
 function parseArguments(args) {
-  const options = { list: false, module: null, profile: 'fixture', kinds: TEST_KINDS, excludeHostBound: false };
+  const options = {
+    list: false,
+    module: null,
+    profile: 'fixture',
+    kinds: TEST_KINDS,
+    excludeHostBound: false,
+    jobs: 1,
+  };
   let profileWasSet = false;
   let kindWasSet = false;
+  let jobsWasSet = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--list') {
@@ -144,6 +208,17 @@ function parseArguments(args) {
     } else if (argument === '--exclude-host-bound') {
       if (options.excludeHostBound) throw new Error('--exclude-host-bound may only be specified once');
       options.excludeHostBound = true;
+    } else if (argument === '--jobs') {
+      index += 1;
+      if (index >= args.length || args[index].startsWith('--')) {
+        throw new Error('--jobs requires a positive integer');
+      }
+      if (jobsWasSet) throw new Error('--jobs may only be specified once');
+      if (!/^[1-9]\d*$/.test(args[index])) {
+        throw new Error(`Invalid --jobs value: ${args[index]} (expected positive integer)`);
+      }
+      options.jobs = Number(args[index]);
+      jobsWasSet = true;
     } else if (argument === '--kind') {
       index += 1;
       if (index >= args.length || args[index].startsWith('--')) {
@@ -171,7 +246,7 @@ function parseArguments(args) {
       options.profile = args[index];
       profileWasSet = true;
     } else {
-      throw new Error('Usage: node scripts/Run-ManifestTests.cjs [--list] [--exclude-host-bound] [--kind <python|node>] [--module <id> [--profile <name>]]');
+      throw new Error('Usage: node scripts/Run-ManifestTests.cjs [--list] [--exclude-host-bound] [--jobs <n>] [--kind <python|node>] [--module <id> [--profile <name>]]');
     }
   }
   if (profileWasSet && !options.module) {
@@ -180,7 +255,17 @@ function parseArguments(args) {
   return options;
 }
 
-function main(args) {
+function reportSummary(plan, failures) {
+  for (const test of plan.hostBound) reportHostBound(test);
+
+  console.log(`Manifest tests: ${plan.run.length - failures.length} passed, ${failures.length} failed, ${plan.hostBound.length} not run (host-bound)`);
+  for (const failure of failures) {
+    console.error(`FAILED ${failure.testPath} (exit code ${failure.status ?? 'unknown'})`);
+  }
+  if (failures.length > 0) process.exitCode = 1;
+}
+
+async function main(args) {
   const options = parseArguments(args);
   const manifest = JSON.parse(fs.readFileSync(MODULE_MANIFEST_PATH, 'utf8'));
   const plan = buildTestPlan(manifest, {
@@ -197,26 +282,31 @@ function main(args) {
 
   const pythonExecutable = plan.run.some((test) => test.kind === 'python') ? getPythonExecutable() : null;
   const failures = [];
-  for (const test of plan.run) {
-    const status = run(test, pythonExecutable);
-    if (status !== 0) failures.push({ ...test, status });
+  if (options.jobs <= 1) {
+    for (const test of plan.run) {
+      const status = run(test, pythonExecutable);
+      if (status !== 0) failures.push({ ...test, status });
+    }
+  } else {
+    const serialTests = plan.run.filter((test) => test.testPath === 'tests/Test-ModuleBoundaries.cjs');
+    const parallelTests = plan.run.filter((test) => test.testPath !== 'tests/Test-ModuleBoundaries.cjs');
+    for (const test of serialTests) {
+      const status = run(test, pythonExecutable);
+      if (status !== 0) failures.push({ ...test, status });
+    }
+    const parallelFailures = await runParallel(parallelTests, pythonExecutable, options.jobs);
+    failures.push(...parallelFailures);
   }
-  for (const test of plan.hostBound) reportHostBound(test);
-
-  console.log(`Manifest tests: ${plan.run.length - failures.length} passed, ${failures.length} failed, ${plan.hostBound.length} not run (host-bound)`);
-  for (const failure of failures) {
-    console.error(`FAILED ${failure.testPath} (exit code ${failure.status ?? 'unknown'})`);
-  }
-  if (failures.length > 0) process.exitCode = 1;
+  reportSummary(plan, failures);
 }
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+  Promise.resolve()
+    .then(() => main(process.argv.slice(2)))
+    .catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
 }
 
 module.exports = {

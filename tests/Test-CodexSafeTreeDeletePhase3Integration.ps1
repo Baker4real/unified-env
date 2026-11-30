@@ -23,6 +23,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
 $libraryPath = Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1'
 $frozenEvidenceHome = Join-Path $projectRoot 'reports\safe-tree-delete-issue42-20260819'
+$effectiveSkipBaseline = [bool]$SkipBaseline -or ([string]$env:CODEX_SKIP_SCALE_BASELINE -ceq '1')
 $evidenceHome = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'phase3integration'
 $fixtureRoot = Join-Path $evidenceHome ('fixtures-{0}' -f ([guid]::NewGuid().ToString('N')))
 $targetPath = Join-Path $fixtureRoot 'candidate'
@@ -40,7 +41,11 @@ $scaleFileCount = 10000
 $scaleBytesPerFile = 4096
 $scaleTotalBytes = [long]$scaleFileCount * [long]$scaleBytesPerFile
 $scaleHeadroomBytes = 256L * 1024L * 1024L
-$scaleRequiredBytes = (2L * $scaleTotalBytes) + $scaleHeadroomBytes
+$scaleRequiredBytes = $(if ($effectiveSkipBaseline) {
+    $scaleTotalBytes + $scaleHeadroomBytes
+} else {
+    (2L * $scaleTotalBytes) + $scaleHeadroomBytes
+})
 $forbiddenQuarantine = Join-Path $projectRoot 'reports\.codex-safe-delete-0ab1e1b6-dd25-47b4-8def-0f1c1f6e8e3e.quarantine'
 $productionRunEvidenceRoot = 'D:\agents\run-evidence\safe-tree-delete'
 $leftoverEvidenceRoot = $productionRunEvidenceRoot
@@ -647,6 +652,19 @@ try {
     Assert-True ([long]$e2eDispositions.summary.deleted -eq [long]$e2e.plan.fileCount) `
         'e2e leafDispositions.deleted 必须对齐 fileCount'
 
+    [void][IO.Directory]::CreateDirectory($nestedPath)
+    [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
+    [IO.File]::WriteAllBytes($childPath, $childBytes)
+    $e2eBaselineSeam = Invoke-Pipeline `
+        -TargetPath $targetPath `
+        -CapabilityRoot $fixtureRoot `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot `
+        -DisableHashReuse `
+        -DisablePurgeBatch
+    Assert-True ($e2eBaselineSeam.purge.purged -eq $true) '小夹具 DisableHashReuse + DisablePurgeBatch 管线必须成功'
+    Assert-True (-not [IO.Directory]::Exists($targetPath)) '小夹具 baseline 管线结束后原目标必须不存在'
+
     Write-Stage -Name 'coordinator-journal'
     $coordRoot = Join-Path $fixtureRoot 'coordinator'
     $multiTree = Join-Path $coordRoot 'multi-tree'
@@ -836,7 +854,7 @@ try {
     $frozenBaselinePartialPath = Join-Path $frozenEvidenceHome 'baseline-partial.json'
     $baselinePartialPath = Join-Path $evidenceHome 'baseline-partial.json'
     $baselineReused = $false
-    if ($SkipBaseline) {
+    if ($effectiveSkipBaseline) {
         Assert-True ([IO.File]::Exists($frozenBaselinePartialPath)) (
             'SkipBaseline 必须能读到冻结 snapshot 中的 baseline-partial.json'
         )

@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param()
+param(
+    [switch]$SkipBaseline
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
 $libraryPath = Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1'
+$frozenScalePhase1Path = Join-Path $projectRoot 'reports\safe-tree-delete-issue36-20260817\scale-phase1.json'
+$effectiveSkipBaseline = [bool]$SkipBaseline -or ([string]$env:CODEX_SKIP_SCALE_BASELINE -ceq '1')
 $evidenceHome = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'phase1integration'
 $fixtureRoot = Join-Path $evidenceHome ('fixtures-{0}' -f ([guid]::NewGuid().ToString('N')))
 $targetPath = Join-Path $fixtureRoot 'candidate'
@@ -31,7 +35,11 @@ $scaleFileCount = 10000
 $scaleBytesPerFile = 163840
 $scaleTotalBytes = [long]$scaleFileCount * [long]$scaleBytesPerFile
 $scaleHeadroomBytes = 2L * 1024L * 1024L * 1024L
-$scaleRequiredBytes = (2L * $scaleTotalBytes) + $scaleHeadroomBytes
+$scaleRequiredBytes = $(if ($effectiveSkipBaseline) {
+    $scaleTotalBytes + $scaleHeadroomBytes
+} else {
+    (2L * $scaleTotalBytes) + $scaleHeadroomBytes
+})
 
 function Write-Stage {
     param([Parameter(Mandatory)][string]$Name)
@@ -471,6 +479,18 @@ try {
     Assert-True (-not [IO.Directory]::Exists([string]$e2e.apply.quarantinePath)) `
         '集成结束后 quarantine 必须不存在'
 
+    [void][IO.Directory]::CreateDirectory($nestedPath)
+    [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
+    [IO.File]::WriteAllBytes($childPath, $childBytes)
+    $e2eBaselineSeam = Invoke-Pipeline `
+        -TargetPath $targetPath `
+        -CapabilityRoot $fixtureRoot `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot `
+        -DisableHashReuse
+    Assert-True ($e2eBaselineSeam.purge.purged -eq $true) '小夹具 DisableHashReuse 管线必须成功'
+    Assert-True (-not [IO.Directory]::Exists($targetPath)) '小夹具 DisableHashReuse 管线结束后原目标必须不存在'
+
     Write-Stage -Name 'scale-create'
     [void][IO.Directory]::CreateDirectory($scaleRoot)
     $scalePolicyPath = Join-Path $scaleRoot 'policy.json'
@@ -485,10 +505,6 @@ try {
         -Path $scaleReuseTarget `
         -FileCount $scaleFileCount `
         -BytesPerFile $scaleBytesPerFile
-    [void](New-ScaleTree `
-        -Path $scaleBaselineTarget `
-        -FileCount $scaleFileCount `
-        -BytesPerFile $scaleBytesPerFile)
     Assert-True ($scaleCreated.FileCount -eq $scaleFileCount) 'scale 树必须写出 10000 个文件'
     Assert-True ($scaleCreated.LogicalBytes -eq $scaleTotalBytes) 'scale 树总大小必须是 160KiB x 10000'
     Assert-True (
@@ -496,22 +512,51 @@ try {
         $scaleCreated.LogicalBytes -le 2L * 1024L * 1024L * 1024L
     ) 'scale 树总大小必须落在 1-2 GiB'
 
-    Write-Stage -Name 'scale-baseline'
-    $baseline = Invoke-Pipeline `
-        -TargetPath $scaleBaselineTarget `
-        -CapabilityRoot $scaleRoot `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot `
-        -DisableHashReuse
-    Assert-True ($baseline.plan.fileCount -eq $scaleFileCount) 'baseline Plan 必须覆盖 10000 个文件'
-    Assert-True ($baseline.apply.quarantined -eq $true) 'baseline Apply 必须成功'
-    Assert-True ($baseline.purge.purged -eq $true) 'baseline Purge 必须成功'
-    Assert-True (-not [IO.Directory]::Exists($scaleBaselineTarget)) 'baseline Purge 后原目标必须不存在'
-    Assert-True (-not [IO.Directory]::Exists([string]$baseline.apply.quarantinePath)) `
-        'baseline Purge 后 quarantine 必须不存在'
-    $baselineDispositions = Read-JsonDocument -Path ([string]$baseline.purge.leafDispositionsPath)
-    Assert-True ([long]$baselineDispositions.summary.deleted -eq [long]$scaleFileCount) `
-        'baseline Purge 必须删除全部 file leaf'
+    $baselineReused = $false
+    if ($effectiveSkipBaseline) {
+        Assert-True ([IO.File]::Exists($frozenScalePhase1Path)) (
+            'SkipBaseline 必须能读到冻结 snapshot 中的 issue36 scale-phase1.json'
+        )
+        $frozenScale = Read-JsonDocument -Path $frozenScalePhase1Path
+        Assert-True ([int]$frozenScale.fileCount -eq $scaleFileCount) '冻结 issue36 fileCount 必须是 10000'
+        Assert-True ([int]$frozenScale.bytesPerFile -eq $scaleBytesPerFile) '冻结 issue36 bytesPerFile 必须是 163840'
+        Assert-True ([long]$frozenScale.baselineElapsedMs -gt 0) '冻结 issue36 baselineElapsedMs 必须为正'
+        $baseline = [pscustomobject][ordered]@{
+            planElapsedMs = [long]$frozenScale.baseline.planElapsedMs
+            applyElapsedMs = [long]$frozenScale.baseline.applyElapsedMs
+            purgeElapsedMs = [long]$frozenScale.baseline.purgeElapsedMs
+            elapsedMs = [long]$frozenScale.baselineElapsedMs
+            applyBytesHashed = [long]$frozenScale.baseline.applyBytesHashed
+            purgeBytesHashed = [long]$frozenScale.baseline.purgeBytesHashed
+            plan = [pscustomobject]@{ fileCount = [int]$frozenScale.fileCount }
+            apply = [pscustomobject]@{ quarantined = $true; quarantinePath = $null }
+            purge = [pscustomobject]@{ purged = $true }
+        }
+        $baselineReused = $true
+        Write-Stage -Name 'scale-baseline-reused'
+    } else {
+        [void](New-ScaleTree `
+            -Path $scaleBaselineTarget `
+            -FileCount $scaleFileCount `
+            -BytesPerFile $scaleBytesPerFile)
+
+        Write-Stage -Name 'scale-baseline'
+        $baseline = Invoke-Pipeline `
+            -TargetPath $scaleBaselineTarget `
+            -CapabilityRoot $scaleRoot `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot `
+            -DisableHashReuse
+        Assert-True ($baseline.plan.fileCount -eq $scaleFileCount) 'baseline Plan 必须覆盖 10000 个文件'
+        Assert-True ($baseline.apply.quarantined -eq $true) 'baseline Apply 必须成功'
+        Assert-True ($baseline.purge.purged -eq $true) 'baseline Purge 必须成功'
+        Assert-True (-not [IO.Directory]::Exists($scaleBaselineTarget)) 'baseline Purge 后原目标必须不存在'
+        Assert-True (-not [IO.Directory]::Exists([string]$baseline.apply.quarantinePath)) `
+            'baseline Purge 后 quarantine 必须不存在'
+        $baselineDispositions = Read-JsonDocument -Path ([string]$baseline.purge.leafDispositionsPath)
+        Assert-True ([long]$baselineDispositions.summary.deleted -eq [long]$scaleFileCount) `
+            'baseline Purge 必须删除全部 file leaf'
+    }
 
     Write-Stage -Name 'scale-phase1'
     $phase1 = Invoke-Pipeline `
@@ -539,7 +584,12 @@ try {
         fileCount = $scaleFileCount
         bytesPerFile = $scaleBytesPerFile
         totalBytes = $scaleTotalBytes
-        method = 'two sibling 10k trees of 160KiB (1.526GiB each); same working tree and library; baseline Plan→Apply→Purge with -DisableApplyHashReuseForTest and -DisablePurgeHashReuseForTest; phase1 same pipeline with SessionHashCache; no git checkout of old implementation'
+        baselineReused = [bool]$baselineReused
+        method = $(if ($baselineReused) {
+            '10k x 160KiB (1.526GiB) production Plan→Apply→Purge with SessionHashCache; baseline reused from frozen reports/safe-tree-delete-issue36-20260817/scale-phase1.json'
+        } else {
+            'two sibling 10k trees of 160KiB (1.526GiB each); same working tree and library; baseline Plan→Apply→Purge with -DisableApplyHashReuseForTest and -DisablePurgeHashReuseForTest; phase1 same pipeline with SessionHashCache; no git checkout of old implementation'
+        })
         baselineElapsedMs = [long]$baseline.elapsedMs
         phase1ElapsedMs = [long]$phase1.elapsedMs
         baseline = [pscustomobject][ordered]@{

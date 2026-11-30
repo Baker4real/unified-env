@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param()
+param(
+    [switch]$SkipBaseline
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
 $libraryPath = Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1'
+$frozenScale10000Path = Join-Path $projectRoot 'reports\safe-tree-delete-issue37-20260817\scale-10000.json'
+$effectiveSkipBaseline = [bool]$SkipBaseline -or ([string]$env:CODEX_SKIP_SCALE_BASELINE -ceq '1')
 $evidenceHome = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'purgebatch'
 $fixtureRoot = Join-Path $evidenceHome ('fixtures-{0}' -f ([guid]::NewGuid().ToString('N')))
 $targetPath = Join-Path $fixtureRoot 'candidate'
@@ -295,6 +299,30 @@ try {
     [void][IO.Directory]::CreateDirectory($nestedPath)
     [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
     [IO.File]::WriteAllBytes($childPath, $childBytes)
+    $noReuseFixturePlan = New-CodexSafeTreeDeletePlan `
+        -TargetPath $targetPath `
+        -CapabilityRoot $fixtureRoot `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    $noReuseFixtureApply = Invoke-CodexSafeTreeDeleteQuarantine `
+        -PlanPath ([string]$noReuseFixturePlan.planPath) `
+        -ApprovedPlanSha256 ([string]$noReuseFixturePlan.planSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    $noReuseFixturePurge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$noReuseFixtureApply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$noReuseFixtureApply.transactionSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot `
+        -DisablePurgeHashReuseForTest `
+        -DisablePurgeBatchForTest
+    Assert-True ($noReuseFixturePurge.purged -eq $true) 'DisablePurgeHashReuseForTest + DisablePurgeBatchForTest 小夹具必须成功'
+    Assert-True (-not [IO.Directory]::Exists([string]$noReuseFixtureApply.quarantinePath)) `
+        'DisablePurgeHashReuseForTest + DisablePurgeBatchForTest 后 quarantine 必须消失'
+
+    [void][IO.Directory]::CreateDirectory($nestedPath)
+    [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
+    [IO.File]::WriteAllBytes($childPath, $childBytes)
     $securityPlan = New-CodexSafeTreeDeletePlan `
         -TargetPath $targetPath `
         -CapabilityRoot $fixtureRoot `
@@ -344,25 +372,9 @@ try {
         -DeniedPath $scaleEvidenceRoot `
         -Id 'purge-batch-scale-10000'
     [void](New-ScaleTree -Path $scaleBatchTarget -FileCount 10000 -BytesPerFile 4096)
-    Write-Stage -Name 'scale-create-phase1'
-    [void](New-ScaleTree -Path $scalePhase1Target -FileCount 10000 -BytesPerFile 4096)
-    Write-Stage -Name 'scale-create-baseline'
-    [void](New-ScaleTree -Path $scaleBaselineTarget -FileCount 10000 -BytesPerFile 4096)
     Write-Stage -Name 'scale-plan-batch'
     $batchPlan = New-CodexSafeTreeDeletePlan `
         -TargetPath $scaleBatchTarget `
-        -CapabilityRoot $scaleRoot `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot
-    Write-Stage -Name 'scale-plan-phase1'
-    $phase1ScalePlan = New-CodexSafeTreeDeletePlan `
-        -TargetPath $scalePhase1Target `
-        -CapabilityRoot $scaleRoot `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot
-    Write-Stage -Name 'scale-plan-baseline'
-    $baselinePlan = New-CodexSafeTreeDeletePlan `
-        -TargetPath $scaleBaselineTarget `
         -CapabilityRoot $scaleRoot `
         -PolicyPath $scalePolicyPath `
         -EvidenceRoot $scaleEvidenceRoot
@@ -372,64 +384,108 @@ try {
         -ApprovedPlanSha256 ([string]$batchPlan.planSha256) `
         -PolicyPath $scalePolicyPath `
         -EvidenceRoot $scaleEvidenceRoot
-    Write-Stage -Name 'scale-apply-phase1'
-    $scalePhase1Apply = Invoke-CodexSafeTreeDeleteQuarantine `
-        -PlanPath ([string]$phase1ScalePlan.planPath) `
-        -ApprovedPlanSha256 ([string]$phase1ScalePlan.planSha256) `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot
-    Write-Stage -Name 'scale-apply-baseline'
-    $scaleBaselineApply = Invoke-CodexSafeTreeDeleteQuarantine `
-        -PlanPath ([string]$baselinePlan.planPath) `
-        -ApprovedPlanSha256 ([string]$baselinePlan.planSha256) `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot
     Assert-True ($scaleBatchApply.quarantined -eq $true) '10k 批量树 Apply 必须成功'
-    Assert-True ($scalePhase1Apply.quarantined -eq $true) '10k Phase1 树 Apply 必须成功'
-    Assert-True ($scaleBaselineApply.quarantined -eq $true) '10k baseline 树 Apply 必须成功'
-
     Write-Stage -Name 'scale-purge-batch'
     $scaleBatchPurge = Invoke-CodexSafeTreeDeletePurge `
         -TransactionPath ([string]$scaleBatchApply.transactionPath) `
         -ApprovedTransactionSha256 ([string]$scaleBatchApply.transactionSha256) `
         -PolicyPath $scalePolicyPath `
         -EvidenceRoot $scaleEvidenceRoot
-    Write-Stage -Name 'scale-purge-phase1'
-    $scalePhase1Purge = Invoke-CodexSafeTreeDeletePurge `
-        -TransactionPath ([string]$scalePhase1Apply.transactionPath) `
-        -ApprovedTransactionSha256 ([string]$scalePhase1Apply.transactionSha256) `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot `
-        -DisablePurgeBatchForTest
-    Write-Stage -Name 'scale-purge-baseline'
-    $scaleBaselinePurge = Invoke-CodexSafeTreeDeletePurge `
-        -TransactionPath ([string]$scaleBaselineApply.transactionPath) `
-        -ApprovedTransactionSha256 ([string]$scaleBaselineApply.transactionSha256) `
-        -PolicyPath $scalePolicyPath `
-        -EvidenceRoot $scaleEvidenceRoot `
-        -DisablePurgeHashReuseForTest `
-        -DisablePurgeBatchForTest
     Assert-True ($scaleBatchPurge.purged -eq $true) '10k 批量 Purge 必须成功'
-    Assert-True ($scalePhase1Purge.purged -eq $true) '10k Phase1 Purge 必须成功'
-    Assert-True ($scaleBaselinePurge.purged -eq $true) '10k baseline Purge 必须成功'
+
+    $baselineReused = $false
+    if ($effectiveSkipBaseline) {
+        Assert-True ([IO.File]::Exists($frozenScale10000Path)) (
+            'SkipBaseline 必须能读到冻结 snapshot 中的 issue37 scale-10000.json'
+        )
+        $frozenScale10000 = Read-JsonDocument -Path $frozenScale10000Path
+        Assert-True ([int]$frozenScale10000.fileCount -eq 10000) '冻结 issue37 fileCount 必须是 10000'
+        Assert-True ([int]$frozenScale10000.bytesPerFile -eq 4096) '冻结 issue37 bytesPerFile 必须是 4096'
+        Assert-True ([long]$frozenScale10000.phase1ElapsedMs -gt 0) '冻结 issue37 phase1ElapsedMs 必须为正'
+        Assert-True ([long]$frozenScale10000.baselineElapsedMs -gt 0) '冻结 issue37 baselineElapsedMs 必须为正'
+        $phase1ElapsedMsValue = [long]$frozenScale10000.phase1ElapsedMs
+        $baselineElapsedMsValue = [long]$frozenScale10000.baselineElapsedMs
+        $phase1BytesHashedValue = [long]$frozenScale10000.phase1BytesHashed
+        $baselineBytesHashedValue = [long]$frozenScale10000.baselineBytesHashed
+        $baselineReused = $true
+        Write-Stage -Name 'scale-baseline-reused'
+    } else {
+        Write-Stage -Name 'scale-create-phase1'
+        [void](New-ScaleTree -Path $scalePhase1Target -FileCount 10000 -BytesPerFile 4096)
+        Write-Stage -Name 'scale-create-baseline'
+        [void](New-ScaleTree -Path $scaleBaselineTarget -FileCount 10000 -BytesPerFile 4096)
+        Write-Stage -Name 'scale-plan-phase1'
+        $phase1ScalePlan = New-CodexSafeTreeDeletePlan `
+            -TargetPath $scalePhase1Target `
+            -CapabilityRoot $scaleRoot `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot
+        Write-Stage -Name 'scale-plan-baseline'
+        $baselinePlan = New-CodexSafeTreeDeletePlan `
+            -TargetPath $scaleBaselineTarget `
+            -CapabilityRoot $scaleRoot `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot
+        Write-Stage -Name 'scale-apply-phase1'
+        $scalePhase1Apply = Invoke-CodexSafeTreeDeleteQuarantine `
+            -PlanPath ([string]$phase1ScalePlan.planPath) `
+            -ApprovedPlanSha256 ([string]$phase1ScalePlan.planSha256) `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot
+        Write-Stage -Name 'scale-apply-baseline'
+        $scaleBaselineApply = Invoke-CodexSafeTreeDeleteQuarantine `
+            -PlanPath ([string]$baselinePlan.planPath) `
+            -ApprovedPlanSha256 ([string]$baselinePlan.planSha256) `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot
+        Assert-True ($scalePhase1Apply.quarantined -eq $true) '10k Phase1 树 Apply 必须成功'
+        Assert-True ($scaleBaselineApply.quarantined -eq $true) '10k baseline 树 Apply 必须成功'
+
+        Write-Stage -Name 'scale-purge-phase1'
+        $scalePhase1Purge = Invoke-CodexSafeTreeDeletePurge `
+            -TransactionPath ([string]$scalePhase1Apply.transactionPath) `
+            -ApprovedTransactionSha256 ([string]$scalePhase1Apply.transactionSha256) `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot `
+            -DisablePurgeBatchForTest
+        Write-Stage -Name 'scale-purge-baseline'
+        $scaleBaselinePurge = Invoke-CodexSafeTreeDeletePurge `
+            -TransactionPath ([string]$scaleBaselineApply.transactionPath) `
+            -ApprovedTransactionSha256 ([string]$scaleBaselineApply.transactionSha256) `
+            -PolicyPath $scalePolicyPath `
+            -EvidenceRoot $scaleEvidenceRoot `
+            -DisablePurgeHashReuseForTest `
+            -DisablePurgeBatchForTest
+        Assert-True ($scalePhase1Purge.purged -eq $true) '10k Phase1 Purge 必须成功'
+        Assert-True ($scaleBaselinePurge.purged -eq $true) '10k baseline Purge 必须成功'
+        $phase1ElapsedMsValue = [long]$scalePhase1Purge.metrics.elapsedMs
+        $baselineElapsedMsValue = [long]$scaleBaselinePurge.metrics.elapsedMs
+        $phase1BytesHashedValue = [long]$scalePhase1Purge.metrics.bytesHashed
+        $baselineBytesHashedValue = [long]$scaleBaselinePurge.metrics.bytesHashed
+    }
 
     Write-Stage -Name 'scale-record'
     $batchMs = [double]$scaleBatchPurge.metrics.elapsedMs
-    $phase1Ms = [double]$scalePhase1Purge.metrics.elapsedMs
-    $baselineMs = [double]$scaleBaselinePurge.metrics.elapsedMs
+    $phase1Ms = [double]$phase1ElapsedMsValue
+    $baselineMs = [double]$baselineElapsedMsValue
     $speedupVsPhase1 = if ($batchMs -gt 0) { $phase1Ms / $batchMs } else { 0 }
     $speedupVsBaseline = if ($batchMs -gt 0) { $baselineMs / $batchMs } else { 0 }
     $scaleRecord = [pscustomobject][ordered]@{
         artifactType = 'env-governance.codex-safe-tree-delete-issue37-scale-10000'
         fileCount = 10000
         bytesPerFile = 4096
-        method = 'three sibling 10k trees x 4KB; Apply setup used the default hash-reuse path; Purge batch (default) vs Phase1 (-DisablePurgeBatchForTest) vs baseline (-DisablePurgeHashReuseForTest -DisablePurgeBatchForTest). Not the #36 1.526 GiB pipeline.'
+        baselineReused = [bool]$baselineReused
+        method = $(if ($baselineReused) {
+            '10k x 4KB production Purge batch; Phase1/baseline metrics reused from frozen reports/safe-tree-delete-issue37-20260817/scale-10000.json'
+        } else {
+            'three sibling 10k trees x 4KB; Apply setup used the default hash-reuse path; Purge batch (default) vs Phase1 (-DisablePurgeBatchForTest) vs baseline (-DisablePurgeHashReuseForTest -DisablePurgeBatchForTest). Not the #36 1.526 GiB pipeline.'
+        })
         batchElapsedMs = [long]$scaleBatchPurge.metrics.elapsedMs
-        phase1ElapsedMs = [long]$scalePhase1Purge.metrics.elapsedMs
-        baselineElapsedMs = [long]$scaleBaselinePurge.metrics.elapsedMs
+        phase1ElapsedMs = [long]$phase1ElapsedMsValue
+        baselineElapsedMs = [long]$baselineElapsedMsValue
         batchBytesHashed = [long]$scaleBatchPurge.metrics.bytesHashed
-        phase1BytesHashed = [long]$scalePhase1Purge.metrics.bytesHashed
-        baselineBytesHashed = [long]$scaleBaselinePurge.metrics.bytesHashed
+        phase1BytesHashed = [long]$phase1BytesHashedValue
+        baselineBytesHashed = [long]$baselineBytesHashedValue
         speedupVsPhase1 = [Math]::Round($speedupVsPhase1, 3)
         speedupVsBaseline = [Math]::Round($speedupVsBaseline, 3)
         targetVsPhase1 = '1.2-1.5x extra over Phase 1'

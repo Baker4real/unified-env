@@ -1,5 +1,25 @@
 #!/bin/sh
 # 推送更新 main 时查 main 上最近一次跑完的 CI，没通过就在推送输出里提醒并给出 run 链接；只提醒，不拦推送。
+# 本仓库存在模块清单与 CI 工作流时，推送前本地快检 HEAD 边界（< 0.5s），且在触及 CI 分片/清单时校验分片覆盖。
 # 新克隆先运行 git config core.hooksPath .githooks。
 node "$(dirname "$0")/../scripts/Warn-RedMainCi.cjs" "$@"
+
+REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$REPO_TOP" ] && [ -f "$REPO_TOP/modules/manifest.json" ] && [ -f "$REPO_TOP/.github/workflows/ci.yml" ] && git rev-parse --verify HEAD >/dev/null 2>&1; then
+  BOUNDARY_ERR="$(node "$REPO_TOP/scripts/Validate-ModuleBoundaries.cjs" --rev HEAD 2>&1 >/dev/null)" || {
+    printf '%s\n' "$BOUNDARY_ERR" >&2
+    exit 1
+  }
+  BASE_REF="$(git rev-parse --verify '@{u}' 2>/dev/null || git rev-parse --verify HEAD~1 2>/dev/null || true)"
+  if [ -n "$BASE_REF" ] && git diff --name-only "$BASE_REF..HEAD" -- 2>/dev/null | grep -qE '^(\.github/workflows/ci\.yml$|modules/manifest\.json$|scripts/Run-PowerShellTests\.cjs$|tests/Test-CiFixtureShards\.py$)'; then
+    PY_BIN="python"
+    if [ -x "D:/Codex/tools/python315-official/python.exe" ]; then
+      PY_BIN="D:/Codex/tools/python315-official/python.exe"
+    fi
+    SHARD_ERR="$("$PY_BIN" -B "$REPO_TOP/tests/Test-CiFixtureShards.py" 2>&1)" || {
+      printf '%s\n' "$SHARD_ERR" >&2
+      exit 1
+    }
+  fi
+fi
 exit 0
