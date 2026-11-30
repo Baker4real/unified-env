@@ -30,7 +30,7 @@ python -B scripts/daily-update/store-update-gate.py verify --config <同一当�
 python -B scripts/daily-update/codex-store-plugins.py --expected-appx-version <已注册版本>
 ~~~
 
-独立插件探针为只读。`codex-plugins` 发布单位绑定已检验的 `verified` 版本明细和健康 `post-refresh` 收据。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
+独立插件探针为只读；手工直接调用官方 CLI 列举插件时必须带 `--no-daemon`（如 `D:\Codex\tools\bin\codex.exe --no-daemon plugin list --json`），否则在无守护进程或隔离 shell 中会阻塞 30 秒超时。`codex-plugins` 发布单位绑定已检验的 `verified` 版本明细和健康 `post-refresh` 收据。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
 
 ### HTTP 发布包元数据
 
@@ -211,12 +211,13 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 恢复时沿用索引返回的 StatePath 和章节选择。确实缺少正文时传 `-Refresh` 读取所需范围。
 
-## 有界导航、工作树与代理摘要
+## 有界导航、唯一执行面、工作树与代理摘要
 
-开始日更时只投影目标模块，不全文读取 manifest。代理端口从现场 loopback LISTENING 与配置取证；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用现役 `Test-LoopbackProxy.ps1` 验证真实 HTTP 204。
+开始日更时只投影目标模块，不全文读取 manifest。唯一执行面由 `execution-gate` 统一只读核验 Antigravity `codex-ecosystem-update`（已启用且无其他启用的同类日更 sidecar）、DSH `schedule.json` 旧任务已删除且无同类活动任务、Codex 数据库/TOML 为 `PAUSED`、ZCode `automations` 为 0 以及 Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled`。代理端口从现场 loopback LISTENING 与配置取证；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用现役 `D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1` 验证真实 HTTP 204。
 
 ~~~powershell
 python scripts/daily-update/preflight-summary.py module --id workstation-operations
+python scripts/daily-update/preflight-summary.py execution-gate
 python scripts/daily-update/preflight-summary.py proxy
 python scripts/daily-update/preflight-summary.py worktree --repo D:/agents/skills-manager/skills --run-directory <当次目录> --started-at <带时区的实际开始时间>
 python scripts/daily-update/preflight-summary.py runtime-command --component npm --expected-version <npm版本>
@@ -255,7 +256,7 @@ python -B scripts/daily-update/stage-skill-candidates.py stage --config <当次�
 python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一配置>
 ~~~
 
-新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到合并冲突或哈希漂移时记录对应阻塞。
+新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到合并冲突或哈希漂移时记录对应阻塞。
 
 调整 overlay 时在当次证据目录内创建独立审阅副本。生成 guarded decision 后、激活前，使用 `verify --config <原配置> --reviewed-candidate <审阅副本绝对路径>`。比对返回的 `candidate_tree_sha256` 和 `skill_md_sha256` 与 decision 的 `candidate_integrity`。二者对应同一副本后，让 guarded wrapper 以该份 decision 复验并激活，显式指定 `--name <skill>`。`candidate-line-ending-crlf` 指向相对于已绑定上游新增 CRLF 的文本。修复审阅副本后重新生成指纹，保留上游原有 CRLF。原暂存和收据均作为审阅基线。
 

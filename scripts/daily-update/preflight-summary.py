@@ -1,16 +1,21 @@
 """Bounded daily-update navigation, worktree evidence, proxy facts and runtime recipes."""
 import argparse
 import collections
+import csv
 import datetime
 import hashlib
 import importlib.util
+import io
 import ipaddress
 import json
+import os
 import pathlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -108,6 +113,132 @@ def runtime_recipe(component, expected):
     return [str(BASE / 'runtime-health.py'), 'shells', '--runtime', owner, '--expected-version', expected, '--aliases', *aliases]
 
 
+KNOWN_AGY_SIDECAR = 'codex-ecosystem-update'
+KNOWN_DSH_SCHEDULE = 'schedule-2a8292b0-5876-4d7c-a20a-080f98e18eab'
+KNOWN_ZCODE_AUTOMATION = 'automation-9928c708-a9cf-40ae-8424-3bb403285586'
+KNOWN_CURSOR_TASK = 'Cursor Daily Codex Ecosystem Update'
+DAILY_UPDATE_SCOPE_RE = re.compile(r'daily-update-prompt\.md|daily-codex-ecosystem-update|隔天更新|每日更新 Codex 生态组件')
+
+
+def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_path,
+                           codex_db_path, codex_toml_path, zcode_db_path, cursor_task_state):
+    sidecars_dir = pathlib.Path(sidecars_dir)
+    sc_file = sidecars_dir / KNOWN_AGY_SIDECAR / 'sidecar.json'
+    sc_exists = sc_file.is_file()
+    sc_sha = hashlib.sha256(sc_file.read_bytes()).hexdigest() if sc_exists else None
+    cfg = json.loads(pathlib.Path(antigravity_config_path).read_text(encoding='utf-8')) if pathlib.Path(antigravity_config_path).is_file() else {}
+    sc_states = cfg.get('sidecars') if isinstance(cfg, dict) and isinstance(cfg.get('sidecars'), dict) else {}
+    own_state = sc_states.get(KNOWN_AGY_SIDECAR) if isinstance(sc_states.get(KNOWN_AGY_SIDECAR), dict) else {}
+    agy_enabled = own_state.get('enabled') is True
+    duplicate_agy = []
+    if sidecars_dir.is_dir():
+        for child in sorted(sidecars_dir.iterdir()):
+            if not child.is_dir() or child.name == KNOWN_AGY_SIDECAR:
+                continue
+            cand_sc = child / 'sidecar.json'
+            cand_enabled = isinstance(sc_states.get(child.name), dict) and sc_states[child.name].get('enabled') is True
+            if cand_enabled and cand_sc.is_file() and DAILY_UPDATE_SCOPE_RE.search(cand_sc.read_text(encoding='utf-8', errors='replace')):
+                duplicate_agy.append(child.name)
+    agy_ok = sc_exists and agy_enabled and not duplicate_agy
+
+    dsh_tasks = {}
+    if pathlib.Path(dsh_schedule_path).is_file():
+        dsh_doc = json.loads(pathlib.Path(dsh_schedule_path).read_text(encoding='utf-8'))
+        dsh_tasks = dsh_doc.get('tables', {}).get('tasks', {}) if isinstance(dsh_doc, dict) else {}
+    dsh_known_deleted = KNOWN_DSH_SCHEDULE not in dsh_tasks
+    dsh_same_scope_active = 0
+    for tid, entry in dsh_tasks.items():
+        if not isinstance(entry, dict) or entry.get('status') != 'active':
+            continue
+        blob = json.dumps(entry.get('record', {}), ensure_ascii=False)
+        if tid == KNOWN_DSH_SCHEDULE or DAILY_UPDATE_SCOPE_RE.search(blob):
+            dsh_same_scope_active += 1
+    dsh_ok = dsh_known_deleted and dsh_same_scope_active == 0
+
+    codex_live_status = 'ABSENT'
+    codex_other_enabled = 0
+    if pathlib.Path(codex_db_path).is_file():
+        con = sqlite3.connect(f'file:{pathlib.Path(codex_db_path).as_posix()}?mode=ro', uri=True)
+        try:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if 'automations' in tables:
+                cols = [r[1] for r in con.execute('PRAGMA table_info(automations)').fetchall()]
+                id_col = 'id' if 'id' in cols else ('automation_id' if 'automation_id' in cols else cols[0])
+                status_col = 'status' if 'status' in cols else None
+                for row_id, row_status in con.execute(f'SELECT {id_col}, {status_col} FROM automations' if status_col else f'SELECT {id_col}, NULL FROM automations').fetchall():
+                    if row_id == 'codex':
+                        codex_live_status = str(row_status or 'UNKNOWN')
+                    elif str(row_status or '').upper() not in {'PAUSED', 'DELETED', 'DISABLED', ''}:
+                        codex_other_enabled += 1
+        finally:
+            con.close()
+    codex_toml_status = 'ABSENT'
+    if pathlib.Path(codex_toml_path).is_file():
+        toml_doc = tomllib.loads(pathlib.Path(codex_toml_path).read_text(encoding='utf-8'))
+        codex_toml_status = str(toml_doc.get('status', 'UNKNOWN'))
+    codex_ok = codex_live_status in {'PAUSED', 'ABSENT'} and codex_toml_status in {'PAUSED', 'ABSENT'} and codex_other_enabled == 0
+
+    zcode_known = 0
+    zcode_total = 0
+    if pathlib.Path(zcode_db_path).is_file():
+        zcon = sqlite3.connect(f'file:{pathlib.Path(zcode_db_path).as_posix()}?mode=ro', uri=True)
+        try:
+            ztables = {r[0] for r in zcon.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if 'automations' in ztables:
+                zcols = [r[1] for r in zcon.execute('PRAGMA table_info(automations)').fetchall()]
+                zcode_total = int(zcon.execute('SELECT COUNT(*) FROM automations').fetchone()[0])
+                zid_col = 'automation_id' if 'automation_id' in zcols else ('id' if 'id' in zcols else None)
+                if zid_col:
+                    zcode_known = int(zcon.execute(f'SELECT COUNT(*) FROM automations WHERE {zid_col} = ?', (KNOWN_ZCODE_AUTOMATION,)).fetchone()[0])
+        finally:
+            zcon.close()
+    zcode_ok = zcode_known == 0 and zcode_total == 0
+
+    norm_cursor = str(cursor_task_state or 'UNKNOWN').strip()
+    windows_enabled = 0 if norm_cursor in {'Disabled', 'ABSENT'} else 1
+    windows_ok = windows_enabled == 0
+
+    overall_ok = agy_ok and dsh_ok and codex_ok and zcode_ok and windows_ok
+    return dict(
+        ok=overall_ok,
+        status='unique-executor' if overall_ok else 'duplicate-daily-update',
+        antigravity=dict(sidecar_id=KNOWN_AGY_SIDECAR, sidecar_present=sc_exists, enabled=agy_enabled,
+                         sidecar_sha256=sc_sha, duplicate_enabled=duplicate_agy),
+        dsh=dict(task_count=len(dsh_tasks), known_task_deleted=dsh_known_deleted, active_same_scope_count=dsh_same_scope_active),
+        codex_desktop=dict(live_status=codex_live_status, toml_status=codex_toml_status, other_enabled=codex_other_enabled),
+        zcode=dict(known_task_count=zcode_known, total=zcode_total),
+        windows=dict(known_task=KNOWN_CURSOR_TASK, known_state=norm_cursor, matching_enabled=windows_enabled),
+        omitted_count=0,
+    )
+
+
+def live_execution_gate():
+    home = pathlib.Path(os.environ.get('USERPROFILE') or pathlib.Path.home())
+    dsh_home = pathlib.Path(os.environ.get('DSH_HOME') or (home / '.dsh'))
+    codex_home = pathlib.Path(os.environ.get('CODEX_HOME') or 'D:/Codex/.codex')
+    zcode_db = pathlib.Path(os.environ.get('ZCODE_STORE_PATH') or 'D:/zcode/.zcode/v2/tasks-index.sqlite')
+    schtasks = shutil.which('schtasks', path=os.environ.get('PATH'))
+    cursor_state = 'UNKNOWN'
+    if schtasks:
+        child = subprocess.run([schtasks, '/query', '/tn', KNOWN_CURSOR_TASK, '/fo', 'CSV', '/nh'],
+                               capture_output=True, text=True, errors='replace', timeout=30)
+        if child.returncode == 0 and child.stdout.strip():
+            rows = list(csv.reader(io.StringIO(child.stdout.strip())))
+            if rows and len(rows[0]) >= 3:
+                cursor_state = rows[0][2].strip()
+        elif 'cannot find' in (child.stderr or '').lower() or '找不到' in (child.stderr or ''):
+            cursor_state = 'ABSENT'
+    return execution_gate_summary(
+        sidecars_dir=home / '.gemini/config/sidecars',
+        antigravity_config_path=home / '.gemini/config/config.json',
+        dsh_schedule_path=dsh_home / 'storages/schedule.json',
+        codex_db_path=codex_home / 'sqlite/codex.db',
+        codex_toml_path=codex_home / 'automations/codex/automation.toml',
+        zcode_db_path=zcode_db,
+        cursor_task_state=cursor_state,
+    )
+
+
 def worktree_summary(repo, run_directory, started_at):
     evidence_spec = importlib.util.spec_from_file_location('daily_evidence', BASE / 'evidence_io.py')
     evidence_module = importlib.util.module_from_spec(evidence_spec)
@@ -182,6 +313,7 @@ def main():
     parser.add_argument('--max-bytes', type=int, default=6000)
     modes = parser.add_subparsers(dest='mode', required=True)
     modes.add_parser('proxy')
+    modes.add_parser('execution-gate')
     worktree = modes.add_parser('worktree')
     worktree.add_argument('--repo', required=True, type=pathlib.Path)
     worktree.add_argument('--run-directory', required=True, type=pathlib.Path)
@@ -195,6 +327,8 @@ def main():
     try:
         if args.mode == 'proxy':
             result = live_proxy()
+        elif args.mode == 'execution-gate':
+            result = live_execution_gate()
         elif args.mode == 'module':
             result = module_summary(args.id)
         elif args.mode == 'worktree':

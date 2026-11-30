@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 import pathlib
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -99,6 +101,98 @@ class PreflightSummaryTests(unittest.TestCase):
         self.assertLessEqual(len(result.stdout), 512)
         self.assertTrue(result.stdout.endswith(b'\n'))
         self.assertNotIn(b'\r\n', result.stdout)
+
+    def test_execution_gate_verifies_unique_antigravity_executor_and_blocks_duplicates(self):
+        temp_root = 'D:/Codex/temp' if os.name == 'nt' else None
+        with tempfile.TemporaryDirectory(dir=temp_root) as scratch:
+            root = pathlib.Path(scratch)
+            home = root / 'home'
+            sc_dir = home / '.gemini/config/sidecars/codex-ecosystem-update'
+            sc_dir.mkdir(parents=True)
+            (sc_dir / 'sidecar.json').write_text('{"builtin":"schedule","display_name":"隔天更新"}\n', encoding='utf-8')
+            unrelated = home / '.gemini/config/sidecars/daily-inbox-digest'
+            unrelated.mkdir(parents=True)
+            (unrelated / 'sidecar.json').write_text('{"builtin":"schedule","display_name":"Daily Inbox"}\n', encoding='utf-8')
+            cfg_path = home / '.gemini/config/config.json'
+            cfg_path.write_text(json.dumps({
+                'sidecars': {
+                    'codex-ecosystem-update': {'enabled': True},
+                    'daily-inbox-digest': {'enabled': True},
+                }
+            }), encoding='utf-8')
+
+            dsh_sched = home / '.dsh/storages/schedule.json'
+            dsh_sched.parent.mkdir(parents=True)
+            dsh_sched.write_text('{"unit":{"name":"schedule","version":2},"global":null,"tables":{"tasks":{}}}\n', encoding='utf-8')
+
+            codex_home = root / 'codex'
+            (codex_home / 'sqlite').mkdir(parents=True)
+            (codex_home / 'automations/codex').mkdir(parents=True)
+            (codex_home / 'automations/codex/automation.toml').write_text('id = "codex"\nstatus = "PAUSED"\n', encoding='utf-8')
+            con = sqlite3.connect(codex_home / 'sqlite/codex.db')
+            con.execute('CREATE TABLE automations (id TEXT PRIMARY KEY, status TEXT)')
+            con.execute("INSERT INTO automations VALUES ('codex', 'PAUSED')")
+            con.commit()
+            con.close()
+
+            zcode_db = root / 'zcode/tasks-index.sqlite'
+            zcode_db.parent.mkdir(parents=True)
+            zcon = sqlite3.connect(zcode_db)
+            zcon.execute('CREATE TABLE automations (automation_id TEXT PRIMARY KEY, title TEXT, status TEXT)')
+            zcon.commit()
+            zcon.close()
+
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            marker = root / 'schtasks-invoked.txt'
+            if os.name == 'nt':
+                shim = bin_dir / 'schtasks.cmd'
+                shim.write_text(
+                    f'@echo off\r\necho invoked > "{marker}"\r\necho "\\Cursor Daily Codex Ecosystem Update","N/A","Disabled"\r\n',
+                    encoding='utf-8',
+                )
+            else:
+                shim = bin_dir / 'schtasks'
+                shim.write_text(
+                    f'#!/bin/sh\necho invoked > "{marker}"\nprintf \'"\\\\Cursor Daily Codex Ecosystem Update","N/A","Disabled"\\n\'\n',
+                    encoding='utf-8',
+                )
+                shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+
+            env = dict(
+                os.environ,
+                USERPROFILE=str(home),
+                DSH_HOME=str(home / '.dsh'),
+                CODEX_HOME=str(codex_home),
+                ZCODE_STORE_PATH=str(zcode_db),
+                PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            )
+            self.assertEqual(pathlib.Path(summary.shutil.which('schtasks', path=env['PATH'])).resolve(), shim.resolve())
+            cli = subprocess.run(
+                [sys.executable, '-B', str(ROOT / 'scripts/daily-update/preflight-summary.py'), 'execution-gate'],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertTrue(marker.is_file())
+            self.assertEqual(cli.returncode, 0, cli.stderr or cli.stdout)
+            report = json.loads(cli.stdout)
+            self.assertTrue(report['ok'])
+            self.assertEqual(report['status'], 'unique-executor')
+            self.assertEqual(report['antigravity']['duplicate_enabled'], [])
+
+            # Re-introducing the legacy DSH schedule must fail with duplicate-daily-update
+            dsh_sched.write_text(json.dumps({
+                'unit': {'name': 'schedule', 'version': 2},
+                'tables': {'tasks': {summary.KNOWN_DSH_SCHEDULE: {'status': 'active', 'record': {'title': '隔天更新'}}}}
+            }), encoding='utf-8')
+            dup = summary.execution_gate_summary(
+                home / '.gemini/config/sidecars', cfg_path, dsh_sched,
+                codex_home / 'sqlite/codex.db', codex_home / 'automations/codex/automation.toml',
+                zcode_db, 'Disabled',
+            )
+            self.assertFalse(dup['ok'])
+            self.assertEqual(dup['status'], 'duplicate-daily-update')
 
 
 if __name__ == '__main__':
