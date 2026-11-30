@@ -1460,6 +1460,40 @@ class AntigravityTranscriptTests(unittest.TestCase):
         self.assertEqual(ranged.returncode, 0, ranged.stderr)
         self.assertIn("L4 run_command: exit_code=1 [gh issue list]", ranged.stdout)
 
+    def test_audit_reconciles_canceled_antigravity_background_tasks(self):
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-11-30T03:17:00Z", "content": "probe"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-11-30T03:17:01Z",
+             "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "python slow.py"}},
+                            {"id": "c2", "name": "run_command", "args": {"CommandLine": "python other.py"}}]},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+             "created_at": "2026-11-30T03:17:06Z",
+             "content": "Created At: 2026-11-30T11:17:06+08:00\nTool is running as a background task with task id: conv-1/task-1"},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+             "created_at": "2026-11-30T03:17:07Z",
+             "content": "Created At: 2026-11-30T11:17:07+08:00\nTool is running as a background task with task id: conv-1/task-2"},
+            {"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-11-30T03:17:10Z",
+             "tool_calls": [{"id": "c3", "name": "manage_task", "args": {"Action": "kill", "TaskId": "conv-1/task-1"}}]},
+            {"step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-11-30T03:17:11Z",
+             "content": "Created At: 2026-11-30T11:17:11+08:00\nCompleted At: 2026-11-30T11:17:11+08:00\nTask \"conv-1/task-1\" cancelled."},
+            {"step_index": 6, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+             "created_at": "2026-11-30T03:17:12Z",
+             "content": '<SYSTEM_MESSAGE>\n[Message] content=Task id "conv-1/task-2" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>'},
+        ]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            path = Path(directory) / "transcript.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            audited = run("audit", str(path))
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn("pending observations (may finish in a later result): 0", audited.stdout)
+        self.assertIn("resolved asynchronous observations: 2", audited.stdout)
+        self.assertIn("L3 run_command: background task conv-1/task-1 -> L6 canceled", audited.stdout)
+        self.assertIn("L4 run_command: background task conv-1/task-2 -> L7 canceled", audited.stdout)
+
     def test_find_walks_logs_without_chunks_or_full_duplicates_and_show_decodes_args(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             logs = Path(directory) / "conv-1" / ".system_generated" / "logs"
@@ -1615,6 +1649,65 @@ class AntigravityTranscriptTests(unittest.TestCase):
         self.assertNotIn("sectioned.md", ag_audit.stdout.split("files read more than once (Read tool):")[1])
         self.assertEqual(cl_audit.returncode, 0, cl_audit.stderr)
         self.assertIn("files read more than once (Read tool): 0", cl_audit.stdout)
+
+    def test_show_multiple_lines_preserves_order_and_fails_closed_on_missing_line(self):
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-11-22T01:00:00Z", "content": "first-line-payload"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-11-22T01:00:05Z", "content": "second-line-payload"},
+            {"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-11-22T01:00:10Z", "content": "third-line-payload"},
+        ]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            path = Path(directory) / "transcript.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            multi = run("show", str(path), "3", "1", "--max", "8", "--max-chars", "1600")
+            missing = run("show", str(path), "1", "99")
+        self.assertEqual(multi.returncode, 0, multi.stderr)
+        idx3 = multi.stdout.find("--- L3 ")
+        idx1 = multi.stdout.find("--- L1 ")
+        self.assertNotEqual(idx3, -1, multi.stdout)
+        self.assertNotEqual(idx1, -1, multi.stdout)
+        self.assertLess(idx3, idx1, multi.stdout)
+        self.assertIn("third-line-payload", multi.stdout)
+        self.assertIn("first-line-payload", multi.stdout)
+        self.assertNotIn("second-line-payload", multi.stdout)
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stdout, "")
+        self.assertIn("line 99 is not a JSON record", missing.stderr)
+
+    def test_antigravity_tool_result_collapses_duplicate_timing_headers_preserving_duration_and_exit(self):
+        records = [
+            {"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-11-22T13:52:37Z",
+             "tool_calls": [{"name": "run_command", "args": {"CommandLine": json.dumps("rg -n '^#+ ' doc.md")}}]},
+            {"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-11-22T13:52:43Z",
+             "content": (
+                 "Created At: 2026-11-22T21:52:37+08:00\n"
+                 "Completed At: 2026-11-22T21:52:43+08:00\n"
+                 "Created At: 2026-11-22T21:52:37+08:00\n"
+                 "Completed At: 2026-11-22T21:52:43+08:00\n"
+                 "Command exited with code 1.\n\n"
+                 "Command output:\n"
+                 "1:# Shell And Runtime\n"
+                 "5:## Shell And Runtime\n"
+                 "9:## Extra Section\n"
+             )},
+        ]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            path = Path(directory) / "transcript.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            shown = run("show", str(path), "2", "--max", "8", "--max-chars", "1600")
+            audited = run("audit", str(path))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertEqual(shown.stdout.count("Created At: 2026-11-22T21:52:37+08:00"), 1, shown.stdout)
+        self.assertEqual(shown.stdout.count("Completed At: 2026-11-22T21:52:43+08:00"), 1, shown.stdout)
+        self.assertIn("1:# Shell And Runtime", shown.stdout)
+        self.assertIn("5:## Shell And Runtime", shown.stdout)
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn("L2 run_command: exit_code=1 [rg -n '^#+ ' doc.md]", audited.stdout)
 
 
 if __name__ == "__main__":

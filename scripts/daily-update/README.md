@@ -270,7 +270,7 @@ python -B scripts/daily-update/shared-skill-delivery.py deliver --run-directory 
 
 示例采用手动调用。按该候选的已审阅策略填写两项调用标志。用户指定宿主时，用 `--agents 'dsh,<宿主列表>'` 代替 `--like`（PowerShell 逗号列表须加单引号）。本机受管入口支持 `dsh`、`claude`、`claude-desktop`、`codex`、`kimi` 和 `antigravity`。`register` 首轮登记 `dsh`，`deliver` 在分发前再实测正文加载和调用策略，`verify` 只读核验已经分发的同一载荷。在失败收据中查看阶段和原因；只有排除需人工核查的写入后再重试。
 
-验收探针用已安装的 Harness SDK，在隔离作用域核验 Desktop 预设的技能发现与正文加载。Magpie 分发同时核对勾选、应用记录、宿主链接或副本，以及实际写入收据 `magpie_write_audits`。
+验收探针用已安装的 Harness SDK，在隔离作用域核验 Desktop 预设的技能发现与正文加载；非 Harness 宿主调用时自动回退默认 `DSH_HOME`/`desktop` 预设并从本机安装登记解析运行时，显式环境变量优先。Magpie 分发同时核对勾选、应用记录、宿主链接或副本，以及实际写入收据 `magpie_write_audits`。
 
 ### Magpie 限定宿主的写入入口
 

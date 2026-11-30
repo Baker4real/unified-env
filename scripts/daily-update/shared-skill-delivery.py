@@ -154,10 +154,58 @@ def advance(mode, skill, agents, magpie, probe):
     return dict(ok=True, status=status, dsh=observed, verified_target_counts=counts)
 
 
-def probe_dsh(skill):
+def _discover_windows_dsh_root():
+    candidates = []
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        candidates.append(Path(local) / 'Programs/DeepSeek Harness')
+    if os.name == 'nt':
+        try:
+            import winreg
+            key_path = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as parent:
+                count = winreg.QueryInfoKey(parent)[0]
+                for idx in range(count):
+                    sub_name = winreg.EnumKey(parent, idx)
+                    with winreg.OpenKey(parent, sub_name) as sub:
+                        try:
+                            display, _ = winreg.QueryValueEx(sub, 'DisplayName')
+                            location, _ = winreg.QueryValueEx(sub, 'InstallLocation')
+                        except FileNotFoundError:
+                            continue
+                        if display == 'DeepSeek Harness' and isinstance(location, str) and location.strip():
+                            candidates.append(Path(location.strip()))
+        except OSError:
+            pass
+    for root in candidates:
+        exe = root / 'DeepSeek Harness.exe'
+        host_dir = root / 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host'
+        if exe.is_file():
+            return exe, host_dir
+    return None, None
+
+
+def resolve_dsh_probe_env():
+    home = Path(os.environ['USERPROFILE'])
+    dsh_home = str(Path(os.environ.get('DSH_HOME') or home / '.dsh'))
+    profile = os.environ.get('DSH_PROFILE') or 'desktop'
     executable = os.environ.get('DSH_NODE_EXECUTABLE')
+    install_dir = os.environ.get('DSH_INSTALL_DIR')
+    if not executable or not install_dir:
+        discovered_exe, discovered_dir = _discover_windows_dsh_root()
+        if not executable and discovered_exe is not None:
+            executable = str(discovered_exe)
+        if not install_dir and discovered_dir is not None:
+            install_dir = str(discovered_dir)
     require(executable and Path(executable).is_file(), 'dsh-runtime-unavailable')
-    env = dict(os.environ, ELECTRON_RUN_AS_NODE='1')
+    require(install_dir and Path(install_dir).is_absolute(), 'dsh-runtime-unavailable')
+    return dict(os.environ, ELECTRON_RUN_AS_NODE='1', DSH_HOME=dsh_home, DSH_PROFILE=profile,
+                DSH_NODE_EXECUTABLE=str(executable), DSH_INSTALL_DIR=str(install_dir))
+
+
+def probe_dsh(skill):
+    env = resolve_dsh_probe_env()
+    executable = env['DSH_NODE_EXECUTABLE']
     child = subprocess.run([executable, '--expose-internals', str(Path(__file__).with_name('probe-dsh-skill.mjs')),
                             skill.preset, str(skill.cwd), skill.name], stdin=subprocess.DEVNULL,
                            capture_output=True, env=env, timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -216,7 +264,7 @@ def verify_target(path, skill, library, *, agent=None):
 def consumer_paths(agent, name):
     home = Path(os.environ['USERPROFILE'])
     roots = {
-        'dsh': Path(os.environ['DSH_HOME']),
+        'dsh': Path(os.environ.get('DSH_HOME') or home / '.dsh'),
         'claude': Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude'),
         'codex': Path('D:/Codex/.codex'),
         'kimi': Path(os.environ.get('KIMI_CODE_HOME') or home / '.kimi-code'),

@@ -3,7 +3,7 @@
   transcripts.py find NEEDLE [PATH ...] [--since DATE] [--kind KIND] [--skip TEXT] [--bridge] [-i]
   transcripts.py audit FILE [--slow SECONDS] [--sizes] [--expected-exit RESULT_LINE:CODE] [--from-line N] [--to-line M]
                            [--unknown-details] [--unknown-max N] [--unknown-width N]
-  transcripts.py show FILE LINE [--grep REGEX]
+  transcripts.py show FILE LINE [LINE ...] [--grep REGEX]
 
 find   which transcripts mention a fixed string, newest last, with a timestamped snippet per hit
 audit  one transcript's span, block counts, tool-call counts, failed tool results and slow calls;
@@ -17,7 +17,7 @@ audit  one transcript's span, block counts, tool-call counts, failed tool result
        assistant reply
        A Claude Code log with system api_error records (API failures it retried) also gets each one's
        line, time and retry attempt; the error message is not printed
-show   the text of one record, optionally only lines matching a regex;
+show   the text of one or more records, optionally only lines matching a regex;
        --max limits lines and --max-chars limits each line (default 1000); omissions are marked
 
 PATH is a transcript file or a directory walked for *.jsonl and *.jsonl.zstd. Without PATH, find walks
@@ -810,12 +810,16 @@ def dsh_attempt_status(data):
 ANTIGRAVITY_TYPES = {"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"}
 AG_TIMING = re.compile(
     r'\A(?:Created At: ([^\r\n]+)\r?\n(?:Completed At: ([^\r\n]+)\r?\n)?)+')
+AG_SINGLE_TIMING = re.compile(
+    r'Created At: [^\r\n]+\r?\n(?:Completed At: [^\r\n]+\r?\n)?')
 AG_COMMAND_EXIT = re.compile(
     r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Command exited with code (-?\d+)\.')
 AG_TASK_LAUNCH = re.compile(
     r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Tool is running as a background task with task id: ([^\r\n]+)')
+AG_TASK_CANCEL = re.compile(
+    r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Task "([^"]+)" cancelled\.')
 AG_TASK_FINISH = re.compile(
-    r'Task id "([^"]+)" finished with result:\r?\n(?:Command exited with code (-?\d+)\.)?')
+    r'Task id "([^"]+)" (?:(finished) with result:\r?\n(?:Command exited with code (-?\d+)\.)?|(was canceled) with result:)')
 
 
 def is_antigravity_record(record):
@@ -861,6 +865,17 @@ def antigravity_duration_ms(text):
     return delta * 1000 if delta >= 0 else None
 
 
+def antigravity_dedupe_timing_header(text):
+    """Collapse consecutive duplicate Created At / Completed At headers emitted by Antigravity."""
+    match = AG_TIMING.match(text)
+    if not match:
+        return text
+    headers = AG_SINGLE_TIMING.findall(match.group(0))
+    if len(headers) <= 1:
+        return text
+    return headers[-1] + text[match.end():]
+
+
 def antigravity_blocks(record):
     sort = record.get("type")
     content = record.get("content")
@@ -887,10 +902,12 @@ def antigravity_blocks(record):
         error = record.get("error")
         if not text and error is not None:
             text = render(error)
+        duration_ms = antigravity_duration_ms(text)
+        text = antigravity_dedupe_timing_header(text)
         status = record.get("status") or ""
         failed = status in ("ERROR", "INVALID")
         yield Block("tool_result", "", text, None, failed,
-                    data={"antigravity_status": status, "duration_ms": antigravity_duration_ms(text)})
+                    data={"antigravity_status": status, "duration_ms": duration_ms})
         return
     if sort in ("SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"):
         if not text and record.get("error") is not None:
@@ -1559,7 +1576,11 @@ def cmd_audit(args):
                         task_id = task_match.group(1)
                         if task_id not in ag_known_tasks:
                             continue
-                        code = int(task_match.group(2)) if task_match.group(2) is not None else None
+                        if task_match.group(4) is not None:
+                            resolved.extend(f"{old} -> L{number} canceled"
+                                            for old in active_pending.pop(("ag-task", task_id), []))
+                            continue
+                        code = int(task_match.group(3)) if task_match.group(3) is not None else None
                         terminal = f"L{number} " + (f"exit_code={code}" if code is not None else "completed")
                         resolved.extend(f"{old} -> {terminal}" for old in active_pending.pop(("ag-task", task_id), []))
                         if code not in (None, 0):
@@ -1597,6 +1618,11 @@ def cmd_audit(args):
                 if is_ag and ag_task_launch:
                     active_pending[("ag-task", ag_task_launch)].append(
                         f"L{number} {name}: background task {ag_task_launch}")
+                elif is_ag and name == "manage_task" and not failed:
+                    cancel_match = AG_TASK_CANCEL.match(block.text)
+                    if cancel_match and cancel_match.group(1) in ag_known_tasks:
+                        resolved.extend(f"{old} -> L{number} canceled"
+                                        for old in active_pending.pop(("ag-task", cancel_match.group(1)), []))
                 elif is_ag and name == "run_command" and not failed:
                     exit_match = AG_COMMAND_EXIT.match(block.text)
                     if exit_match:
@@ -1733,14 +1759,23 @@ def cmd_show(args):
     if not path.is_file():
         fail(f"not found: {path}")
     pattern = re.compile(args.grep) if args.grep else None
+    wanted = set(args.lines)
+    by_line = {}
     for number, record in read_records(path):
-        if number != args.line:
-            continue
+        if number in wanted:
+            by_line[number] = record
+            if len(by_line) == len(wanted):
+                break
+    for target in args.lines:
+        if target not in by_line:
+            fail(f"line {target} is not a JSON record in {path}")
+    for target in args.lines:
+        record = by_line[target]
         found = list(blocks(record))
         if not found:
-            print(f"--- L{number} {record.get('type', '')}: no conversation blocks")
+            print(f"--- L{target} {record.get('type', '')}: no conversation blocks")
         for block in found:
-            print(f"--- L{number} {record_stamp(record)} {label(block)}")
+            print(f"--- L{target} {record_stamp(record)} {label(block)}")
             lines = block.text.splitlines()
             if pattern:
                 lines = [line for line in lines if pattern.search(line)]
@@ -1751,8 +1786,7 @@ def cmd_show(args):
                     print(line)
             if len(lines) > args.max:
                 print(f"... {len(lines) - args.max} more lines (raise --max)")
-        return 0
-    fail(f"line {args.line} is not a JSON record in {path}")
+    return 0
 
 
 def main():
@@ -1800,9 +1834,9 @@ def main():
     audit.add_argument("--unknown-width", type=lambda value: detail_limit(value, 400), default=170,
                        help="characters per REPL call/result summary, 1..400 (default: 170)")
 
-    show = commands.add_parser("show", help="text of one record")
+    show = commands.add_parser("show", help="text of one or more records")
     show.add_argument("file")
-    show.add_argument("line", type=int)
+    show.add_argument("lines", nargs="+", type=line_number, metavar="line")
     show.add_argument("--grep", help="only lines matching this regex")
     show.add_argument("--max-chars", type=line_number, default=1000, help="maximum characters per displayed line")
     show.add_argument("--max", type=int, default=80, help="lines per block")

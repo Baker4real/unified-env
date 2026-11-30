@@ -94,6 +94,27 @@ class AntigravityTargetTests(unittest.TestCase):
             expected = home / '.gemini/config/skills/fixture-skill'
             self.assertEqual(delivery.consumer_paths('antigravity', 'fixture-skill'), [expected])
 
+    def test_non_dsh_host_defaults_dsh_home_and_discovers_localappdata_runtime(self):
+        with tempfile.TemporaryDirectory(dir='D:/Codex/temp' if os.name == 'nt' else None) as scratch:
+            root = pathlib.Path(scratch)
+            app_root = root / 'local/Programs/DeepSeek Harness'
+            app_root.mkdir(parents=True)
+            exe = app_root / 'DeepSeek Harness.exe'
+            exe.write_bytes(b'MZ')
+            clean_env = {k: v for k, v in os.environ.items()
+                         if k not in ('DSH_HOME', 'DSH_PROFILE', 'DSH_NODE_EXECUTABLE', 'DSH_INSTALL_DIR')}
+            clean_env['USERPROFILE'] = str(root / 'home')
+            clean_env['LOCALAPPDATA'] = str(root / 'local')
+            with patch.dict(os.environ, clean_env, clear=True):
+                self.assertEqual(delivery.consumer_paths('dsh', 'fixture-skill'),
+                                 [root / 'home/.dsh/skills/fixture-skill'])
+                resolved = delivery.resolve_dsh_probe_env()
+                self.assertEqual(resolved['DSH_HOME'], str(root / 'home/.dsh'))
+                self.assertEqual(resolved['DSH_PROFILE'], 'desktop')
+                self.assertEqual(resolved['DSH_NODE_EXECUTABLE'], str(exe))
+                self.assertEqual(resolved['DSH_INSTALL_DIR'],
+                                 str(app_root / 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host'))
+
 
 class MagpieReadbackTests(unittest.TestCase):
     def scratch(self):
