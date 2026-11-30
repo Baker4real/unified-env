@@ -6,10 +6,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -59,7 +61,8 @@ class ExactSnapshotTests(unittest.TestCase):
         self.base = self.head(self.repo)
 
     def git(self, repo: Path, *args: str) -> str:
-        result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR")}
+        result = subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, check=True)
         return result.stdout.decode("utf-8")
 
     def head(self, repo: Path) -> str:
@@ -141,7 +144,8 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertIn("rebase 还没完成", error)
         (self.dest / "a.txt").write_bytes(b"a-merged\n")
         self.git(self.dest, "add", "a.txt")
-        self.git(self.dest, "-c", "core.editor=true", "-c", "commit.gpgsign=false", "rebase", "--continue")
+        with mock.patch.dict(os.environ, {"GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false"}):
+            self.git(self.dest, "-c", "core.editor=true", "-c", "commit.gpgsign=false", "rebase", "--continue")
         code, result, error = self.onto()
         self.assertEqual(code, 0, error)
         self.assertEqual(result["base"], moved)

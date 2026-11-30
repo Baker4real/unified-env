@@ -115,8 +115,12 @@ function New-Tree([string]$Name) {
 
 function Invoke-FixtureGit([string]$WorkTree, [string[]]$Arguments) {
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = & git -C $WorkTree -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.autocrlf=false @Arguments 2>&1
+    $output = & git -C $WorkTree -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.autocrlf=false -c core.longpaths=true @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') exited $LASTEXITCODE`: $($output -join ' ')" }
+    if ($Arguments.Count -ge 2 -and $Arguments[0] -ceq 'init' -and ($Arguments -contains '--bare')) {
+        $bareOut = & git -C $Arguments[-1] config core.longpaths true 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "git config core.longpaths exited $LASTEXITCODE`: $($bareOut -join ' ')" }
+    }
 }
 
 function New-Junction([string]$Path, [string]$Target) {

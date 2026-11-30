@@ -3,6 +3,10 @@ param([string]$EvidenceRoot = 'D:/agents/run-evidence/bounded-projection')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$normalizedEvidencePrefix = [IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\') + '\'
+if (-not $normalizedEvidencePrefix.StartsWith('D:\agents\run-evidence\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'EvidenceRoot must resolve under D:\agents\run-evidence\ (required by Read-BoundedProjection -GitStatusEvidencePath allowlist).'
+}
 $runRoot = Join-Path $EvidenceRoot ((Get-Date -Format 'yyyyMMddTHHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $null = New-Item -ItemType Directory -Path $runRoot
 $script = Join-Path $PSScriptRoot 'Read-BoundedProjection.ps1'
@@ -497,6 +501,9 @@ $gitStatusCode = $LASTEXITCODE
 $gitStatusJson = $gitStatusOutput -join [Environment]::NewLine
 $gitStatusJson | Set-Content -LiteralPath (Join-Path $runRoot 'git-status.result.json') -Encoding utf8
 $gitStatus = $gitStatusJson | ConvertFrom-Json -AsHashtable
+if ($gitStatusCode -ne 0) {
+    throw "Git status bounded projection exited $gitStatusCode`: $gitStatusJson"
+}
 $gitStatusFull = @(Get-Content -LiteralPath $gitStatusEvidence -Encoding utf8)
 if ($gitStatusCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($gitStatusJson) + 2 -gt 1800 -or
     $gitStatus.changeCount -ne 82 -or $gitStatus.stagedCount -ne 1 -or $gitStatus.unstagedCount -ne 1 -or

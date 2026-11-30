@@ -8,6 +8,10 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $entry = Join-Path $projectRoot 'managed/host-diagnostics/Test-HostDiagnostics.ps1'
+$normalizedEvidencePrefix = [IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\') + '\'
+if (-not $normalizedEvidencePrefix.StartsWith('D:\agents\run-evidence\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'EvidenceRoot must resolve under D:\agents\run-evidence\ (required by managed host diagnostics allowlists).'
+}
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }

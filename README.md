@@ -100,7 +100,7 @@ node .\scripts\Run-ManifestTests.cjs --module skill-supply-chain --list
 node .\scripts\Run-ManifestTests.cjs --module codex-host --profile host-live
 ```
 
-断言真实宿主状态的测试（如 `D:\Documents\Codex` 目录、`D:\Codex\.codex` 已部署的 skills）登记在 `host-live` profile，只在显式选择时运行。CI 的 Python and Node fixtures job 加 `--exclude-host-bound`：整套依赖仓库外宿主脚本的 fixture 测试登记在 `scripts/Run-ManifestTests.cjs` 的 `HOST_BOUND_TESTS` 中并附原因，CI 只报告、不运行；本机不加该参数即全量执行。日更单步收据是混合套件，其中三个独立宿主用例在缺少安装入口时逐项显式 skip，其余用例继续执行；具体边界见 `scripts/daily-update/README.md`。
+断言真实宿主状态的测试（如 `D:\Documents\Codex` 目录、`D:\Codex\.codex` 已部署的 skills）登记在 `host-live` profile，只在显式选择时运行。CI 的 Python and Node fixtures job 加 `--exclude-host-bound --jobs 4`：整套依赖仓库外宿主脚本的 fixture 测试登记在 `scripts/Run-ManifestTests.cjs` 的 `HOST_BOUND_TESTS` 中并附原因，CI 只报告、不运行；`--jobs <n>` 按有界并发池运行互不干扰的 Python/Node 用例（先串行跑 `Test-ModuleBoundaries.cjs` 避免工作树枚举竞争），本机默认 `--jobs 1` 全量顺序执行。日更单步收据是混合套件，其中三个独立宿主用例在缺少安装入口时逐项显式 skip，其余用例继续执行；具体边界见 `scripts/daily-update/README.md`。
 
 其余专项入口：
 
@@ -118,7 +118,7 @@ node .\tests\Test-GitHubDefaultBranchSkillOverlay.cjs
 - 不在 dirty repo 中更新依赖、锁文件或环境目录。
 - 输出和证据必须留在 D 盘允许路径。
 - 本仓库在 GitHub 上公开：`.githooks/pre-commit` 在提交前扫描暂存改动里的 Tailscale/RFC 1918 地址和个人邮箱，命中即拒绝提交（规则与 `managed/claude-hooks/claude-public-push-guard.mjs` 同源）；新克隆先运行 `git config core.hooksPath .githooks`。
-- 推送更新 main 时，`.githooks/pre-push` 用 gh 查 main 上最近一次跑完的 CI，没通过就在推送输出里提醒并给出 run 链接；只提醒、不拦推送，gh 不可用、未登录或 10 秒内没返回时说明没查到。
+- 推送更新 main 时，`.githooks/pre-push` 用 gh 查 main 上最近一次跑完的 CI，没通过就在推送输出里提醒并给出 run 链接（gh 不可用、未登录或 10 秒内没返回时说明没查到，只提醒不拦）；随后在本仓存在 `modules/manifest.json` 与 `.github/workflows/ci.yml` 时静默快检 `Validate-ModuleBoundaries.cjs --rev HEAD`，并在触及 CI 分片或模块清单文件时自动运行 `tests/Test-CiFixtureShards.py`，未通过则拒绝推送。
 
 ## Git 分支策略
 
