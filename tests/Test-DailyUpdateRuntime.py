@@ -50,6 +50,17 @@ class RuntimeHealthTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'separate-expected-versions'):
                 runtime.check_shells('node', '24.22.1', ['node', 'npm'])
 
+    def test_node_accepts_optional_leading_v_in_expected_version(self):
+        self.assertTrue(runtime.version_matches('node', 'v24.22.3\n', '24.22.3'))
+        self.assertTrue(runtime.version_matches('node', 'v24.22.3\n', 'v24.22.3'))
+        self.assertFalse(runtime.version_matches('npm', '11.12.1\n', 'v11.12.1'))
+        with mock.patch.object(runtime, 'fresh_environment', return_value={'PATH': ''}), \
+             mock.patch.object(runtime.shutil, 'which', side_effect=lambda name, path=None: 'pwsh.exe' if name == 'pwsh' else None), \
+             mock.patch.object(runtime, 'run_hidden', return_value={'status': 'exited', 'exit_code': 0, 'stdout': 'v24.22.3\n', 'stderr': ''}):
+            result = runtime.check_shells('node', 'v24.22.3', ['node'])
+        self.assertEqual(result['expected_version'], '24.22.3')
+        self.assertTrue(any(r['shell'] == 'powershell' and r['ok'] for r in result['checks']))
+
     def test_missing_or_stale_result_is_not_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             file = pathlib.Path(tmp) / 'result.json'

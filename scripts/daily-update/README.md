@@ -30,7 +30,7 @@ python -B scripts/daily-update/store-update-gate.py verify --config <同一当�
 python -B scripts/daily-update/codex-store-plugins.py --expected-appx-version <已注册版本>
 ~~~
 
-独立插件探针为只读；手工直接调用官方 CLI 列举插件时必须带 `--no-daemon`（如 `D:\Codex\tools\bin\codex.exe --no-daemon plugin list --json`），否则在无守护进程或隔离 shell 中会阻塞 30 秒超时。`codex-plugins` 发布单位绑定已检验的 `verified` 版本明细和健康 `post-refresh` 收据。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
+独立插件探针为只读；手工直接调用官方 CLI 列举本地插件时带 `--no-daemon --disable remote_plugin`（如 `D:\Codex\tools\bin\codex.exe --no-daemon plugin list --disable remote_plugin --json`），避免隔离 shell 中因守护进程缺失或远端插件目录拉取阻塞 30 秒以上。`codex-plugins` 发布单位必须同时绑定 `codex-plugin-adoption.json`（`equals: {"ok": true, "status": "verified"}`）和 `post-refresh/result.json`（`equals: {"ok": true, "status": "healthy"}`）。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
 
 ### HTTP 发布包元数据
 
@@ -57,7 +57,7 @@ python scripts/daily-update/post-update-closeout.py check --run-directory <当�
 python scripts/daily-update/post-update-closeout.py repair --run-directory <全新修复目录>
 ~~~
 
-check 仅调用现有 system provenance status、菜单/closure/catalog 审计；证据以 create-only 写入 post-refresh，健康状态不改 active。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据；新英文缺 exact 译文时走既有补译流程后在新 run 重试。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
+check 仅调用现有 system provenance status、菜单/closure/catalog 审计；证据以 create-only 写入 post-refresh，健康状态不改 active。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。当 Store/PrimaryRuntime 刷新同时覆盖 `.system` 且随附插件引入未译新英文串时，先跑 `repair` 保存 `.system` 官方英文基线，再以 `apply-skill-menu-i18n-overlay.cjs --merge-pack <pack.json> --apply` 补译，随后在全新修复目录重跑 `repair`；若 `remote_plugin_catalog` 检出已退役条目，运行 `retired-skill-menu-surface.cjs --apply --include-remote-catalog` 清理后再做最终审计。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
 
 ### 审计摘要默认出口
 
@@ -68,17 +68,17 @@ python scripts/daily-update/report-summary.py collect --kind catalog --run-direc
 python scripts/daily-update/report-summary.py read --kind menu --input <完整menu.json> --max-bytes 1600
 ~~~
 
-完整 JSON 留在新证据文件，stdout 默认只含状态/计数、最多八个唯一文件路径、omitted_count、来源字节数与 SHA-256，总预算最多 6000 UTF-8 字节。描述正文不回显；异常 schema 或未知状态拒绝，不把任意上游字符串当状态输出。发现问题仍非零退出。不可覆盖旧报告；缩小来源后再读需要人工判断的条目，不全文注入长报告。
+完整原始上游 JSON 留在 `--output` 新证据文件（供 `finalize-run.py` 校验字段：`menu` 为 `findingCount`/`identityFindingCount`/`warningCount` 且无 `ok`；`closure` 为 `summary.finding_count` 且无 `ok`；`catalog` 为 `checks.ledger.status` 与 `checks.resource_closure.status`），而 stdout 返回有界 snake_case 摘要：状态/计数、最多八个唯一文件路径、omitted_count、来源字节数与 SHA-256，总预算最多 6000 UTF-8 字节。描述正文不回显；异常 schema 或未知状态拒绝，不把任意上游字符串当状态输出。发现问题仍非零退出。不可覆盖旧报告；缩小来源后再读需要人工判断的条目，不全文注入长报告。
 
 ### 包签名与桌面快捷方式
 
 ~~~powershell
 pwsh -NoProfile -File scripts/Test-OfficialPackageSignature.ps1 -Channel StoreMain -AsJson
-pwsh -NoProfile -File scripts/Test-OfficialPackageSignature.ps1 -Channel PrimaryRuntime -AsJson
+pwsh -NoProfile -File scripts/Test-OfficialPackageSignature.ps1 -Channel PrimaryRuntime -PackageFullName <Status=Ok的精确包全名> -AsJson
 pwsh -NoProfile -File scripts/New-MsixDesktopShortcut.ps1 -PackageName OpenAI.Codex -PackageFamilyName OpenAI.Codex_2p2nqsd0c76g0 -ApplicationId App -ShortcutPath D:/Desktop/Codex.lnk -IconPath D:/Codex/.codex/host-assets/shortcuts/Codex.ico
 ~~~
 
-StoreMain 保持主包 Store identity；PrimaryRuntime 要求对应 Developer 分发 identity、OpenAI signer、有效 CMS、绑定的 RFC3161 时间戳以及签名时两条可信链。只读/离线验签不检查撤销或重算包载荷 digest，输出明确标注范围；当前证书过期但可信签名时有效不误判。测试专用 supplied-evidence 的根证书与时钟覆盖不能从 live 参数集进入。
+StoreMain 保持主包 Store identity；PrimaryRuntime 要求对应 Developer 分发 identity、OpenAI signer、有效 CMS、绑定的 RFC3161 时间戳以及签名时两条可信链。Windows AppX 常在现役 `Status=Ok` 的 `OpenAI.CodexPrimaryRuntime.v*` 旁保留待回收的旧版 `Status=512`，核验现役运行时须按 `Status -eq 'Ok'` 逐包传 `-PackageFullName`，避免旧延迟卸载记录触发 `appx-status-not-ok`。只读/离线验签不检查撤销或重算包载荷 digest，输出明确标注范围；当前证书过期但可信签名时有效不误判。测试专用 supplied-evidence 的根证书与时钟覆盖不能从 live 参数集进入。
 
 快捷方式默认 Plan，只读已注册健康 Store 包 manifest 与官方 targetsize PNG；Apply 显式写入 D 盘 .lnk/.ico 并保存精确备份，要求包含 256 像素素材，以原尺寸 DIB 帧生成，不放大 EXE 默认小图标。已存在链接必须是同一 AppsFolder identity，且只改 IconLocation；未知目标拒绝，失败按原始字节回滚。仅通知该项 Shell 刷新，不启动应用、不重启 Explorer、不清缓存。CLI 无 fixture/provider 绕过。回归验证真正的 Windows Shell 渲染。无需将这些规则复制到全局 AGENTS.md。
 
@@ -130,7 +130,7 @@ python scripts/daily-update/runtime-health.py shells --runtime node --aliases np
 python scripts/daily-update/runtime-health.py mcp --out-dir <全新MCP证据子目录>
 ~~~
 
-三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标。空输出、旧版本、超时均失败。子进程隐藏窗口；MCP 模式调用第4项脚本，同时验证退出码、全新结果、两服务 identity、完整 initialize 与非空 tools/list。真实 query 仍按组件合同验收；此工具不证明已有客户端采用新运行时。
+三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标（`--aliases node` 接受 `24.x.y` 或 `v24.x.y` 并统一归一为无 `v` 版本号）。空输出、旧版本、超时均失败。子进程隐藏窗口；MCP 模式调用第4项脚本，同时验证退出码、全新结果、两服务 identity、完整 initialize 与非空 tools/list。真实 query 仍按组件合同验收；此工具不证明已有客户端采用新运行时。
 
 ## 6. python-update-gate.py（官方选择门）
 
@@ -203,7 +203,7 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 没有已记录文档状态时省略 `--document-state`。索引绑定 scope、checkpoint、RESULT、证据引用和文档状态哈希。核对证据漂移后显式刷新索引。恢复输出含 `run_status` 和 `checkpoint_conflict`，以及变化项、未完成清单和裁决。按 `run_status` 判断整体结果，按 `checkpoint_conflict` 定位范围与检查点的冲突。
 
-从第一次查询总手册或技能指引开始，给 `Read-SessionDocument.ps1` 传同一个 `<当次目录>/document-reads.json` 和任务需要的范围。
+从第一次查询总手册或技能指引开始，给 `Read-SessionDocument.ps1` 传同一个 `<当次目录>/document-reads.json` 和任务需要的范围（`host-runbook.md` 为约 54 行的分册路由索引，传 `-StartLine 1 -MaxRows 60 -MaxTotalBytes 15000` 完整读取后才会生成并登记 `StatePath`；仅部分截断或章节未命中时 `recorded=false` 且不会建档，建索引前须确认文件存在）。
 
 ~~~powershell
 & 'D:/Codex/.codex/scripts/Read-SessionDocument.ps1' -LiteralPath 'D:/Codex/.codex/docs/agent-guidance/skill-operations.md' -StatePath '<当次目录>/document-reads.json' -MarkdownSection '新装共享 skill'
@@ -213,7 +213,7 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 ## 有界导航、唯一执行面、工作树与代理摘要
 
-开始日更时只投影目标模块，不全文读取 manifest。唯一执行面由 `execution-gate` 统一只读核验 Antigravity `codex-ecosystem-update`（已启用且无其他启用的同类日更 sidecar）、DSH `schedule.json` 旧任务已删除且无同类活动任务、Codex 数据库/TOML 为 `PAUSED`、ZCode `automations` 为 0 以及 Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled`。代理端口从现场 loopback LISTENING 与配置取证；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用现役 `D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1` 验证真实 HTTP 204。
+开始日更时只投影目标模块，不全文读取 manifest。唯一执行面由 `execution-gate` 统一只读核验 Antigravity `codex-ecosystem-update`（已启用且无其他启用的同类日更 sidecar）、DSH `schedule.json` 旧任务已删除且无同类活动任务、Codex 数据库/TOML 为 `PAUSED`、ZCode `automations` 为 0 以及 Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled`。代理端口从现场 loopback（`127.0.0.1`/`::1`）及本机通配（`0.0.0.0`/`::`，兼容 Clash Verge `allow-lan`）LISTENING 与配置取证，并将选中/配置端口置顶保留在窗口内；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用 `pwsh -NoProfile -File D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1 -Proxy $PROXY` 验证真实 HTTP 204（脚本经 `[Console]::Out` 输出 JSON，用 `-File` 捕获 stdout）。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`（`Check` 模式不传仅限 `Restore` 的 `-EvidencePath`）。
 
 ~~~powershell
 python scripts/daily-update/preflight-summary.py module --id workstation-operations
@@ -258,7 +258,7 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 
 新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到合并冲突或哈希漂移时记录对应阻塞。
 
-调整 overlay 时在当次证据目录内创建独立审阅副本。生成 guarded decision 后、激活前，使用 `verify --config <原配置> --reviewed-candidate <审阅副本绝对路径>`。比对返回的 `candidate_tree_sha256` 和 `skill_md_sha256` 与 decision 的 `candidate_integrity`。二者对应同一副本后，让 guarded wrapper 以该份 decision 复验并激活，显式指定 `--name <skill>`。`candidate-line-ending-crlf` 指向相对于已绑定上游新增 CRLF 的文本。修复审阅副本后重新生成指纹，保留上游原有 CRLF。原暂存和收据均作为审阅基线。
+调整 overlay 时在当次证据目录内、且位于 `skills/staging` 子树之外创建独立审阅副本（如 `<当次目录>/skills/review/<skill>`；落入 `skills/staging` 会被拒绝为 `invalid-reviewed-candidate-path`）。生成 guarded decision 后、激活前，使用 `verify --config <原配置> --reviewed-candidate <审阅副本绝对路径>`。比对返回的 `candidate_tree_sha256` 和 `skill_md_sha256` 与 decision 的 `candidate_integrity`。二者对应同一副本后，让 guarded wrapper 以该份 decision 复验并激活，显式指定 `--name <skill>`。`candidate-line-ending-crlf` 指向相对于已绑定上游新增 CRLF 的文本。修复审阅副本后重新生成指纹，保留上游原有 CRLF。原暂存和收据均作为审阅基线。
 
 ## 共享技能分发
 

@@ -74,8 +74,14 @@ def observed_version(alias, output):
     return match[1] if match else None
 
 
+def normalize_expected_version(alias, expected):
+    if alias == 'node' and isinstance(expected, str) and re.fullmatch(r'v\d+\.\d+\.\d+', expected):
+        return expected[1:]
+    return expected
+
+
 def version_matches(alias, output, expected):
-    return observed_version(alias, output) == expected
+    return observed_version(alias, output) == normalize_expected_version(alias, expected)
 
 
 def validate_mcp_rows(rows):
@@ -116,6 +122,8 @@ def check_shells(runtime, expected, aliases=None):
     # npm's own version is independent of Node's version: callers must probe it separately.
     if runtime == 'node' and any(alias in ('npm', 'npx') for alias in aliases) and 'node' in aliases:
         raise ValueError('node-and-npm-require-separate-expected-versions')
+    if runtime == 'node' and tuple(aliases) == ('node',):
+        expected = normalize_expected_version('node', expected)
     git = shutil.which('git', path=env['PATH'])
     bash = pathlib.Path(git).resolve().parent.parent / 'bin/bash.exe' if git else None
     shells = {'powershell': shutil.which('pwsh', path=env['PATH']),

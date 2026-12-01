@@ -40,13 +40,18 @@ def proxy_config(value):
         return dict(status='invalid')
 
 
+def _is_local_listener_address(address):
+    addr = ipaddress.ip_address(address)
+    return addr.is_loopback or addr.is_unspecified
+
+
 def proxy_summary(rows, git_proxy, user_proxy):
     git, user = proxy_config(git_proxy), proxy_config(user_proxy)
     listeners = []
     seen = set()
     for row in rows:
         try:
-            if row['state'].lower() not in {'listen', 'listening'} or not ipaddress.ip_address(row['address']).is_loopback:
+            if row['state'].lower() not in {'listen', 'listening'} or not _is_local_listener_address(row['address']):
                 continue
             key = (row['address'], int(row['port']), int(row['pid']))
             if key in seen:
@@ -66,18 +71,22 @@ def proxy_summary(rows, git_proxy, user_proxy):
         selected = configured
     else:
         selected = None
+    prioritized = sorted(
+        listeners,
+        key=lambda row: 0 if selected is not None and row['port'] == selected else (1 if configured is not None and row['port'] == configured else 2),
+    )
     consistent = selected is not None and git == user and git.get('port') == selected
     scheme = git.get('scheme') if git.get('port') == selected else user.get('scheme') if user.get('port') == selected else 'http'
     return dict(ok=selected is not None, status='resolved' if selected is not None else 'ambiguous-or-unavailable',
                 proxy=f'{scheme}://127.0.0.1:{selected}' if selected is not None else None,
                 git=git, user_https=user, three_faces_consistent=consistent,
-                listener_count=len(listeners), listeners=listeners[:16], omitted_count=max(0, len(listeners)-16))
+                listener_count=len(listeners), listeners=prioritized[:16], omitted_count=max(0, len(listeners)-16))
 
 
 def live_proxy():
     command = r'''$ErrorActionPreference='Stop';$PSNativeCommandUseErrorActionPreference=$false;
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$rows=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalAddress -in @('127.0.0.1','::1')} | ForEach-Object {
+$rows=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalAddress -in @('127.0.0.1','::1','0.0.0.0','::')} | ForEach-Object {
  $name='unknown';try{$name=(Get-Process -Id $_.OwningProcess -ErrorAction Stop).ProcessName}catch{}
  [pscustomobject]@{state='Listen';address=$_.LocalAddress;port=$_.LocalPort;pid=$_.OwningProcess;process=$name}
 })

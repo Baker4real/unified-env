@@ -54,6 +54,19 @@ class PreflightSummaryTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertIsNone(result['proxy'])
 
+    def test_wildcard_listener_resolves_loopback_proxy_and_keeps_selected_port_in_window(self):
+        rows = [dict(state='Listen', address='127.0.0.1', port=27600 + i, pid=10, process='mihomo') for i in range(20)]
+        rows.append(dict(state='Listen', address='0.0.0.0', port=17897, pid=20, process='verge-mihomo'))
+        rows.append(dict(state='Listen', address='::', port=17897, pid=20, process='verge-mihomo'))
+        proxy = 'http://127.0.0.1:17897'
+        report = summary.proxy_summary(rows, proxy, proxy)
+        self.assertTrue(report['ok'])
+        self.assertTrue(report['three_faces_consistent'])
+        self.assertEqual(report['proxy'], proxy)
+        self.assertEqual(len(report['listeners']), 16)
+        self.assertEqual(report['omitted_count'], 6)
+        self.assertEqual(report['listeners'][0]['port'], 17897)
+
     def test_worktree_preserves_full_git_evidence_and_projects_renames_and_dirt_age(self):
         temp_root = 'D:/Codex/temp' if os.name == 'nt' else None
         with tempfile.TemporaryDirectory(dir=temp_root) as scratch:
