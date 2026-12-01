@@ -146,7 +146,7 @@ if ($failed.exitCode -ne 1 -or $failed.stdout -or -not $failed.stderr.Contains('
 }
 'Antigravity process snapshot checked fixed booleans and synthetic data exclusion on stdout and stderr, including query failure.'
 
-$proxyLog = Join-Path 'D:/agents/tmp' ('antigravity-proxy-health-' + [guid]::NewGuid().ToString('N') + '.log')
+$proxyLog = Join-Path $env:TEMP ('antigravity-proxy-health-' + [guid]::NewGuid().ToString('N') + '.log')
 $fixtureLines = @(
     'W1201 22:55:26.506881 116 cache.go:232] failed to get load code assist response: SYNTHETIC_PRIVATE_VALUE',
     'E1201 22:55:47.855558 99 server.go:1670] Failed to get OAuth token: oauth2.googleapis.com/token connectex SYNTHETIC_PRIVATE_VALUE',
