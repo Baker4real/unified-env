@@ -5,7 +5,12 @@ param(
     [Parameter(ParameterSetName='Smoke')][string]$EvidenceRoot = 'D:/agents/run-evidence/antigravity-desktop',
     [Parameter(ParameterSetName='Smoke')][switch]$Restart,
     [Parameter(ParameterSetName='Smoke')][switch]$CheckContextViewer,
-    [Parameter(Mandatory, ParameterSetName='ProcessSnapshot')][switch]$ProcessSnapshot
+    [Parameter(Mandatory, ParameterSetName='ProcessSnapshot')][switch]$ProcessSnapshot,
+    [Parameter(Mandatory, ParameterSetName='ProxySnapshot')][switch]$ProxySnapshot,
+    [Parameter(ParameterSetName='ProxySnapshot')][int[]]$ProcessId,
+    [Parameter(ParameterSetName='ProxySnapshot')][switch]$SkipNetwork,
+    [Parameter(ParameterSetName='ProxySnapshot')][string]$LogPath,
+    [Parameter(ParameterSetName='ProxySnapshot')][uri]$ControlProxy = 'http://127.0.0.1:17897'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,42 +18,8 @@ $diagnostics = Split-Path -Parent $PSScriptRoot
 . "$diagnostics/lib/AntigravityProcessIdentity.ps1"
 $appRoot = 'D:\Apps\Google.Antigravity'
 $app = Join-Path $appRoot 'Antigravity.exe'
-if ($PSCmdlet.ParameterSetName -eq 'ProcessSnapshot') {
-    $snapshot = @(Get-AntigravityProcessSnapshot -ExecutablePath $app)
-    return ConvertTo-Json -InputObject $snapshot -Compress
-}
-
-. "$diagnostics/lib/ProcessProxyReader.ps1"
 $backend = Join-Path $appRoot 'resources/bin/language_server.exe'
-$archive = Join-Path $appRoot 'resources/app.asar'
-$archiveHash = (Get-FileHash -LiteralPath $archive).Hash
-if ($archiveHash -ine $ExpectedArchiveSha256) { throw 'Antigravity archive differs from the expected build.' }
-$version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
-$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Google Antigravity.lnk'
-$launcher = 'D:\Apps\Google.Antigravity.Local\LaunchAntigravity.exe'
-$mainLog = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Antigravity/logs/main.log'
-$wslProbe = Join-Path $diagnostics 'Watch-WslLaunch.ps1'
-$wslState = (& (Join-Path $diagnostics 'Get-WslState.ps1')) | ConvertFrom-Json
-$wslFeature = @($wslState.windowsFeatures | Where-Object FeatureName -eq 'Microsoft-Windows-Subsystem-Linux')
-if ($wslState.status -ne 'complete' -or $wslFeature.Count -ne 1 -or $wslFeature[0].State -ne 'Disabled' -or
-    @($wslState.distributions).Count -ne 0 -or @($wslState.wslAppx).Count -ne 0 -or @($wslState.wslProcesses).Count -ne 0 -or
-    (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'WSL/wsl.exe') -PathType Leaf) -or
-    -not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32/wsl.exe') -PathType Leaf)) {
-    throw 'The WSL installer-stub scenario requires the Windows launcher with WSL disabled and no runtime or distributions.'
-}
-if (-not [IO.Path]::IsPathFullyQualified($EvidenceRoot)) { throw 'Evidence requires an absolute D drive path.' }
-$root = [IO.Path]::GetFullPath($EvidenceRoot)
-if ([IO.Path]::GetPathRoot($root) -ine 'D:\' -or $root.Substring(2).Contains(':')) { throw 'Evidence requires an ordinary D drive path.' }
-for ($parent = $root; $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
-    if (Test-Path -LiteralPath $parent) {
-        $item = Get-Item -LiteralPath $parent -Force
-        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Evidence path contains a file or reparse point.'
-        }
-    }
-}
-$run = Join-Path $root ([guid]::NewGuid().ToString('N'))
-$watchDirectory = Join-Path $run 'wsl-launches'
+$languageServerLog = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Antigravity/logs/language_server.log'
 
 function Get-WindowsHttpsProxy {
     $settings = Get-ItemProperty -LiteralPath 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Internet Settings'
@@ -90,6 +61,180 @@ function Test-GoogleOAuthConnection([uri]$Proxy, [string]$NoProxy) {
         } finally { $response.Dispose() }
     } finally { $body.Dispose(); $client.Dispose() }
 }
+
+function Get-SafeAntigravityProxy($Values) {
+    $safe = [ordered]@{}
+    foreach ($key in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY')) {
+        $value = [string]$Values[$key]
+        if ([string]::IsNullOrWhiteSpace($value)) { $safe[$key] = @{status='unset'}; continue }
+        $uri = $null
+        if (-not [Uri]::TryCreate($value,[UriKind]::Absolute,[ref]$uri) -or
+            $uri.Scheme -notin @('http','https','socks','socks4','socks4a','socks5','socks5h') -or
+            $uri.Host -notmatch '\A[A-Za-z0-9.\-:\[\]]+\z') {
+            $safe[$key] = @{status='unparseable'}
+            continue
+        }
+        $safe[$key] = @{status='set';scheme=$uri.Scheme;host=$uri.Host;port=$uri.Port;credentialsPresent=($uri.UserInfo.Length -gt 0)}
+    }
+    $noProxy = [string]$Values['NO_PROXY']
+    $safe['NO_PROXY'] = @{
+        isSet = (-not [string]::IsNullOrWhiteSpace($noProxy))
+        googleOAuthBypassed = ($noProxy -match '(?i)(?:^|,)\s*(?:\*|(?:\*?\.)?googleapis\.com|oauth2\.googleapis\.com)(?::443)?\s*(?:,|$)')
+    }
+    $safe
+}
+
+function Get-OAuthProbeResult([uri]$Proxy, [string]$NoProxy, [string]$Route) {
+    $proxySummary = if ($Proxy) { @{scheme=$Proxy.Scheme;host=$Proxy.Host;port=$Proxy.Port} } else { $null }
+    try {
+        $result = Test-GoogleOAuthConnection $Proxy $NoProxy
+        [pscustomobject]@{route=$Route;proxy=$proxySummary;status='reachable';httpStatus=$result.httpStatus;oauthError=$result.oauthError}
+    } catch {
+        [pscustomobject]@{route=$Route;proxy=$proxySummary;status='unreachable';httpStatus=$null;oauthError=$null}
+    }
+}
+
+function Get-AntigravityProxyLogSummary([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [pscustomobject]@{status='unavailable';scannedLines=0;matchingLines=0;recent=@()}
+    }
+    try {
+        $lines = @(Get-Content -LiteralPath $Path -Tail 200 -ErrorAction Stop)
+        $matchingLines = @($lines | Where-Object { $_ -match 'oauth2\.googleapis\.com/token|failed to get load code assist response|Failed to get OAuth token' })
+        $recent = @($matchingLines | Select-Object -Last 4 | ForEach-Object {
+            $stamp = if ($_ -match '^(?<stamp>[A-Z]\d{4} \d{2}:\d{2}:\d{2}\.\d{6})') { $Matches.stamp } else { $null }
+            $category = if ($_ -match 'connectex') { 'oauth-tcp-timeout' }
+                elseif ($_ -match 'Failed to get OAuth token') { 'oauth-token-refresh-failed' }
+                elseif ($_ -match 'loadCodeAssist|load code assist') { 'load-code-assist-failed' }
+                else { 'oauth-related-failure' }
+            [pscustomobject]@{stamp=$stamp;category=$category}
+        })
+        [pscustomobject]@{status='read';scannedLines=$lines.Count;matchingLines=$matchingLines.Count;recent=$recent}
+    } catch {
+        [pscustomobject]@{status='unavailable';scannedLines=0;matchingLines=0;recent=@()}
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'ProxySnapshot') {
+    . "$diagnostics/lib/ProcessProxyReader.ps1"
+    Initialize-ProxyReader
+    if ($ProcessId -and $ProcessId.Count -gt 5) { throw 'antigravity-proxy-process-limit' }
+    $targets = if ($ProcessId) {
+        @(foreach ($targetId in @($ProcessId | Select-Object -Unique)) {
+            Get-Process -Id $targetId -ErrorAction Stop
+        })
+    } else {
+        $sessionId = (Get-Process -Id $PID -ErrorAction Stop).SessionId
+        $main = @(Get-AntigravityObservedProcess $app $sessionId | Where-Object isDesktopMain)
+        if ($main.Count -ne 1) { throw 'antigravity-proxy-main-count' }
+        $rows = [Collections.Generic.List[object]]::new()
+        $rows.Add((Get-Process -Id $main[0].pid -ErrorAction Stop))
+        $backendRows = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'language_server.exe' AND SessionId = $sessionId" `
+            -Property ProcessId,SessionId,ExecutablePath,CreationDate -ErrorAction Stop |
+            Where-Object { $_.ExecutablePath -ieq $backend } | Sort-Object CreationDate | Select-Object -First 4)
+        foreach ($row in $backendRows) { $rows.Add((Get-Process -Id $row.ProcessId -ErrorAction Stop)) }
+        @($rows)
+    }
+    if ($targets.Count -eq 0 -or $targets.Count -gt 5) { throw 'antigravity-proxy-process-count' }
+
+    $windowsProxy = Get-WindowsHttpsProxy
+    $windowsSummary = if ($windowsProxy) {
+        @{enabled=$true;scheme=$windowsProxy.Scheme;host=$windowsProxy.Host;port=$windowsProxy.Port}
+    } else { @{enabled=$false;scheme=$null;host=$null;port=$null} }
+    $rawById = @{}
+    $processRows = @(foreach ($target in $targets) {
+        $row = [ordered]@{name=$target.ProcessName;pid=$target.Id;startedAtUtc=$null;environmentStatus='unavailable';proxy=$null;matchesWindowsProxy=$false}
+        try {
+            $startedUtc = $target.StartTime.ToUniversalTime()
+            $row.startedAtUtc = $startedUtc.ToString('o')
+            $values = [HostDiagnostics.ProxyReader]::ReadProxy($target.Id,$startedUtc.ToFileTimeUtc())
+            $rawById[[int]$target.Id] = $values
+            $row.proxy = Get-SafeAntigravityProxy $values
+            $expected = if ($windowsProxy) { $windowsProxy.GetLeftPart([UriPartial]::Authority) } else { '' }
+            $row.matchesWindowsProxy = ([string]$values['HTTPS_PROXY'] -ieq $expected)
+            $row.environmentStatus = 'read'
+        } catch { }
+        [pscustomobject]$row
+    })
+    $primary = @($processRows | Where-Object { $_.name -eq 'language_server' -and $_.environmentStatus -eq 'read' } | Select-Object -First 1)
+    if ($primary.Count -eq 0) { $primary = @($processRows | Where-Object environmentStatus -EQ 'read' | Select-Object -First 1) }
+    $primaryValues = if ($primary.Count -eq 1) { $rawById[[int]$primary[0].pid] } else { $null }
+    $activeProxy = $null
+    $activeRaw = if ($primaryValues) { [string]$primaryValues['HTTPS_PROXY'] } else { '' }
+    $activeValid = $true
+    if ($activeRaw) {
+        $activeValid = [Uri]::TryCreate($activeRaw,[UriKind]::Absolute,[ref]$activeProxy) -and $activeProxy.Scheme -in @('http','https')
+    }
+    $active = if ($SkipNetwork) {
+        [pscustomobject]@{route=$(if ($activeRaw) {'proxy'} else {'direct'});proxy=$null;status='skipped';httpStatus=$null;oauthError=$null}
+    } elseif (-not $primaryValues -or -not $activeValid) {
+        [pscustomobject]@{route='invalid-or-unavailable';proxy=$null;status='unreachable';httpStatus=$null;oauthError=$null}
+    } else {
+        Get-OAuthProbeResult $activeProxy ([string]$primaryValues['NO_PROXY']) $(if ($activeProxy) {'proxy'} else {'direct'})
+    }
+    $control = $null
+    if (-not $SkipNetwork) {
+        $sameProxy = $activeProxy -and $activeProxy.GetLeftPart([UriPartial]::Authority) -ieq $ControlProxy.GetLeftPart([UriPartial]::Authority)
+        $control = if ($sameProxy -and $active.status -ne 'unreachable') { $active }
+            else { Get-OAuthProbeResult $ControlProxy '' 'control' }
+    }
+    $recommendation = if ($SkipNetwork) { 'run-network-probe' }
+        elseif ($active.status -eq 'reachable') { 'none' }
+        elseif ($primaryValues -and $primaryValues['NO_PROXY'] -match '(?i)(?:^|,)\s*(?:\*|(?:\*?\.)?googleapis\.com|oauth2\.googleapis\.com)(?::443)?\s*(?:,|$)') { 'remove-google-oauth-no-proxy-bypass' }
+        elseif ($control -and $control.status -eq 'reachable' -and -not $windowsProxy) { 'enable-windows-proxy-and-cold-restart' }
+        elseif ($control -and $control.status -eq 'reachable') { 'cold-restart-antigravity' }
+        else { 'check-clash-proxy-and-current-node' }
+    $status = if ($SkipNetwork -and $primaryValues) { 'partial' } elseif ($active.status -eq 'reachable') { 'healthy' } else { 'unhealthy' }
+    $report = [pscustomobject]@{
+        status=$status
+        windowsProxy=$windowsSummary
+        processes=$processRows
+        oauth=@{active=$active;control=$control}
+        log=$(if ($LogPath) { Get-AntigravityProxyLogSummary $LogPath } else { Get-AntigravityProxyLogSummary $languageServerLog })
+        recommendation=$recommendation
+    }
+    $json = $report | ConvertTo-Json -Depth 8 -Compress
+    if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 6000) { throw 'antigravity-proxy-output-budget-exceeded' }
+    $json
+    if ($status -eq 'unhealthy') { exit 1 }
+    return
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'ProcessSnapshot') {
+    $snapshot = @(Get-AntigravityProcessSnapshot -ExecutablePath $app)
+    return ConvertTo-Json -InputObject $snapshot -Compress
+}
+
+. "$diagnostics/lib/ProcessProxyReader.ps1"
+$archive = Join-Path $appRoot 'resources/app.asar'
+$archiveHash = (Get-FileHash -LiteralPath $archive).Hash
+if ($archiveHash -ine $ExpectedArchiveSha256) { throw 'Antigravity archive differs from the expected build.' }
+$version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Google Antigravity.lnk'
+$launcher = 'D:\Apps\Google.Antigravity.Local\LaunchAntigravity.exe'
+$mainLog = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Antigravity/logs/main.log'
+$wslProbe = Join-Path $diagnostics 'Watch-WslLaunch.ps1'
+$wslState = (& (Join-Path $diagnostics 'Get-WslState.ps1')) | ConvertFrom-Json
+$wslFeature = @($wslState.windowsFeatures | Where-Object FeatureName -eq 'Microsoft-Windows-Subsystem-Linux')
+if ($wslState.status -ne 'complete' -or $wslFeature.Count -ne 1 -or $wslFeature[0].State -ne 'Disabled' -or
+    @($wslState.distributions).Count -ne 0 -or @($wslState.wslAppx).Count -ne 0 -or @($wslState.wslProcesses).Count -ne 0 -or
+    (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'WSL/wsl.exe') -PathType Leaf) -or
+    -not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32/wsl.exe') -PathType Leaf)) {
+    throw 'The WSL installer-stub scenario requires the Windows launcher with WSL disabled and no runtime or distributions.'
+}
+if (-not [IO.Path]::IsPathFullyQualified($EvidenceRoot)) { throw 'Evidence requires an absolute D drive path.' }
+$root = [IO.Path]::GetFullPath($EvidenceRoot)
+if ([IO.Path]::GetPathRoot($root) -ine 'D:\' -or $root.Substring(2).Contains(':')) { throw 'Evidence requires an ordinary D drive path.' }
+for ($parent = $root; $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
+    if (Test-Path -LiteralPath $parent) {
+        $item = Get-Item -LiteralPath $parent -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Evidence path contains a file or reparse point.'
+        }
+    }
+}
+$run = Join-Path $root ([guid]::NewGuid().ToString('N'))
+$watchDirectory = Join-Path $run 'wsl-launches'
 
 $proxy = Get-WindowsHttpsProxy
 $owner = [guid]::NewGuid().ToString('N')

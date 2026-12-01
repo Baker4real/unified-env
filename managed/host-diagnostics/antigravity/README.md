@@ -9,6 +9,18 @@
 & './managed/host-diagnostics/antigravity-addons/Deploy-AntigravityAddons.ps1' -Mode Apply
 ```
 
+## 只读排查 OAuth 与代理
+
+遇到 `loadCodeAssist`、`oauth2.googleapis.com/token` 或 `connectex` 超时时，从仓库根运行：
+
+```powershell
+& './managed/host-diagnostics/antigravity/Test-AntigravityDesktop.ps1' -ProxySnapshot
+```
+
+该模式不启动、停止或重启应用，不读取或刷新令牌。它核对当前桌面主进程与至多四个后端的 PEB 代理摘要、Windows 手动代理和 `NO_PROXY` 绕行，只输出代理 scheme/host/port 与凭据存在标记；同时把 `language_server.log` 最近 200 行内的 OAuth 相关错误投影为至多四条固定分类，不回显原始日志、完整命令行或其他环境变量。
+
+默认还分别以进程实际 `HTTPS_PROXY` 路径和本机 Clash 控制路径 `127.0.0.1:17897` 发匿名 OAuth 请求，以 `HTTP 400` / `invalid_request` 验证连通性。`status=healthy` 只表示应用实际路径通过；应用路径失败而控制路径通过时，`recommendation` 区分启用 Windows 代理后冷启动、仅冷启动、移除 Google `NO_PROXY` 绕行和检查 Clash 节点。`-SkipNetwork` 只做本地快照并返回 `partial`，不代表 OAuth 健康。
+
 ## 复测更新后的应用
 
 1. 更新前运行 [扩展对账器的 Status](../antigravity-addons/README.md#更新目标与离线验收)，确认 `updateTarget.ready=true`。两个注册表视图的 NSIS 产品键与卸载登记都应指向 D 盘。再从官方渠道更新，核对新版来源和 `resources/app.asar` SHA-256，保留对应版本的官方包用于恢复。
