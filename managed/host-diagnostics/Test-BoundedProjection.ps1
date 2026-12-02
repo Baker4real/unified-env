@@ -151,6 +151,17 @@ if ([Text.Encoding]::UTF8.GetByteCount($directSectionJson) + 2 -gt 1000 -or $dir
     $directSection.sources[0].omittedRows -ne 2 -or $directSection.sources[0].rows[0].line -ne 4) { throw 'Direct Markdown selection lost original line window, filter or omission counts.' }
 $checks.Add(@{ name = 'direct-markdown-section-composes-with-existing-window-filter-and-row-cap'; status = 'pass' })
 
+$containsHelp = Get-Help $script -Parameter Contains
+$containsHelpText = $containsHelp.description | Out-String
+if ($containsHelpText -notmatch 'fixed substring|固定子串') { throw 'Contains help does not declare fixed-substring semantics.' }
+$regexLookingContainsJson = @(& $pwsh -NoProfile -NonInteractive -File $script -LiteralPath $markdownPath -Contains '正文|子节' -MaxRows 10 -MaxTotalBytes 1000) -join "`n"
+$regexLookingContainsCode = $LASTEXITCODE
+$regexLookingContains = $regexLookingContainsJson | ConvertFrom-Json -AsHashtable
+if ($regexLookingContainsCode -ne 0 -or $regexLookingContains.sources[0].matchedRows -ne 0 -or $regexLookingContains.sources[0].rows.Count -ne 0) {
+    throw 'Contains treated a regular expression as a fixed substring.'
+}
+$checks.Add(@{ name = 'contains-help-and-regex-looking-literal'; status = 'pass' })
+
 $psSourcePath = Join-Path $runRoot 'functions with spaces.ps1'
 @'
 # function Get-Target { "decoy comment" }

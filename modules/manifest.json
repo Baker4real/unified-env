@@ -380,6 +380,7 @@
         "managed/host-diagnostics/Invoke-RemotePython.ps1",
         "managed/host-diagnostics/codex_diagnostics.py",
         "managed/host-diagnostics/Invoke-UuTerminalCommand.ps1",
+        "managed/host-diagnostics/Get-WeChatDevToolsUpdateDiagnostic.ps1",
         "managed/host-diagnostics/RemoteOperations.psm1",
         "managed/host-diagnostics/Get-SafeTreeDeleteCapability.ps1",
         "managed/host-diagnostics/Test-LoopbackProxy.ps1",
@@ -408,6 +409,7 @@
           "docs/handoffs/20260902T164751Z-safe-tree-delete-status-slow-path.md",
           "tests/Test-AntigravityDesktopContracts.ps1",
           "docs/env-governance/host-diagnostics.md",
+          "docs/env-governance/wechat-devtools-update-diagnostics.md",
           "docs/env-governance/gui-session.md",
           "tests/Test-RemoteMagpiePortable.ps1",
           "docs/specs/2026-10-10-safe-cleanup-job.md",
@@ -587,6 +589,7 @@
             "tests/Test-LoopbackProxy.ps1",
             "tests/Test-RemoteProcesses.ps1",
             "tests/Test-StudyLink.ps1",
+            "tests/Test-WeChatDevToolsUpdateDiagnostic.ps1",
             "tests/Test-GitHubReleaseAsset.ps1",
             "tests/Test-UuMarkerReader.ps1"
           ],

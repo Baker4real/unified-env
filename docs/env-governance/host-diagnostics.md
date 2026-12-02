@@ -14,6 +14,7 @@ intent: 定义诊断工具的源码归属、部署闭包、输出边界和验收
 | 入口 | 行为与完成边界 |
 |---|---|
 | `Read-BoundedProjection.ps1` | 文本、Markdown 章节、字段白名单 JSONL、字段白名单单份 JSON（spec `format:"json"`，文件超过 4 MiB 时不解析，报 `json-too-large` 和退出 1）与 `-HttpLog` 共用整批默认 6000 UTF-8 字节预算。已知敏感字段在裁剪前处理；HTTP 模式只输出固定事件与安全字段。活动日志允许写入/轮转；含 UTF-8 替换字符的行整行跳过，计 `replacementCharacterRows`，返回 `read-with-encoding-omissions` 和退出 1。未知行不回显，计数不是零错误证明。 |
+| `Get-WeChatDevToolsUpdateDiagnostic.ps1` | 有界只读定位微信开发者工具内置更新的下载、安装器启动与退出事件，核验数据根 junction、安装器哈希/签名和实际包版本。`shell.openPath` 成功不等于安装成功；独立 NSIS 错误保持 `not-captured`。调用与阶段判定见 [专用合同](wechat-devtools-update-diagnostics.md)。 |
 | `Read-SessionDocument.ps1` | 静态文档的会话内读取入口，复用有界投影器；以内容 SHA-256 和读取选择识别重复，只把已实际返回的内容登记到显式 `StatePath`；有行因 `MaxValueChars` 带 `[value clipped]` 时报 `incomplete`，不登记。未变化时返回指针，`-Refresh` 强制重读。 |
 | `Get-GitHubPublicationTarget.ps1` | 只读回查显式仓库的所有者、可见性、默认分支和写权限；与预期比较，输出 `observed` / `ready` / `mismatch` / `error`。不执行发布，也不产生用户授权。 |
 | `screenshot-geometry.mjs` | 纯数据函数 `selectScreenshotForClick`，从同一坐标系的截图元数据中选择唯一完整覆盖窗口的截图，并校验、换算点击坐标。无 GUI 操作；缺失或歧义直接报错。 |

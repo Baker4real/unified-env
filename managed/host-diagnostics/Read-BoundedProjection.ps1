@@ -1,3 +1,9 @@
+<#
+.SYNOPSIS
+Projects selected input records within a shared output budget.
+.PARAMETER Contains
+Filters input with an ordinal case-insensitive fixed substring, not a regular expression.
+#>
 [CmdletBinding(DefaultParameterSetName = 'Spec')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Spec')][string]$InputSpecPath,
