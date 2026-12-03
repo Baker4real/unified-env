@@ -694,13 +694,31 @@ exit 0
     if ($result.stdout -or $result.stderr.Contains('synthetic-worker-output-do-not-echo')) { throw 'An incomplete output stream was exposed.' }
 }
 
-Assert-Case 'python -c preflight rejects single-quoted escaped quotes and multiline inline code without exposing source' {
+Assert-Case 'python -c preflight rejects single/double-quoted escaped quotes and multiline inline code without exposing source' {
     $invalidCases = @(
         @{
             Source = @'
 python -c 'print(\"PRIVATE-PY-SENTINEL\")'
 '@
             Reason = 'single-quoted-backslash-quote'
+        },
+        @{
+            Source = @'
+python -c "print(\"PRIVATE-PY-SENTINEL\")"
+'@
+            Reason = 'double-quoted-backslash-quote'
+        },
+        @{
+            Source = @'
+py -3.14 -X utf8 -c "con.execute(f'SELECT count(*) FROM \"{t[0]}\" PRIVATE-PY-SENTINEL')"
+'@
+            Reason = 'double-quoted-backslash-quote'
+        },
+        @{
+            Source = @'
+python -c "x = \"\"; print('PRIVATE-PY-SENTINEL')"
+'@
+            Reason = 'double-quoted-backslash-quote'
         },
         @{
             Source = @'

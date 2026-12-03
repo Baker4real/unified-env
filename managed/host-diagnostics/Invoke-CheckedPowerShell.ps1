@@ -394,7 +394,7 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
     }
 }
 
-# PowerShell single-quoted strings do not unescape \", and multiline inline python -c strings repeatedly break on
+# PowerShell single/double-quoted strings do not unescape \", and multiline inline python -c strings repeatedly break on
 # mixed PowerShell/Python quoting. Require here-strings (@' ... '@ | python -) or .py files instead.
 foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
     $elements = @($command.CommandElements)
@@ -409,6 +409,17 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             ($flag -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $flag.Value -ceq '-c')
         if (-not $isDashC) { continue }
         $code = $elements[$index + 1]
+        if (($code -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+             $code -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) -and
+            $code.StringConstantType -eq 'DoubleQuoted' -and
+            $code.Extent.Text.Length -ge 3 -and (
+                $code.Extent.Text.EndsWith('\"') -or
+                ($elements.Count -gt ($index + 2) -and $elements[$index + 2].Extent.StartOffset -eq $code.Extent.EndOffset)
+            )) {
+            [Console]::Error.WriteLine(('CheckedPowerShell native-argument-error command=python parameter=-c reason=double-quoted-backslash-quote line={0} column={1}; use @'' ... ''@ | python - or write a .py file' -f
+                $code.Extent.StartLineNumber, $code.Extent.StartColumnNumber))
+            exit 2
+        }
         if ($code -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
             if ($code.StringConstantType -eq 'SingleQuoted' -and $code.Value.Contains('\"')) {
                 [Console]::Error.WriteLine(('CheckedPowerShell native-argument-error command=python parameter=-c reason=single-quoted-backslash-quote line={0} column={1}; use @'' ... ''@ | python - or write a .py file' -f
