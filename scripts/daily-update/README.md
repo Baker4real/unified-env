@@ -21,7 +21,7 @@ python scripts/daily-update/store-update-gate.py prepare --config <当次.json>
 python scripts/daily-update/store-update-gate.py apply --config <同一当次.json>
 ~~~
 
-Codex 升级前将独立取得的旧版官方 x64 MSIX 保存在当次目录。`prepare` 比对归档签名、包身份及已安装旧版的 manifest、块映射、包签名、主程序。`apply_ready: true` 才可应用。`apply` 重验当次计划和归档 SHA-256，使用 `Add-AppxPackage -MainPackage <精确包名> -Register` 注册已证实的暂存包。精确服务和已知扩展宿主会暂时退出。发现其他应用进程时保留人工核查。
+Codex 升级前将独立取得的旧版官方 x64 MSIX 保存在当次目录（复用历史归档时只查 `daily-codex-ecosystem-update\*\store-rollback*\*`，不全根递归扫描 `run-evidence`）。`prepare` 比对归档签名、包身份及已安装旧版的 manifest、块映射、包签名、主程序。`apply_ready: true` 才可应用。`apply` 重验当次计划和归档 SHA-256，使用 `Add-AppxPackage -MainPackage <精确包名> -Register` 注册已证实的暂存包。精确服务和已知扩展宿主会暂时退出。发现其他应用进程时保留人工核查。
 
 `installation_ok` 记录部署和注册观察。Codex 还须通过装载签名、沙箱服务镜像、实际插件采用及受管菜单和闭包验收。`official-client-refresh-pending` 退出 `2`，保留本次 Apply 收据，等待用户启动官方客户端。用新的回执名续验，避免重放安装。
 
@@ -57,7 +57,7 @@ python scripts/daily-update/post-update-closeout.py check --run-directory <当�
 python scripts/daily-update/post-update-closeout.py repair --run-directory <全新修复目录>
 ~~~
 
-check 仅调用现有 system provenance status、菜单/closure/catalog 审计；证据以 create-only 写入 post-refresh，健康状态不改 active。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。当 Store/PrimaryRuntime 刷新同时覆盖 `.system` 且随附插件引入未译新英文串时，先跑 `repair` 保存 `.system` 官方英文基线，再以 `apply-skill-menu-i18n-overlay.cjs --merge-pack <pack.json> --apply` 补译，随后在全新修复目录重跑 `repair`；若 `remote_plugin_catalog` 检出已退役条目，运行 `retired-skill-menu-surface.cjs --apply --include-remote-catalog` 清理后再做最终审计。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
+check 仅调用现有 system provenance status、菜单/closure/catalog 审计；每个 `<yyyyMMdd-HHmmss>[-suffix]` 运行目录内仅以 create-only 写入一次 `post-refresh/result.json`，健康状态不改 active（在全部技能/插件变动后运行一次，复检另建同级 `<yyyyMMdd-HHmmss>-closeout` 目录，拒绝当次目录下的嵌套子目录）。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。当 Store/PrimaryRuntime 刷新同时覆盖 `.system` 且随附插件引入未译新英文串时，先跑 `repair` 保存 `.system` 官方英文基线，再以 `apply-skill-menu-i18n-overlay.cjs --merge-pack <pack.json> --apply` 补译，随后在全新修复目录重跑 `repair`；只读核查退役菜单面直接调 `node D:/Codex/.codex/scripts/retired-skill-menu-surface.cjs`（默认输出 JSON，不传 `--json`），若 `remote_plugin_catalog` 检出已退役条目，运行 `retired-skill-menu-surface.cjs --apply --include-remote-catalog` 清理后再做最终审计。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
 
 ### 审计摘要默认出口
 
@@ -114,7 +114,7 @@ node D:\agents\projects\统一环境\scripts\daily-update\sweep-diff.cjs <prev.t
 node D:\agents\projects\统一环境\scripts\daily-update\mcp-smoke.cjs <outDir>
 ```
 
-启动 Serena 与 CodeGraph 的 MCP stdio 服务,写 `<outDir>\mcp-smoke-result.json`。
+启动 Serena 与 CodeGraph 的 MCP stdio 服务,写 `<outDir>\mcp-smoke-result.json`；CLI 符号可用性抽检用 `codegraph status` 与 `codegraph explore "<symbol>"`（或 `query`）。
 全部成功退出码 0,否则 1。建议在 `D:\agents\projects\统一环境` 下运行。
 
 ## 5. runtime-health.py（更新前后验收）
@@ -203,10 +203,11 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 没有已记录文档状态时省略 `--document-state`。索引绑定 scope、checkpoint、RESULT、证据引用和文档状态哈希。核对证据漂移后显式刷新索引。恢复输出含 `run_status` 和 `checkpoint_conflict`，以及变化项、未完成清单和裁决。按 `run_status` 判断整体结果，按 `checkpoint_conflict` 定位范围与检查点的冲突。
 
-从第一次查询总手册或技能指引开始，给 `Read-SessionDocument.ps1` 传同一个 `<当次目录>/document-reads.json` 和任务需要的范围（`host-runbook.md` 为约 54 行的分册路由索引，传 `-StartLine 1 -MaxRows 60 -MaxTotalBytes 15000` 完整读取后才会生成并登记 `StatePath`；仅部分截断或章节未命中时 `recorded=false` 且不会建档，建索引前须确认文件存在）。
+从第一次查询总手册或技能指引开始，给 `Read-SessionDocument.ps1` 传同一个 `<当次目录>/document-reads.json` 和任务需要的范围（脚本默认 `-MaxRows 20 -MaxValueChars 200`，宽表格行被截断会返回 `status="incomplete"`、`state.recorded=false` 且不建档；读 `host-runbook.md` 传 `-StartLine 1 -MaxRows 80 -MaxValueChars 2000 -MaxTotalBytes 20000`，读 `skill-operations.md` 章节传 `-MaxRows 100 -MaxValueChars 2000 -MaxTotalBytes 30000`，建索引前确认 `status="read"` 且 `StatePath` 已生成）。
 
 ~~~powershell
-& 'D:/Codex/.codex/scripts/Read-SessionDocument.ps1' -LiteralPath 'D:/Codex/.codex/docs/agent-guidance/skill-operations.md' -StatePath '<当次目录>/document-reads.json' -MarkdownSection '新装共享 skill'
+& 'D:/Codex/.codex/scripts/Read-SessionDocument.ps1' -LiteralPath 'D:/Codex/.codex/docs/agent-guidance/host-runbook.md' -StatePath '<当次目录>/document-reads.json' -StartLine 1 -MaxRows 80 -MaxValueChars 2000 -MaxTotalBytes 20000
+& 'D:/Codex/.codex/scripts/Read-SessionDocument.ps1' -LiteralPath 'D:/Codex/.codex/docs/agent-guidance/skill-operations.md' -StatePath '<当次目录>/document-reads.json' -MarkdownSection '新装共享 skill' -MaxRows 100 -MaxValueChars 2000 -MaxTotalBytes 30000
 ~~~
 
 恢复时沿用索引返回的 StatePath 和章节选择。确实缺少正文时传 `-Refresh` 读取所需范围。
@@ -245,7 +246,7 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 ## 逐项暂存技能候选
 
-使用已有本地克隆和精确 Git 提交。为一个技能在当次证据目录保存配置。
+使用已有本地克隆和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`；多技能大仓 `clone` 前先查 `gh api repos/<owner>/<repo>/compare/<old>...<new> --jq '[.files[].filename]'`，`upstream_path` 下零变更时直接跳过克隆）。为一个技能在当次证据目录保存配置。
 
 ~~~json
 {"run_directory":"D:/agents/run-evidence/daily-codex-ecosystem-update/<ts>","repository":"D:/path/to/upstream-clone","active_root":"D:/agents/skills-manager/skills","name":"<skill>","mode":"update","upstream_path":"skills/<skill>","old_commit":"<精确旧提交>","new_commit":"<精确新提交>"}
@@ -256,7 +257,7 @@ python -B scripts/daily-update/stage-skill-candidates.py stage --config <当次�
 python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一配置>
 ~~~
 
-新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到合并冲突或哈希漂移时记录对应阻塞。
+新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到 `text-merge-conflict`（未写 `receipt.json`）且本地 overlay 可安全三方消解时，在独立审阅副本 `<当次目录>/skills/review/<skill>` 完成合并，经 `install_skill_guarded.py --candidate <审阅副本> --candidate-integrity-only` 生成指纹后直接走 `--dry-run` 与正式激活；无法安全合并或哈希漂移时记录对应阻塞。
 
 调整 overlay 时在当次证据目录内、且位于 `skills/staging` 子树之外创建独立审阅副本（如 `<当次目录>/skills/review/<skill>`；落入 `skills/staging` 会被拒绝为 `invalid-reviewed-candidate-path`）。生成 guarded decision 后、激活前，使用 `verify --config <原配置> --reviewed-candidate <审阅副本绝对路径>`。比对返回的 `candidate_tree_sha256` 和 `skill_md_sha256` 与 decision 的 `candidate_integrity`。二者对应同一副本后，让 guarded wrapper 以该份 decision 复验并激活，显式指定 `--name <skill>`。`candidate-line-ending-crlf` 指向相对于已绑定上游新增 CRLF 的文本。修复审阅副本后重新生成指纹，保留上游原有 CRLF。原暂存和收据均作为审阅基线。
 
