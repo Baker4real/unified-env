@@ -5,7 +5,8 @@
 // Denies mechanical mistakes before the command runs:
 //   1. recursive directory deletes that bypass the managed safe-tree-delete entry;
 //   2. Recycle Bin moves outside the managed recycle entry, inline or inside a .ps1/.psm1 the command runs;
-//   3. emptying the Recycle Bin, which is permanent deletion and stays with the user;
+//   3. emptying the Recycle Bin outside the managed recycle entry: permanent deletion is forbidden by default and
+//      only runs with explicit user permission via Invoke-ManagedRecycle.ps1 (EmptyCheck -> EmptyPlan -> EmptyApply);
 //   4. PowerShell native-CLI flags followed by an unquoted comma list, which PowerShell splits into an array;
 //   5. `git clone` from a local path without --no-hardlinks: git hardlinks the source's .git/objects into the
 //      clone, and safe-tree-delete refuses hardlinked files, so the clone can never be deleted afterwards;
@@ -324,23 +325,33 @@ function referencedScripts(command, cwd, io) {
 
 function recycleReason(where) {
   return `${where}回收站移动只能走受管入口 ${MANAGED_RECYCLE}：先 -Mode Plan，用户在本任务里明确授权后再 -Mode Apply` +
-    `（说明见 ${GUIDANCE}\\host-runbook\\safe-tree-delete.md 的受管回收一节）。${TEXT_ONLY_HINT}`
+    `（说明见 ${GUIDANCE}\\host-runbook\\managed-recycle.md）。${TEXT_ONLY_HINT}`
 }
 
 function emptyBinReason(where) {
-  return `${where}清空回收站或删除 $Recycle.Bin 里的内容是永久删除，Agent 不执行；请用户自己清空回收站。${TEXT_ONLY_HINT}`
+  return `${where}清空回收站或删除 $Recycle.Bin 里的内容是永久删除，默认禁止；仅在用户当前任务明确允许删除回收站内容时，` +
+    `走受管入口 ${MANAGED_RECYCLE}：先 -Mode EmptyCheck -DriveLetter <盘符>，再 -Mode EmptyPlan -DriveLetter <盘符> -Purpose <用途> -Authorization <用户明确授权原话>，` +
+    `核对后 -Mode EmptyApply -PlanPath <emptyPlanPath> -ApprovedPlanSha256 <planSha256> -ConfirmEmptyRecycleBin` +
+    `（说明见 ${GUIDANCE}\\host-runbook\\managed-recycle.md）。${TEXT_ONLY_HINT}`
+}
+
+function deletesFromRecycleBin(text) {
+  return text.split(/[\r\n;]+/).some(statement => RECYCLE_BIN_PATH.test(statement) && DELETE_VERB.test(statement))
 }
 
 // Returns a deny reason when the command, or a script it references, recycles or empties the bin.
 function recycleDecision(command, cwd, io) {
-  if (EMPTY_BIN_PATTERNS.some(pattern => pattern.test(command)) ||
-    (RECYCLE_BIN_PATH.test(command) && DELETE_VERB.test(command))) return emptyBinReason('')
+  if (EMPTY_BIN_PATTERNS.some(pattern => pattern.test(command)) || deletesFromRecycleBin(command)) {
+    return emptyBinReason('')
+  }
   if (RECYCLE_PATTERNS.some(pattern => pattern.test(command))) return recycleReason('')
   for (const script of referencedScripts(command, cwd, io)) {
     if (win32.basename(script).toLowerCase() === 'invoke-managedrecycle.ps1') continue
     const text = io.read(script)
     if (!text) continue
-    if (EMPTY_BIN_PATTERNS.some(pattern => pattern.test(text))) return emptyBinReason(`脚本 ${script} 里：`)
+    if (EMPTY_BIN_PATTERNS.some(pattern => pattern.test(text)) || deletesFromRecycleBin(text)) {
+      return emptyBinReason(`脚本 ${script} 里：`)
+    }
     if (RECYCLE_PATTERNS.some(pattern => pattern.test(text))) return recycleReason(`脚本 ${script} 里调用了回收站 API。`)
   }
   return null
@@ -2092,6 +2103,7 @@ if (process.argv.includes('--self-test')) {
     ['Bash', 'pwsh -NoProfile -File /d/repo/tools/empty-bin.ps1', true],
     ['PowerShell', '. .\\lib\\shell.ps1', true],
     ['PowerShell', "& 'D:\\Codex\\.codex\\scripts\\Invoke-ManagedRecycle.ps1' -Mode Plan -TargetPath D:\\x -Purpose cache -Authorization 'user said yes'", false],
+    ['PowerShell', "& 'D:\\Codex\\.codex\\scripts\\Invoke-ManagedRecycle.ps1' -Mode EmptyPlan -DriveLetter D -Purpose 'bin full' -Authorization 'user explicitly allowed emptying recycle bin'", false],
     ['PowerShell', "Get-ChildItem -LiteralPath 'D:\\$Recycle.Bin' -Force", false],
     ['PowerShell', "pwsh -File 'D:\\repo\\tools\\harmless.ps1'", false],
     ['PowerShell', "& 'D:\\Codex\\.codex\\scripts\\Invoke-CheckedPowerShell.ps1' -ScriptPath D:\\repo\\tools\\harmless.ps1", false],
@@ -2463,7 +2475,7 @@ if (process.argv.includes('--self-test')) {
     'D:\\repo\\tools\\install-wmi.ps1': "$cmd = '\"' + $exe + '\" /S /D=D:\\y'\nInvoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }",
     'D:\\repo\\tools\\restart-explorer.ps1': "$old = @(Get-Process -Name explorer)\nStop-Process -Name explorer -Force",
     'D:\\Codex\\.codex\\scripts\\Restart-ExplorerShell.ps1': 'Stop-Process -Name explorer -Force',
-    'D:\\Codex\\.codex\\scripts\\Invoke-ManagedRecycle.ps1': 'code = SHFileOperationW(ref op);',
+    'D:\\Codex\\.codex\\scripts\\Invoke-ManagedRecycle.ps1': 'code = SHFileOperationW(ref op);\ncode = SHEmptyRecycleBinW(IntPtr.Zero, root, flags);',
     'D:\\Codex\\.codex\\scripts\\Invoke-CheckedPowerShell.ps1': 'STA (SHFileOperationW) works here.',
     // Rule 20: the 2026-11-13 installer before and after its fix (a function-local $keys from a pipeline, then the
     // script's own $keys), a restart script of the same shape, and the shapes that keep their Count.
@@ -2572,7 +2584,9 @@ if (process.argv.includes('--self-test')) {
     [reason('PowerShell', "@'\n# host's\nRemove-Item D:\\x.txt\n'@ | pwsh -NoProfile -Command -").includes('Invoke-ManagedRecycle.ps1'),
       'Rule 16 still denies delete command inside @\'...\'@ piped to pwsh'],
     [reason('PowerShell', "@'\nhost's\n'@ ; Remove-Item D:\\x.txt").includes('Invoke-ManagedRecycle.ps1'),
-      'Rule 16 still denies delete command after closing \'@']
+      'Rule 16 still denies delete command after closing \'@'],
+    [reason('PowerShell', 'Clear-RecycleBin -DriveLetter D -Force').includes('-Mode EmptyPlan'),
+      'Rule 3 empty-bin reason points to governed EmptyPlan under explicit user permission']
   ]
   for (const [ok, label] of checks) {
     if (!ok) {

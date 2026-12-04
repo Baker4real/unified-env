@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 <#
 .SYNOPSIS
-Move one file or directory tree to its volume's Recycle Bin against an exact, SHA-256-pinned manifest.
+Move one file or directory tree to its volume's Recycle Bin, or empty one volume's Recycle Bin when explicitly permitted, against an exact SHA-256-pinned manifest.
 .DESCRIPTION
 Check runs the preflight below read-only, needs no purpose or authorization and writes no evidence, so an
 agent can tell whether a target is recyclable before asking the user. Plan scans the target and writes
@@ -12,7 +12,14 @@ and compares the bin copy with the plan, recording the outcome once in result.js
 the bin copy it reads every $I record in the user's bin; a record another process holds open is retried until
 3 seconds into that walk, then skipped and listed in unreadableBinRecords, and the reason becomes
 bin-record-unreadable instead of bin-record-missing when the target's record is not among the readable ones.
-Output is one JSON object; exit 0 only for checked, planned or recycled.
+
+Emptying the Recycle Bin is permanent deletion and is forbidden by default. Only when the user explicitly
+permits deleting Recycle Bin contents in the current task, EmptyCheck inspects the volume's user bin read-only,
+EmptyPlan writes <EvidenceRoot>/<run>/empty-plan.json pinning the current bin $I manifest SHA-256 together with
+Purpose and Authorization, and EmptyApply consumes that plan within 30 minutes with -ConfirmEmptyRecycleBin,
+verifies that no bin record changed (bin-manifest-changed), calls SHEmptyRecycleBinW on that single drive root
+and verifies the bin is empty afterwards. Output is one JSON object; exit 0 only for checked, planned, recycled,
+empty-checked, empty-planned or emptied.
 
 Preflight fails closed on: paths that are not drive paths on a fixed NTFS volume, volume roots, protected
 roots and their ancestors, system subtrees, reparse points on the path, targets that a knowledge-base page
@@ -32,24 +39,28 @@ unless -GitLossAuthorization quotes the user agreeing to lose it (Plan
 records it with the work it covers; Apply rechecks with it and refuses git-unsaved-work-changed when the work
 differs), paths the shell cannot move (260 characters or more, in place or in the bin), the NoRecycleFiles policy,
 NukeOnDelete, missing per-volume bin settings, and bin headroom (bin + target above 90% of MaxCapacity
-would make Windows evict older bin items). Nothing is deleted permanently and the bin is never emptied;
-both stay with the user. Agents use this entry only for targets the user explicitly authorized in the
-current task, quoted in -Authorization.
+would make Windows evict older bin items). Recycle modes never delete permanently or empty the bin; EmptyPlan and
+EmptyApply require separate explicit user permission to delete Recycle Bin contents, quoted in -Authorization.
 .EXAMPLE
 & 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode Check -TargetPath 'C:/Users/me/AppData/Local/pip/cache'
 & 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode Plan -TargetPath 'C:/Users/me/AppData/Local/pip/cache' -Purpose 'pip cache' -Authorization '<user words>'
 # After reviewing the authorized plan, pass its applyArguments as individual CLI arguments.
 & 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode Apply -PlanPath '<planPath>' -ApprovedPlanSha256 '<planSha256>' -EvidenceRoot '<evidenceRoot>' -KnowledgeBaseRoot '<knowledgeBaseRoot>' -ConfirmRecycle
+& 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode EmptyCheck -DriveLetter D
+& 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode EmptyPlan -DriveLetter D -Purpose 'empty full recycle bin' -Authorization '<user explicit permission to empty recycle bin>'
+& 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1' -Mode EmptyApply -PlanPath '<emptyPlanPath>' -ApprovedPlanSha256 '<planSha256>' -EvidenceRoot '<evidenceRoot>' -ConfirmEmptyRecycleBin
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Check', 'Plan', 'Apply')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Check', 'Plan', 'Apply', 'EmptyCheck', 'EmptyPlan', 'EmptyApply')][string]$Mode,
     [string]$TargetPath,
+    [string]$DriveLetter,
     [string]$Purpose,
     [string]$Authorization,
     [string]$PlanPath,
     [string]$ApprovedPlanSha256,
     [switch]$ConfirmRecycle,
+    [switch]$ConfirmEmptyRecycleBin,
     [switch]$AllowInternalHardLinks,
     [switch]$AllowExternalHardLinks,
     [string]$EvidenceRoot = 'D:/agents/run-evidence/managed-recycle',
@@ -81,7 +92,7 @@ function Save-Result([string]$Path) {
 function Complete {
     if ($result.Contains('resultPath') -and -not [IO.File]::Exists($result.resultPath)) { Save-Result $result.resultPath }
     $result | ConvertTo-Json -Depth 8 -Compress
-    exit $(if ($result.status -in @('checked', 'planned', 'recycled')) { 0 } else { 1 })
+    exit $(if ($result.status -in @('checked', 'planned', 'recycled', 'empty-checked', 'empty-planned', 'emptied')) { 0 } else { 1 })
 }
 
 function Stop-Refused([string]$Reason) {
@@ -571,6 +582,144 @@ function Find-BinRecord([string]$Root, [string]$Original, [datetime]$NotBeforeUt
     $best
 }
 
+function Resolve-DriveRoot([string]$Drive) {
+    if ([string]::IsNullOrWhiteSpace($Drive)) { Stop-Refused 'drive-letter-required' }
+    $trimmed = $Drive.Trim()
+    if ($trimmed -notmatch '^(?<letter>[A-Za-z])(?::\\?|$)$') { Stop-Refused 'drive-letter-invalid' }
+    $root = $Matches['letter'].ToUpperInvariant() + ':\'
+    $result.driveRoot = $root
+    $driveInfo = [IO.DriveInfo]::new($root)
+    $format = try { $driveInfo.DriveFormat } catch { $null }
+    if (-not $driveInfo.IsReady -or $driveInfo.DriveType -ne [IO.DriveType]::Fixed -or $format -ne 'NTFS') {
+        Stop-Refused 'volume-not-fixed-ntfs'
+    }
+    $root
+}
+
+# Read-only audit of one volume's current-user Recycle Bin for EmptyCheck, EmptyPlan and EmptyApply. Any locked
+# $I record fails closed after the 3-second retry window so permanent deletion never runs blind.
+function Invoke-EmptyPreflight([string]$Drive) {
+    $root = Resolve-DriveRoot $Drive
+    $query = [ManagedRecycle.Native]::QueryBin($root)
+    if ($query[0] -ne 0) { Stop-Refused ('bin-query-failed: 0x{0:x}' -f $query[0]) }
+    $bin = Get-UserBinDirectory $root
+    $records = [Collections.Generic.List[object]]::new()
+    $lines = [Collections.Generic.List[string]]::new()
+    $unreadable = [Collections.Generic.List[string]]::new()
+    $orphanCount = 0
+    $malformedCount = 0
+    $liveRecordCount = 0
+    $stubRecordCount = 0
+    $deadline = [DateTime]::UtcNow.AddSeconds($binReadSeconds)
+    if ([IO.Directory]::Exists($bin)) {
+        $entries = @([IO.DirectoryInfo]::new($bin).EnumerateFileSystemInfos())
+        $rSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $iFiles = [Collections.Generic.List[string]]::new()
+        $otherNames = [Collections.Generic.List[string]]::new()
+        foreach ($entry in $entries) {
+            $entryName = $entry.Name
+            if ($entryName.Equals('desktop.ini', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (-not ($entry.Attributes -band [IO.FileAttributes]::Directory) -and
+                $entryName.StartsWith('$I', [StringComparison]::OrdinalIgnoreCase) -and $entryName.Length -gt 2) {
+                $iFiles.Add($entry.FullName)
+            }
+            elseif ($entryName.StartsWith('$R', [StringComparison]::OrdinalIgnoreCase) -and $entryName.Length -gt 2) {
+                [void]$rSet.Add($entryName)
+            }
+            else {
+                $otherNames.Add($entryName)
+            }
+        }
+        $matchedR = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($index in $iFiles) {
+            $bytes = $null
+            while ($null -eq $bytes) {
+                try { $bytes = [IO.File]::ReadAllBytes($index) }
+                catch [IO.IOException] {
+                    if (-not [IO.File]::Exists($index)) { break }
+                    if ([DateTime]::UtcNow -ge $deadline) { $unreadable.Add($index); break }
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+            if ($null -eq $bytes) { continue }
+            $name = [IO.Path]::GetFileName($index)
+            $rName = '$R' + $name.Substring(2)
+            $hasContent = $rSet.Contains($rName)
+            if ($hasContent) { [void]$matchedR.Add($rName) }
+            $recorded = $null
+            if ($bytes.Length -ge 28) {
+                $version = [BitConverter]::ToInt64($bytes, 0)
+                if ($version -eq 2) {
+                    $chars = [BitConverter]::ToInt32($bytes, 24)
+                    if ($chars -ge 1 -and 28 + $chars * 2 -le $bytes.Length) {
+                        $recorded = [Text.Encoding]::Unicode.GetString($bytes, 28, ($chars - 1) * 2)
+                    }
+                }
+                elseif ($version -eq 1 -and $bytes.Length -ge 544) {
+                    $recorded = [Text.Encoding]::Unicode.GetString($bytes, 24, 520).Split([char]0)[0]
+                }
+            }
+            if (-not $recorded) {
+                $malformedCount++
+                $rawSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+                $lines.Add("M`t$name`t$($bytes.Length)`t$(if ($hasContent) { '1' } else { '0' })`t$rawSha")
+                continue
+            }
+            $deletedTicks = [BitConverter]::ToInt64($bytes, 16)
+            $deletedUtc = [DateTime]::FromFileTimeUtc($deletedTicks)
+            $indexBytes = [BitConverter]::ToInt64($bytes, 8)
+            if ($hasContent) { $liveRecordCount++ } else { $stubRecordCount++ }
+            $lines.Add("I`t$name`t$deletedTicks`t$indexBytes`t$(if ($hasContent) { '1' } else { '0' })`t$recorded")
+            $records.Add([ordered]@{
+                indexName = $name
+                originalPath = $recorded
+                deletedUtc = $deletedUtc.ToString('o')
+                indexBytes = $indexBytes
+                hasContent = $hasContent
+            })
+        }
+        foreach ($rName in $rSet) {
+            if (-not $matchedR.Contains($rName)) {
+                $orphanCount++
+                $lines.Add("O`t$rName")
+            }
+        }
+        foreach ($otherName in $otherNames) {
+            $orphanCount++
+            $lines.Add("O`t$otherName")
+        }
+    }
+    if ($unreadable.Count -gt 0) {
+        $result.unreadableBinRecords = @($unreadable)
+        Stop-Refused 'bin-record-unreadable'
+    }
+    $lines.Sort([StringComparer]::Ordinal)
+    $manifestLines = $lines.ToArray()
+    $binManifestSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes([string]::Join("`n", $manifestLines))))
+    # Windows Shell (SHQueryRecycleBinW and SHEmptyRecycleBinW) operates only on $I+$R pairs; contentless $I stubs
+    # whose $R payload was already evicted stay untouched when the shell empties the bin.
+    $alreadyEmpty = ($query[1] -eq 0 -and $query[2] -eq 0 -and $liveRecordCount -eq 0)
+    $result.bin = [ordered]@{
+        bytes = $query[1]
+        items = $query[2]
+        recordCount = $records.Count
+        liveRecordCount = $liveRecordCount
+        stubRecordCount = $stubRecordCount
+        orphanCount = $orphanCount
+        malformedCount = $malformedCount
+        volumeFreeBytes = [IO.DriveInfo]::new($root).AvailableFreeSpace
+    }
+    $result.binManifestSha256 = $binManifestSha256
+    $result.alreadyEmpty = $alreadyEmpty
+    $result.sampleRecords = @($records | Sort-Object { $_.deletedUtc } -Descending | Select-Object -First 30)
+    [pscustomobject]@{
+        root = $root
+        binManifestSha256 = $binManifestSha256
+        alreadyEmpty = $alreadyEmpty
+        lines = $manifestLines
+    }
+}
+
 try {
     if (-not ('ManagedRecycle.Native' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -640,6 +789,9 @@ namespace ManagedRecycle
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SHQueryRecycleBinW(string root, ref SHQUERYRBINFO info);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHEmptyRecycleBinW(IntPtr hwnd, string root, uint flags);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
@@ -692,6 +844,28 @@ namespace ManagedRecycle
             info.cbSize = (uint)Marshal.SizeOf(typeof(SHQUERYRBINFO));
             int code = SHQueryRecycleBinW(root, ref info);
             return new long[] { code, info.i64Size, info.i64NumItems };
+        }
+
+        // SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND on a dedicated STA thread, restricted to an
+        // explicit "X:\" root so a blank string can never empty all volumes.
+        public static int EmptyBin(string root)
+        {
+            if (string.IsNullOrEmpty(root) || root.Length != 3 || root[1] != ':' || root[2] != '\\')
+            {
+                throw new ArgumentException("EmptyBin requires an explicit drive root (X:\\).");
+            }
+            int code = -1;
+            Exception failure = null;
+            var thread = new Thread(() =>
+            {
+                try { code = SHEmptyRecycleBinW(IntPtr.Zero, root, 0x00000001u | 0x00000002u | 0x00000004u); }
+                catch (Exception e) { failure = e; }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+            if (failure != null) throw failure;
+            return code;
         }
 
         public static string VolumeGuid(string root)
@@ -873,6 +1047,117 @@ namespace ManagedRecycle
     $evidenceFull = [IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\')
     if (-not $evidenceFull.StartsWith('D:\', [StringComparison]::OrdinalIgnoreCase) -or $evidenceFull.Length -le 3) {
         Stop-Refused 'evidence-root-not-on-d'
+    }
+
+    if ($Mode -eq 'EmptyCheck') {
+        $null = Invoke-EmptyPreflight $DriveLetter
+        $result.status = 'empty-checked'
+        Complete
+    }
+
+    if ($Mode -eq 'EmptyPlan') {
+        if ([string]::IsNullOrWhiteSpace($Purpose) -or [string]::IsNullOrWhiteSpace($Authorization)) {
+            Stop-Refused 'purpose-and-authorization-required'
+        }
+        $checked = Invoke-EmptyPreflight $DriveLetter
+        if ($checked.alreadyEmpty) { Stop-Refused 'bin-already-empty' }
+        $runDir = Join-Path $evidenceFull ([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-empty-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        [void][IO.Directory]::CreateDirectory($runDir)
+        if (Get-ReparseOnPath $runDir) { Stop-Refused 'evidence-path-has-reparse-point' }
+        $plan = [ordered]@{
+            artifactType = 'managed-recycle-empty-plan'
+            schemaVersion = 1
+            createdUtc = [DateTime]::UtcNow.ToString('o')
+            createdUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            driveRoot = $checked.root
+            purpose = $Purpose
+            authorization = $Authorization
+            bin = $result.bin
+            binManifestSha256 = $checked.binManifestSha256
+            sampleRecords = $result.sampleRecords
+            manifest = @($checked.lines)
+        }
+        $planPath = Join-Path $runDir 'empty-plan.json'
+        $bytes = $utf8.GetBytes(($plan | ConvertTo-Json -Depth 6))
+        [IO.File]::WriteAllBytes($planPath, $bytes)
+        $result.status = 'empty-planned'
+        $result.planPath = $planPath
+        $result.planSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+        $result.evidenceRoot = $evidenceFull
+        $result.applyArguments = @(
+            '-Mode', 'EmptyApply', '-PlanPath', $planPath, '-ApprovedPlanSha256', $result.planSha256,
+            '-EvidenceRoot', $evidenceFull, '-ConfirmEmptyRecycleBin'
+        )
+        $result.expiresUtc = [DateTime]::UtcNow.AddMinutes($planTtlMinutes).ToString('o')
+        Complete
+    }
+
+    if ($Mode -eq 'EmptyApply') {
+        if (-not $ConfirmEmptyRecycleBin) { Stop-Refused 'confirm-empty-recycle-bin-required' }
+        if ([string]::IsNullOrWhiteSpace($PlanPath) -or [string]::IsNullOrWhiteSpace($ApprovedPlanSha256)) {
+            Stop-Refused 'plan-path-and-sha256-required'
+        }
+        $planFull = [IO.Path]::GetFullPath($PlanPath)
+        $result.planPath = $planFull
+        if ([IO.Path]::GetFileName($planFull) -ne 'empty-plan.json' -or
+            -not ([string](Split-Path -Parent (Split-Path -Parent $planFull))).Equals($evidenceFull, [StringComparison]::OrdinalIgnoreCase)) {
+            Stop-Refused 'plan-outside-evidence-root'
+        }
+        if (-not [IO.File]::Exists($planFull)) { Stop-Refused 'plan-missing' }
+        $planBytes = [IO.File]::ReadAllBytes($planFull)
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($planBytes)) -ne $ApprovedPlanSha256.Trim().ToUpperInvariant()) {
+            Stop-Refused 'plan-sha256-mismatch'
+        }
+        $plan = $utf8.GetString($planBytes) | ConvertFrom-Json -AsHashtable
+        if ($plan['artifactType'] -ne 'managed-recycle-empty-plan' -or $plan['schemaVersion'] -ne 1) {
+            Stop-Refused 'plan-schema-unsupported'
+        }
+        $ageMinutes = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$plan['createdUnixMs']) / 60000
+        if ($ageMinutes -lt 0 -or $ageMinutes -gt $planTtlMinutes) { Stop-Refused 'plan-expired' }
+        $resultPath = Join-Path (Split-Path -Parent $planFull) 'result.json'
+        if ([IO.File]::Exists($resultPath)) { Stop-Refused 'plan-already-applied' }
+
+        $result.resultPath = $resultPath
+        $result.purpose = $plan['purpose']
+        $result.authorization = $plan['authorization']
+        $checked = Invoke-EmptyPreflight ([string]$plan['driveRoot'])
+        if ($checked.binManifestSha256 -ne $plan['binManifestSha256']) {
+            $result.plannedBinManifestSha256 = $plan['binManifestSha256']
+            Stop-Refused 'bin-manifest-changed'
+        }
+
+        $startedUtc = [DateTime]::UtcNow
+        $result.startedUtc = $startedUtc.ToString('o')
+        $result.status = 'failed'
+        $code = [ManagedRecycle.Native]::EmptyBin($checked.root)
+        $result.returnCode = '0x{0:x}' -f $code
+        $after = [ManagedRecycle.Native]::QueryBin($checked.root)
+        $postBin = Get-UserBinDirectory $checked.root
+        $remainingLiveRecords = 0
+        $remainingStubRecords = 0
+        if ([IO.Directory]::Exists($postBin)) {
+            foreach ($idxPath in [IO.Directory]::EnumerateFiles($postBin, '$I*')) {
+                $idxName = [IO.Path]::GetFileName($idxPath)
+                if ($idxName.Length -le 2) { continue }
+                $twinPath = Join-Path $postBin ('$R' + $idxName.Substring(2))
+                if ([IO.File]::Exists($twinPath) -or [IO.Directory]::Exists($twinPath)) { $remainingLiveRecords++ }
+                else { $remainingStubRecords++ }
+            }
+        }
+        $result.binAfter = [ordered]@{
+            queryCode = ('0x{0:x}' -f $after[0])
+            bytes = $after[1]
+            items = $after[2]
+            remainingLiveRecords = $remainingLiveRecords
+            remainingStubRecords = $remainingStubRecords
+            volumeFreeBytes = [IO.DriveInfo]::new($checked.root).AvailableFreeSpace
+        }
+        if ($code -ne 0) { $result.reason = 'empty-bin-call-failed' }
+        elseif ($after[0] -ne 0 -or $after[1] -ne 0 -or $after[2] -ne 0 -or $remainingLiveRecords -ne 0) {
+            $result.reason = 'bin-not-empty-after-call'
+        }
+        else { $result.status = 'emptied' }
+        Complete
     }
 
     if ($Mode -eq 'Check') {

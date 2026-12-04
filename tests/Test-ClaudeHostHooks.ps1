@@ -116,6 +116,7 @@ $allowCases = @(
     @{ tool_name = 'Bash'; tool_input = @{ command = 'git status' } },
     @{ tool_name = 'Bash'; tool_input = @{ command = 'git clone --no-hardlinks /d/agents/knowledge-base /d/agents/tmp/kb' } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = "& 'D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1' -Mode Plan -TargetPath D:\x" } },
+    @{ tool_name = 'PowerShell'; tool_input = @{ command = "& 'D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1' -Mode EmptyPlan -DriveLetter D -Purpose 'bin full' -Authorization 'user allowed emptying recycle bin'" } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = 'Get-ChildItem -Force -LiteralPath ''D:\$Recycle.Bin''' } },
     @{ tool_name = 'Bash'; tool_input = @{ command = 'pwsh -NoProfile -File ./x.ps1 "$HOME"' } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = 'rg -n foo D:\agents\x -g ''*.ps1''' } },
@@ -152,6 +153,9 @@ Assert-True ($asarReason.Contains('asar_extract.py grep') -and $asarReason.Conta
 $skillsWriteCase = @{ tool_name = 'Write'; tool_input = @{ file_path = 'D:\agents\skills-manager\skills\retro\SKILL.md' } } | ConvertTo-Json -Compress
 $skillsWriteReason = ((Invoke-Guard $skillsWriteCase).stdout | ConvertFrom-Json).hookSpecificOutput.permissionDecisionReason
 Assert-True ($skillsWriteReason.Contains('D:\Codex\.codex\scripts\install-skill-guarded.ps1') -and -not $skillsWriteReason.Contains('install-skill-guarded.cmd')) 'skills 根写入拦截理由必须指向规范入口 install-skill-guarded.ps1。'
+$emptyBinCase = @{ tool_name = 'PowerShell'; tool_input = @{ command = ('Clear-' + 'RecycleBin -DriveLetter D -Force') } } | ConvertTo-Json -Compress
+$emptyBinReason = ((Invoke-Guard $emptyBinCase).stdout | ConvertFrom-Json).hookSpecificOutput.permissionDecisionReason
+Assert-True ($emptyBinReason.Contains('Invoke-ManagedRecycle.ps1') -and $emptyBinReason.Contains('-Mode EmptyPlan')) '清空回收站拦截理由必须说明默认禁止并指向明确授权下的 Invoke-ManagedRecycle.ps1 EmptyPlan。'
 
 # 引用脚本扫描走真实文件读取：运行含回收站调用的 .ps1 被拦，只读取它或运行无害内容放行。
 $fixtureDir = Join-Path $FixtureRoot ([guid]::NewGuid().ToString('N'))

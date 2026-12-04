@@ -765,6 +765,18 @@ try {
         Assert-Refused (Invoke-Entry @('-Mode', 'Apply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', $planned.json.planSha256, '-ConfirmRecycle')) 'manifest-changed'
     }
 
+    Assert-Case 'empty-bin modes validate drive letter and explicit authorization' {
+        Assert-Refused (Invoke-Entry @('-Mode', 'EmptyCheck')) 'drive-letter-required'
+        Assert-Refused (Invoke-Entry @('-Mode', 'EmptyCheck', '-DriveLetter', 'D:\sub')) 'drive-letter-invalid'
+        Assert-Refused (Invoke-Entry @('-Mode', 'EmptyCheck', '-DriveLetter', '\\server\share')) 'drive-letter-invalid'
+        Assert-Refused (Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Purpose', 'only purpose')) 'purpose-and-authorization-required'
+        Assert-Refused (Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Authorization', 'only authorization')) 'purpose-and-authorization-required'
+        $checked = Invoke-Entry @('-Mode', 'EmptyCheck', '-DriveLetter', 'D:')
+        if ($checked.exitCode -ne 0 -or $checked.json.status -ne 'empty-checked' -or $checked.json.driveRoot -ne 'D:\' -or $checked.stderr) {
+            throw "EmptyCheck on D: failed: $($checked.stdout)"
+        }
+    }
+
     if ($SkipLiveRecycle) { $cases.Add([pscustomobject]@{ name = $liveCase; status = 'skipped'; reason = 'SkipLiveRecycle' }) }
     else {
         Assert-Case $liveCase {
@@ -834,6 +846,58 @@ try {
             Invoke-BinStep { [IO.File]::Move($extRecord.indexPath, (Join-Path $runRoot 'restored-bin-index-external-hardlink.bin')) }
             $extRechecked = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $extTree, '-AllowExternalHardLinks')
             if ($extRechecked.exitCode -ne 0 -or $extRechecked.json.externalHardLinkFiles -ne 1) { throw 'The restored tree lost its external hard link.' }
+        }
+
+        Assert-Case 'empty-bin plan pins $I manifest and apply refuses missing confirm, bad hash, cross-mode plan, manifest drift and replay without deleting bin contents' {
+            $binDir = 'D:\$Recycle.Bin\' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value + '\'
+            $regularTree = New-Tree 'tree-empty-crossmode'
+            $regularPlan = Invoke-Plan $regularTree
+            if ($regularPlan.exitCode -ne 0) { throw "Regular plan failed: $($regularPlan.stdout)" }
+            $decoyA = $null
+            $decoyAContent = $null
+            $decoyB = $null
+            try {
+                $decoyA = New-BinDecoy $binDir (Join-Path $fixtures 'empty-plan-decoy-a')
+                $decoyAContent = Join-Path $binDir ('$R' + [IO.Path]::GetFileName($decoyA).Substring(2))
+                [IO.File]::WriteAllText($decoyAContent, 'x', $utf8)
+                $checked = Invoke-Entry @('-Mode', 'EmptyCheck', '-DriveLetter', 'D')
+                if ($checked.exitCode -ne 0 -or $checked.json.status -ne 'empty-checked' -or $checked.json.alreadyEmpty -ne $false) {
+                    throw "EmptyCheck with decoy failed: $($checked.stdout)"
+                }
+                $planned = Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Purpose', 'managed recycle empty test', '-Authorization', 'user explicitly allowed deleting recycle bin contents in test')
+                if ($planned.exitCode -ne 0 -or $planned.json.status -ne 'empty-planned' -or $planned.stderr) {
+                    throw "EmptyPlan failed: $($planned.stdout)"
+                }
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', $planned.json.planSha256)) 'confirm-empty-recycle-bin-required'
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', ('0' * 64), '-ConfirmEmptyRecycleBin')) 'plan-sha256-mismatch'
+                Assert-Refused (Invoke-Entry @('-Mode', 'Apply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', $planned.json.planSha256, '-ConfirmRecycle')) 'plan-outside-evidence-root'
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $regularPlan.json.planPath, '-ApprovedPlanSha256', $regularPlan.json.planSha256, '-ConfirmEmptyRecycleBin')) 'plan-outside-evidence-root'
+                $decoyB = New-BinDecoy $binDir (Join-Path $fixtures 'empty-plan-decoy-b')
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', $planned.json.planSha256, '-ConfirmEmptyRecycleBin')) 'bin-manifest-changed'
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $planned.json.planPath, '-ApprovedPlanSha256', $planned.json.planSha256, '-ConfirmEmptyRecycleBin')) 'plan-already-applied'
+            }
+            finally {
+                if ($decoyAContent -and [IO.File]::Exists($decoyAContent)) { Invoke-BinStep { [IO.File]::Move($decoyAContent, (Join-Path $runRoot 'restored-empty-decoy-a-content.bin')) } }
+                if ($decoyA -and [IO.File]::Exists($decoyA)) { Invoke-BinStep { [IO.File]::Move($decoyA, (Join-Path $runRoot 'restored-empty-decoy-a.bin')) } }
+                if ($decoyB -and [IO.File]::Exists($decoyB)) { Invoke-BinStep { [IO.File]::Move($decoyB, (Join-Path $runRoot 'restored-empty-decoy-b.bin')) } }
+            }
+        }
+
+        if ($resetBinSettings) {
+            Assert-Case 'disposable runner empties recycled fixture from D: bin and refuses EmptyPlan when already empty' {
+                $toEmpty = New-Tree 'tree-disposable-empty'
+                $recPlan = Invoke-Plan $toEmpty
+                if ($recPlan.exitCode -ne 0) { throw "Plan before disposable empty failed: $($recPlan.stdout)" }
+                $recApply = Invoke-Entry @('-Mode', 'Apply', '-PlanPath', $recPlan.json.planPath, '-ApprovedPlanSha256', $recPlan.json.planSha256, '-ConfirmRecycle')
+                if ($recApply.exitCode -ne 0 -or $recApply.json.status -ne 'recycled') { throw "Recycle before disposable empty failed: $($recApply.stdout)" }
+                $empPlan = Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Purpose', 'disposable CI empty test', '-Authorization', 'CI disposable runner authorized empty')
+                if ($empPlan.exitCode -ne 0 -or $empPlan.json.status -ne 'empty-planned') { throw "EmptyPlan on disposable runner failed: $($empPlan.stdout)" }
+                $empApply = Invoke-Entry @('-Mode', 'EmptyApply', '-PlanPath', $empPlan.json.planPath, '-ApprovedPlanSha256', $empPlan.json.planSha256, '-ConfirmEmptyRecycleBin')
+                if ($empApply.exitCode -ne 0 -or $empApply.json.status -ne 'emptied' -or $empApply.json.binAfter.items -ne 0 -or $empApply.json.binAfter.bytes -ne 0) {
+                    throw "EmptyApply on disposable runner failed: $($empApply.stdout)"
+                }
+                Assert-Refused (Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Purpose', 'second empty', '-Authorization', 'CI disposable runner authorized empty')) 'bin-already-empty'
+            }
         }
     }
 }
