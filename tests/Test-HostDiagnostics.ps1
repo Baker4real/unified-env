@@ -124,6 +124,9 @@ Assert-True ($after.exitCode -eq 0 -and $afterReport.status -eq 'in-sync' -and $
 $summary = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Summary')
 $summaryReport = $summary.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($summaryReport.status -eq 'in-sync' -and $summaryReport.changedFiles -eq 0 -and -not $summaryReport.PSObject.Properties.Name.Contains('files')) 'Summary must omit the full manifest while preserving status.'
+$global:LASTEXITCODE = 1
+$inProcSummary = (& $deployEntry -SourceRoot $sourceRoot -TargetRoot $targetRoot -Summary) | ConvertFrom-Json -ErrorAction Stop
+Assert-True ($LASTEXITCODE -eq 0 -and $inProcSummary.status -eq 'in-sync') 'In-process Check must explicitly exit 0 and clear stale LASTEXITCODE.'
 $only = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Only','Read-BoundedProjection.ps1,Test-BoundedProjection.ps1')
 $onlyReport = $only.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($only.exitCode -eq 0 -and $onlyReport.status -eq 'in-sync' -and $onlyReport.files.Count -eq 2) 'Only must restrict the deployment readback to the selected files.'

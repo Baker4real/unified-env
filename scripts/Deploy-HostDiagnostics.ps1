@@ -260,3 +260,4 @@ if ($Summary) {
     $report | ConvertTo-Json -Depth 7 -Compress
 }
 if ($report.status -notin @('in-sync','deployed')) { exit 1 }
+exit 0
