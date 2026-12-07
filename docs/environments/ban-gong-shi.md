@@ -177,11 +177,11 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - 正式远端操作使用严格 OpenSSH/SCP over Tailscale；UU 只用于 bootstrap、诊断和受限救援。办公室 Tailscale 控制面依赖本机 v2rayN 的 10808，见上一节。该机没装 tailcat（2026-10-27 查 PATH 与常见目录均无），文件传输按 `ssh-mesh.md` 走 SCP 回退。
 - 不从本文推断当前 IP、密钥、host-key 或账号；这些均从调用端受控配置现场读取。
 - 设备级运行证据位于 `D:\agents\run-evidence\office-win11-upgrade-20260728\`。关键终态包括 `updates\scan-final-01.json`、`cleanup\final-current-audit.json`、`cleanup\startup-memory-final-current.json`、`cleanup\backup-removal-verification.json` 与 `cleanup\volume-labels-unified.json`。
-- 受管删除工具与家里同版，2026-10-27 从家里部署：
-  - 快照：`D:\agents\projects\统一环境` 里是提交 `a362cf7` 的 `scripts`、`tests`、`managed/safe-tree-delete`、`managed/host-diagnostics` 与 `modules/manifest.json`，来源记在根目录 `OFFICE-SNAPSHOT.json`。文件是提交里的 LF 字节；家里工作树有 48 个闭包文件是旧的 CRLF 检出，所以两边的 safe-tree-delete closure SHA 不同，内容只差换行。
-  - 受管回收 `D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1` 连同同组共 20 个主机诊断脚本，由 `Deploy-HostDiagnostics.ps1` 部署。
-  - `D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1` 已换成 gate shim，转发到快照里的入口，有 Check；`.cmd` 启动器经它走。部署 run 在 `D:\Codex\.codex\state\safe-tree-delete-deployment\deployments\office-20261027\`。旧布局 `D:\Codex\projects\统一环境` 不再被入口引用，留在原处没删。
-  - 更新时在家里按新提交重新打包，整体替换快照，再跑 `Deploy-HostDiagnostics.ps1` 与 `Deploy-CodexSafeTreeDelete.ps1`（用新的 DeploymentId）。
+- 受管删除与主机诊断工具与家里同版，2026-10-27 首次部署，2026-12-07 刷新同步：
+  - 快照：`D:\agents\projects\统一环境` 里是提交 `52f7e05` 的 `scripts`、`tests`、`managed/safe-tree-delete`、`managed/host-diagnostics` 与 `modules/manifest.json`（401 个文件），来源记在根目录 `OFFICE-SNAPSHOT.json`。
+  - 受管回收 `D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1`（含用户明确允许下的 `EmptyCheck`/`EmptyPlan`/`EmptyApply` 单盘受管清空）连同同组主机诊断脚本（含 `Get-LocalPerfSnapshot.ps1`、`Get-PowerAndCrashSnapshot.ps1`、`Get-ConsoleLaunchAudit.ps1` 等），由 `Deploy-HostDiagnostics.ps1`（支持 `-Only`/`-Summary` 并显式 `exit 0`）部署并核验 `in-sync`。
+  - `D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1` 为 gate shim，转发到快照里的入口，有 Check；`.cmd` 启动器经它走。当前现役部署 run 在 `D:\Codex\.codex\state\safe-tree-delete-deployment\deployments\office-20261207\`（`outcome=complete`）。旧布局 `D:\Codex\projects\统一环境` 不再被入口引用，留在原处没删。
+  - 更新时在家里按新提交重新打包，整体替换快照，再跑 `Deploy-HostDiagnostics.ps1` 与 `Deploy-CodexSafeTreeDelete.ps1`（先 `BootstrapGate` 再 `Deploy`，用新的 DeploymentId）。
 - 旧证据根 `D:\Codex\.codex\run-evidence\` 下还有 37 个目录没迁走。10-26 扫描修复留在那里的两份小文件已于 10-27 受管回收进办公室 D 盘回收站，原件在家里 `D:\agents\run-evidence\office-printer-diag\20261026\office-side\`（两端 SHA-256 一致）。
 
 ## 事实审计
@@ -197,4 +197,5 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - Magpie 位置与网关、DeepSeek Harness 的安装目录与版本、profile storeDir、默认模型和两个插件：2026-11-13 08:35–09:01 从家里经正式 SSH 安装并回读。证据在家里 `D:\agents\run-evidence\office-dsh-magpie-image-20261113\`（`step2-install`、`step4-magpie-connect`、`step5b-plugins`、`probe-3-final` 等的 `.out.txt`）。
 - Magpie 没自启的排查与处置（`magpie.exe` 进程与 3425 监听、`magpie usage`、`app.log`、11:49–11:57 的关机与重启事件、`magpie autostart` 与 HKCU Run、16:25 拉起后网关与路由的 `/v1/models`）：2026-11-13 16:08–16:27 从家里经正式 SSH 回读并处置。证据在家里 `D:\agents\run-evidence\office-dsh-image-fail-20261113\`。
 - 生图 `unexpected EOF` 那次的 Magpie 日志与用量、机器级 `HTTP(S)_PROXY`、v2rayN 激活条目与在跑的核心、均衡器与内核日志开关：2026-11-13 18:14–18:24 与 20:35 从家里经正式 SSH 只读回读。证据在家里 `D:\agents\run-evidence\office-dsh-image-eof-20261113\`（`probe-1` 到 `probe-4`、`usage-stats` 的 `.out.txt`）。
+- 键盘输入卡顿根因修复（卸载 `360huabao` 与回收残留、禁 USB 选择性挂起、关闭豆包 `text_picker` 全局钩子并保留 `E:\HRSoftstore\Install\doubao`、部署每日 `03:05` `\Codex Office Nightly Input Hygiene` 与禁用态 `\WeeklySaturdayReboot`）、三盘存储扫描与全量绿级瘦身及回收站受管清空（C 盘释放至 ~60.0 GiB 空闲、D 盘释放至 ~102.5 GiB 空闲，禁用 `QQNT`/Edge 后台预启动与 `HPPrintScanDoctorService`），以及 `52f7e05` 快照与 `office-20261207` 部署同步：2026-12-03 至 12-07 从家里经正式 SSH 处置并回读（2.8 天开机提交内存 12.31/22.82 GB、非分页池 0.66 GB、`Get-ConsoleLaunchAudit` `clean`）。证据在家里 `D:\agents\run-evidence\office-keyboard-lag-20261203\`、`D:\agents\run-evidence\office-slimdown-audit-20261203\`、`D:\agents\run-evidence\recycle-bin-auth-policy-20261204\` 与 `D:\agents\run-evidence\retro-office-slimdown-20261207\`。
 - 设备页是快照。服务、进程、监听和激活节点操作前仍须实时复核。
