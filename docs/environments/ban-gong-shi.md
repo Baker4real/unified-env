@@ -66,10 +66,13 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 ### 办公网
 
-- 当前上游出口是移动 `cmcc.wifi`，没有全局 IPv6 路由；主机物理接入为板载千兆有线网卡（`Realtek PCIe GBE Family Controller`，1 Gbps 802.3），无板载或 USB Wi-Fi / 蓝牙适配器（`netsh wlan` 无接口，`PNPClass=Bluetooth` 零实例）。
+- 当前上游出口是移动政企网（`/23` 办公子网，NAT 非对称型 `MappingVariesByDestIP=false`）；主机物理接入为板载千兆有线网卡（`Realtek PCIe GBE Family Controller`，1 Gbps 802.3），无板载或 USB Wi-Fi / 蓝牙适配器（`netsh wlan` 无接口，`PNPClass=Bluetooth` 零实例）。
+- 上游路由器会经 RA 下发不通公网的黑洞 IPv6 前缀及 100% 超时的路由器 IPv6 DNS `fe80::1`；2026-12-08 已在物理网卡「`以太网`」单口解绑 `ms_tcpip6`（保留 `Tailscale` 与回环 `::1` 的 IPv6），消除双栈超时回退与无效 Tailscale IPv6 候选端点。
+- 物理网卡已关闭 `EEE`、`AdvancedEEE`、`EnableGreenEthernet`、`GigaLite` 与 `*WakeOnPattern`，保留 `*WakeOnMagicPacket=1`、`S5WakeOnLan=1` 与 `wake_armed` 唤醒能力以兼容 UU 远程开机。IPv4/IPv6 TCP 动态端口已由异常的 `1024–15000` 恢复为 Windows 11 标准 `49152–65535`。
 - 对部分境外目标按 IP 在 TLS 阶段重置：TCP 能握手，随后连接被杀。2026-08-22 01:23 直连 `controlplane.tailscale.com` 仍是此模式。
 - 同一出口对机场订阅 IP 的封锁会变。2026-08-21 晚 `blogzone.me` 直连 TLS 被杀，2026-08-22 01:23 直连 HTTP 200。把直连偶然通畅写成已经解封，或因此改回直连节点，都会误判。
-- 网卡 DNS 已固定 `223.5.5.5` 与 `119.29.29.29`。原路由器 DNS 对外部域名普遍超时。
+- 网卡 IPv4 DNS 已固定为 `223.5.5.5`（阿里）与 `1.12.12.12`（腾讯 DNSPod），并已注册启用 Windows 11 原生 DoH（`AutoUpgrade=True, AllowFallbackToUdp=True`）；`C:\Windows\System32\drivers\etc\hosts` 已补齐 `NETWORK SERVICE` 与 `LOCAL SERVICE` 显式只读权限。
+- Windows 防火墙 `Domain`、`Private`、`Public` 三层均已启用（默认入站 `Block`），入站放行受管规则：`Codex-OpenSSH-Tailscale-In-TCP`（仅 `100.64.0.0/10` -> TCP 22）、`Codex-Tailscale-ICMPv4-In`（仅 `100.64.0.0/10` ICMPv4）、`Tailscale-Process`（`tailscaled.exe` UDP 直连打洞）及 `Codex-KMFtp-Copier-In-TCP`（仅本机打印队列读取的 `<复印机端口 IP>` -> `KMFtp.exe` TCP）；`C:\ProgramData\ssh\sshd_config` 已设置 `PasswordAuthentication no`。`NcdAutoSetup\Private\AutoSetup` 已设为 `0` 以抑制办公网 WSD 打印机自动泛滥安装。
 - 在这台机器上用 Windows curl 测境外站须加 `--ssl-no-revoke`，否则 `CRYPT_E_REVOCATION_OFFLINE` 会看起来像连不上。
 
 ### v2rayN
@@ -86,7 +89,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - 计划任务 `Codex Office v2rayN Autostart`：Highest + Interactive，启动 `D:\v2rayN-windows-64\v2rayN.exe`。进程不退出时 `LastTaskResult=267009`（`SCHED_S_TASK_RUNNING`）表示任务仍在跑，不是失败。维护脚本都经它重启 v2rayN。
 - 2026-10-19 23:17 经 socks `10808`：google HTTP 204；`api.openai.com/v1/models` 未带 key 时返回 401，说明可达，且没有出现地区拒绝。
 - v2rayN 日志里成组出现的 `open connection to <本机以太网 IP>:443 using outbound/direct ... actively refused` 是无害噪声。2026-10-20 抓到的来源是腾讯视频的 `hardwarecheck.exe`：它经 10808 的 SOCKS 去连本机自己的以太网 IP（DHCP 分配，会变）的 443 端口，本机没有监听，所以被拒。它自己走 SOCKS，不受系统代理的局域网例外约束。不用为此改路由；嫌吵就关掉腾讯视频的后台服务。证据在家里 `D:\agents\run-evidence\office-v2rayn-openai\20261020-local-ip-443-refused\`。
-- 2026-11-13 只读回读，激活条目已不是上面的 OpenAI 组：20:35 的 IndexId 是 `office-auto-lowest-latency`（即上面的 `办公室 - 自动最低延迟`）。18:21 在跑的核心是 xray（`bin\xray\xray.exe run -c config.json`，16:05:22 启动），没有 sing-box 进程；入站只有 `127.0.0.1:10808`（mixed），没有 10813 的 Clash API。不直连的流量走 `proxy-balancer`：leastPing，58 个 `proxy-*` 出站，每 3 分钟用 `www.google.com/generate_204` 测速。内核日志没开（`LogEnabled=False`，loglevel warning，不写文件），事后查不到某条连接走了哪个节点。证据在家里 `D:\agents\run-evidence\office-dsh-image-eof-20261113\`（`probe-2`、`probe-3`、`probe-4` 的 `.out.txt`）。
+- 2026-11-13 只读回读，激活条目曾变为 `office-auto-lowest-latency`（xray 核心，无 10813 Clash API，证据 `D:\agents\run-evidence\office-dsh-image-eof-20261113\`）。2026-12-08 检测发现该组自动选中香港落地（`loc=HK`）致 `api.openai.com` 返回 403 且漏掉 60 个 AnyTLS 节点，已于同日切回 `OpenAI`（`office-openai`，sing-box `1.14.4` urltest，155 条订阅中 86 条入组，`127.0.0.1:10808` 与 Clash API `127.0.0.1:10813` 监听，选中 `China Taiwan A01`，`loc=TW`，`api.openai.com/v1/models` 恢复 401），并将 `RoutingBasicItem.DomainStrategy` 设为 `IPIfNonMatch`、`Inbound.RouteOnly` 设为 `true`、`SystemProxyExceptions` 补齐 `100.*;*.ts.net;[::1]`。
 
 ### v2rayN 定时维护（2026-10-19 起）
 
@@ -109,9 +112,8 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 ### 提权看门狗
 
 - 计划任务 `Codex Office Proxy FailSafe`：脚本 `D:\Codex\.codex\tools\office-v2rayn\Ensure-ProxyFailSafe.ps1`。UU 远程会话是中完整性，杀不掉提权的 v2rayN，也写不了 HKLM；一次性提权修复要借用该任务写入自解除块，跑完还原原件。
-- 2026-10-22 回读该任务 XML：主体没有 `RunLevel`（即 LeastPrivilege），与此前记的 HighestAvailable 不符。本机 `EnableLUA=1`、`FilterAdministratorToken=1`，内置 Administrator 也受 UAC 过滤，按此推断该任务拿到的是过滤后的令牌。借它提权之前先复核 RunLevel。
-- 2026-08-22 01:19 该任务 `LastTaskResult=0`、状态 `Ready`。
-- 2026-10-19 读过脚本正文：每 5 分钟检查一次。10808 在听时写 Machine 级 `HTTP_PROXY`/`HTTPS_PROXY`；不在听时清掉指向 10808 的 HKCU 系统代理和环境变量。它不会拉起 v2rayN 或核心。
+- 2026-10-22 回读时该任务主体曾缺 `RunLevel`（即 LeastPrivilege）；2026-12-08 已将其 XML 主体升级为 `RunLevel=HighestAvailable`（保留 `hidden-console-launcher.py` 隐藏启动），并经哨兵值实测确认 2 秒内成功提权写入 `HKLM` 环境变量。
+- 每 5 分钟检查一次：`10808` 在听时按需幂等写入 Machine 级 `HTTP_PROXY`、`HTTPS_PROXY`（`http://127.0.0.1:10808`）与 `NO_PROXY`（`localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,.local,.ts.net`），并在系统代理开启时确保 WinInet `ProxyOverride` 包含 `100.*;*.ts.net;[::1]`；不在听时清掉指向 `10808` 的 HKCU 系统代理及 Machine/User 代理环境变量。它不会拉起 v2rayN 或核心。
 
 ### 回滚材料（办公室本机）
 
@@ -207,4 +209,5 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - 生图 `unexpected EOF` 那次的 Magpie 日志与用量、机器级 `HTTP(S)_PROXY`、v2rayN 激活条目与在跑的核心、均衡器与内核日志开关：2026-11-13 18:14–18:24 与 20:35 从家里经正式 SSH 只读回读。证据在家里 `D:\agents\run-evidence\office-dsh-image-eof-20261113\`（`probe-1` 到 `probe-4`、`usage-stats` 的 `.out.txt`）。
 - 键盘输入卡顿根因修复（卸载 `360huabao` 与回收残留、禁 USB 选择性挂起、关闭豆包 `text_picker` 全局钩子并保留 `E:\HRSoftstore\Install\doubao`、部署每日 `03:05` `\Codex Office Nightly Input Hygiene` 与禁用态 `\WeeklySaturdayReboot`）、三盘存储扫描与全量绿级瘦身及回收站受管清空（C 盘释放至 ~60.0 GiB 空闲、D 盘释放至 ~102.5 GiB 空闲，禁用 `QQNT`/Edge 后台预启动与 `HPPrintScanDoctorService`），以及 `52f7e05` 快照与 `office-20261207` 部署同步：2026-12-03 至 12-07 从家里经正式 SSH 处置并回读（2.8 天开机提交内存 12.31/22.82 GB、非分页池 0.66 GB、`Get-ConsoleLaunchAudit` `clean`）。证据在家里 `D:\agents\run-evidence\office-keyboard-lag-20261203\`、`D:\agents\run-evidence\office-slimdown-audit-20261203\`、`D:\agents\run-evidence\recycle-bin-auth-policy-20261204\` 与 `D:\agents\run-evidence\retro-office-slimdown-20261207\`。
 - 主板型号与前后面板 USB 端口映射、板载千兆有线网卡（无 Wi-Fi/蓝牙硬件）、`VID_3151` 无线键鼠拓扑（`4011`/`4015`/`3020`）及实时 USB EP0 往返与 `D0` 电源态核验：2026-12-04 与 12-07 从家里经正式 SSH 只读回读。证据在家里 `D:\agents\run-evidence\office-keyboard-24g-diag-20261204\` 与 `D:\agents\run-evidence\office-keyboard-stutter-diag-20261207\`。
+- 全栈网络检测与优化落地（`以太网` 解绑黑洞 IPv6、`223.5.5.5`/`1.12.12.12` 原生 DoH、`hosts` 服务读权限、IPv4/v6 TCP 动态端口恢复 `49152–65535`、v2rayN 切回 sing-box `office-openai` 86 节点组恢复 OpenAI 401 与 10813 Clash API、`Codex Office Proxy FailSafe` 升为 `Highest` 并补齐 `NO_PROXY` 与 `100.*` 例外、`sshd_config` 禁密码登录、开启三层防火墙并精确放行 Tailscale 与复印机端口 IP、关闭网卡 EEE/GreenEthernet/GigaLite/WakeOnPattern 并保留 WOL、清理 14 个冗余 WSD 打印机队列并设 `NcdAutoSetup\Private\AutoSetup=0`；办公室回滚包位于 `D:\Codex\.codex\backups_state\network-optimize-20261208\`）：2026-12-08 15:32–17:23 从家里经正式 SSH 检测、实施并全量回读验收（家里 ↔ 办公室 UDP 直连与 ICMP Ping 均为 `18 ms`）。证据在家里 `D:\agents\run-evidence\office-network-audit-20261208\` 与 `D:\agents\run-evidence\office-network-optimize-20261208\`。
 - 设备页是快照。服务、进程、监听和激活节点操作前仍须实时复核。

@@ -905,6 +905,96 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             exit 2
         }
     }
+    # Get-NetAdapterPowerManagement throws ObjectNotFound on virtual, tunnel, or unsupported adapters lacking MSFT_NetAdapterPowerManagementSettingData.
+    if ($name -ieq 'Get-NetAdapterPowerManagement') {
+        $elements = @($command.CommandElements)
+        $hasSafeNetPmEa = $false
+        for ($elIdx = 1; $elIdx -lt $elements.Count; $elIdx++) {
+            $el = $elements[$elIdx]
+            if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and
+                ('ErrorAction'.StartsWith($el.ParameterName, [StringComparison]::OrdinalIgnoreCase) -or $el.ParameterName -ieq 'ea')) {
+                $valAst = if ($null -ne $el.Argument) { $el.Argument } elseif (($elIdx + 1) -lt $elements.Count) { $elIdx++; $elements[$elIdx] } else { $null }
+                $valCur = Unwrap-SimpleAst $valAst
+                $eaTokens = [Collections.Generic.List[string]]::new()
+                if ($valCur -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                    $eaTokens.Add($valCur.Value)
+                } elseif ($valCur -is [System.Management.Automation.Language.ConstantExpressionAst] -and $null -ne $valCur.Value) {
+                    $eaTokens.Add([string]$valCur.Value)
+                } elseif ($valCur -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                    $valCur.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                    $eaTokens.Add($valCur.Member.Value)
+                }
+                if (@($eaTokens | Where-Object { $_ -imatch '^(?:Ignore|SilentlyContinue|0|4)$' }).Count -gt 0) {
+                    $hasSafeNetPmEa = $true
+                }
+            }
+        }
+        $inTryBody = $false
+        $anc = $command.Parent
+        while ($null -ne $anc) {
+            if ($anc.Parent -is [System.Management.Automation.Language.TryStatementAst] -and
+                [object]::ReferenceEquals($anc.Parent.Body, $anc)) {
+                $inTryBody = $true
+                break
+            }
+            $anc = $anc.Parent
+        }
+        if (-not $hasSafeNetPmEa -and -not $inTryBody) {
+            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command=Get-NetAdapterPowerManagement line={0} column={1}; Get-NetAdapterPowerManagement throws ObjectNotFound on virtual/tunnel or unsupported adapters without MSFT_NetAdapterPowerManagementSettingData; pass -ErrorAction Ignore' -f
+                $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
+            exit 2
+        }
+    }
+    # Start-ScheduledTask dispatches asynchronously; an immediate while ((Get-ScheduledTask ...).State -eq 'Running') loop sees Ready and falls straight through.
+    if ($name -ieq 'Start-ScheduledTask') {
+        $stmtNode = $command
+        while ($null -ne $stmtNode -and
+            $stmtNode.Parent -isnot [System.Management.Automation.Language.StatementBlockAst] -and
+            $stmtNode.Parent -isnot [System.Management.Automation.Language.NamedBlockAst]) {
+            $stmtNode = $stmtNode.Parent
+        }
+        if ($null -ne $stmtNode -and $null -ne $stmtNode.Parent -and
+            ($stmtNode.Parent -is [System.Management.Automation.Language.StatementBlockAst] -or
+             $stmtNode.Parent -is [System.Management.Automation.Language.NamedBlockAst])) {
+            $siblings = @($stmtNode.Parent.Statements)
+            $stIdx = [Array]::IndexOf($siblings, $stmtNode)
+            if ($stIdx -ge 0) {
+                $maxLookahead = [Math]::Min($stIdx + 3, $siblings.Count - 1)
+                for ($nextIdx = $stIdx + 1; $nextIdx -le $maxLookahead; $nextIdx++) {
+                    $nextStmt = $siblings[$nextIdx]
+                    if ($nextStmt -is [System.Management.Automation.Language.WhileStatementAst]) {
+                        $condAst = $nextStmt.Condition
+                        $pollsGetTask = $null -ne $condAst.Find({
+                            param($n)
+                            $n -is [System.Management.Automation.Language.CommandAst] -and
+                            $n.GetCommandName() -ieq 'Get-ScheduledTask'
+                        }, $true)
+                        $pollsRunningEq = $null -ne $condAst.Find({
+                            param($n)
+                            if ($n -isnot [System.Management.Automation.Language.BinaryExpressionAst]) { return $false }
+                            if ($n.Operator -notin @([System.Management.Automation.Language.TokenKind]::Ieq, [System.Management.Automation.Language.TokenKind]::Ceq)) { return $false }
+                            $lhsMem = $n.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and $n.Left.Member.Extent.Text -ieq 'State'
+                            $rhsRun = (Unwrap-SimpleAst $n.Right) -is [System.Management.Automation.Language.StringConstantExpressionAst] -and (Unwrap-SimpleAst $n.Right).Value -ieq 'Running'
+                            $rhsMem = $n.Right -is [System.Management.Automation.Language.MemberExpressionAst] -and $n.Right.Member.Extent.Text -ieq 'State'
+                            $lhsRun = (Unwrap-SimpleAst $n.Left) -is [System.Management.Automation.Language.StringConstantExpressionAst] -and (Unwrap-SimpleAst $n.Left).Value -ieq 'Running'
+                            return ($lhsMem -and $rhsRun) -or ($rhsMem -and $lhsRun)
+                        }, $true)
+                        if ($pollsGetTask -and $pollsRunningEq) {
+                            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=StartScheduledTaskImmediateRunningPoll command=Start-ScheduledTask line={0} column={1}; Start-ScheduledTask dispatches asynchronously so Get-ScheduledTask.State is often still Ready when an immediate while (.State -eq "Running") loop starts and falls straight through; snapshot LastRunTime via Get-ScheduledTaskInfo before starting and wait for LastRunTime to advance or poll target state' -f
+                                $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
+                            exit 2
+                        }
+                    }
+                    $hasBarrierCmd = $nextStmt.Find({
+                        param($n)
+                        $n -is [System.Management.Automation.Language.CommandAst] -and
+                        $n.GetCommandName() -iin @('Start-Sleep', 'sleep', 'Get-ScheduledTaskInfo')
+                    }, $true)
+                    if ($null -ne $hasBarrierCmd) { break }
+                }
+            }
+        }
+    }
     # Start-Process emits its -PassThru Process object before entering -Wait; downstream pipeline stages therefore read HasExited=$false and ExitCode=$null.
     if ($name -iin @('Start-Process', 'saps', 'start')) {
         $elements = @($command.CommandElements)

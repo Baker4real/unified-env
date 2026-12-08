@@ -1242,6 +1242,60 @@ Assert-Case 'preflight rejects Get-PnpDevice -Class without -ErrorAction Ignore 
     }
 }
 
+Assert-Case 'preflight rejects Get-NetAdapterPowerManagement without -ErrorAction Ignore/SilentlyContinue or try block' {
+    $invalidCases = @(
+        "Get-NetAdapterPowerManagement -Name 'Ethernet'; 'NETPM-SECRET-SENTINEL'",
+        "Get-NetAdapterPowerManagement -Name `$ad.Name -ErrorAction Stop"
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command=Get-NetAdapterPowerManagement') {
+            throw "Unsafe Get-NetAdapterPowerManagement was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('NETPM-SECRET-SENTINEL')) {
+            throw 'GetNetAdapterPowerManagementThrowsWhenUnsupported rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "Get-NetAdapterPowerManagement -Name 'Ethernet' -ErrorAction Ignore",
+        "Get-NetAdapterPowerManagement -Name `$ad.Name -ea SilentlyContinue",
+        "try { Get-NetAdapterPowerManagement -Name 'Ethernet' -ErrorAction Stop } catch { }"
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Safe Get-NetAdapterPowerManagement was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
+Assert-Case 'preflight rejects Start-ScheduledTask followed immediately by while Get-ScheduledTask.State -eq Running' {
+    $invalidCases = @(
+        "Start-ScheduledTask -TaskName 'DemoTask'; while ((Get-ScheduledTask -TaskName 'DemoTask').State -eq 'Running') { Start-Sleep -Milliseconds 300 }; 'SCHED-POLL-SECRET-SENTINEL'",
+        "Start-ScheduledTask -TaskName `$tn`n`$deadline = (Get-Date).AddSeconds(20)`nwhile ('Running' -eq (Get-ScheduledTask -TaskName `$tn).State) { if ((Get-Date) -ge `$deadline) { break }; Start-Sleep -Milliseconds 300 }"
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'parameter-error id=StartScheduledTaskImmediateRunningPoll command=Start-ScheduledTask') {
+            throw "Racy Start-ScheduledTask Running poll was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('SCHED-POLL-SECRET-SENTINEL')) {
+            throw 'StartScheduledTaskImmediateRunningPoll rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "`$before = (Get-ScheduledTaskInfo -TaskName 'DemoTask').LastRunTime; Start-ScheduledTask -TaskName 'DemoTask'; for (`$i = 0; `$i -lt 20; `$i++) { Start-Sleep -Seconds 1; `$ti = Get-ScheduledTaskInfo -TaskName 'DemoTask'; if (`$ti.LastRunTime -gt `$before -and (Get-ScheduledTask -TaskName 'DemoTask').State -ne 'Running') { break } }",
+        "function Wait-TaskIdle([string]`$n) { while ((Get-ScheduledTask -TaskName `$n).State -eq 'Running') { Start-Sleep -Milliseconds 500 } }",
+        "Start-ScheduledTask -TaskName 'DemoTask'; Start-Sleep -Seconds 2; while ((Get-ScheduledTask -TaskName 'DemoTask').State -eq 'Running') { Start-Sleep -Milliseconds 500 }"
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Safe ScheduledTask wait pattern was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
 $failed = @($cases | Where-Object status -eq 'failed')
 $report = [ordered]@{
     status = if ($failed.Count) { 'failed' } else { 'passed' }
