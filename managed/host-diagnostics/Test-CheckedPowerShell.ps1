@@ -1213,6 +1213,35 @@ Assert-Case 'preflight diagnoses unquoted comma after parameter token on native 
     }
 }
 
+Assert-Case 'preflight rejects Get-PnpDevice -Class without -ErrorAction Ignore or SilentlyContinue' {
+    $invalidCases = @(
+        "Get-PnpDevice -Class @('Keyboard', 'Bluetooth') -ErrorAction Stop; 'PNP-CLASS-SECRET-SENTINEL'",
+        "Get-PnpDevice -Class 'Bluetooth'",
+        "Get-PnpDevice -Cl 'USB' -PresentOnly"
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'parameter-error id=GetPnpDeviceClassThrowsWhenAbsent command=Get-PnpDevice') {
+            throw "Unsafe Get-PnpDevice -Class was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('PNP-CLASS-SECRET-SENTINEL')) {
+            throw 'GetPnpDeviceClassThrowsWhenAbsent rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "Get-PnpDevice -PresentOnly | Where-Object { `$_.Class -in @('Keyboard', 'Bluetooth') }",
+        "Get-PnpDevice -Class @('Keyboard', 'Bluetooth') -ErrorAction Ignore",
+        "Get-PnpDevice -Class 'Bluetooth' -ea SilentlyContinue",
+        "Get-CimInstance -ClassName Win32_PnPEntity"
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Safe PnP enumeration was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
 $failed = @($cases | Where-Object status -eq 'failed')
 $report = [ordered]@{
     status = if ($failed.Count) { 'failed' } else { 'passed' }

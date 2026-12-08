@@ -871,6 +871,40 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             }
         }
     }
+    # Get-PnpDevice -Class runs a per-class CDXML WMI filter that throws ObjectNotFound under ErrorAction=Stop when a host has zero devices in any queried PNPClass (e.g. Bluetooth on desktops).
+    if ($name -ieq 'Get-PnpDevice') {
+        $elements = @($command.CommandElements)
+        $hasPnpClass = $false
+        $hasSafePnpEa = $false
+        for ($elIdx = 1; $elIdx -lt $elements.Count; $elIdx++) {
+            $el = $elements[$elIdx]
+            if ($el -is [System.Management.Automation.Language.CommandParameterAst]) {
+                if ($el.ParameterName.Length -ge 2 -and 'Class'.StartsWith($el.ParameterName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $hasPnpClass = $true
+                } elseif ('ErrorAction'.StartsWith($el.ParameterName, [StringComparison]::OrdinalIgnoreCase) -or $el.ParameterName -ieq 'ea') {
+                    $valAst = if ($null -ne $el.Argument) { $el.Argument } elseif (($elIdx + 1) -lt $elements.Count) { $elIdx++; $elements[$elIdx] } else { $null }
+                    $valCur = Unwrap-SimpleAst $valAst
+                    $eaTokens = [Collections.Generic.List[string]]::new()
+                    if ($valCur -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                        $eaTokens.Add($valCur.Value)
+                    } elseif ($valCur -is [System.Management.Automation.Language.ConstantExpressionAst] -and $null -ne $valCur.Value) {
+                        $eaTokens.Add([string]$valCur.Value)
+                    } elseif ($valCur -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                        $valCur.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                        $eaTokens.Add($valCur.Member.Value)
+                    }
+                    if (@($eaTokens | Where-Object { $_ -imatch '^(?:Ignore|SilentlyContinue|0|4)$' }).Count -gt 0) {
+                        $hasSafePnpEa = $true
+                    }
+                }
+            }
+        }
+        if ($hasPnpClass -and -not $hasSafePnpEa) {
+            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=GetPnpDeviceClassThrowsWhenAbsent command=Get-PnpDevice line={0} column={1}; Get-PnpDevice -Class throws ObjectNotFound under ErrorAction=Stop when a host has zero devices in any queried PNPClass (e.g. Bluetooth on desktops); filter Get-PnpDevice / Win32_PnPEntity with Where-Object or pass -ErrorAction Ignore' -f
+                $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
+            exit 2
+        }
+    }
     # Start-Process emits its -PassThru Process object before entering -Wait; downstream pipeline stages therefore read HasExited=$false and ExitCode=$null.
     if ($name -iin @('Start-Process', 'saps', 'start')) {
         $elements = @($command.CommandElements)

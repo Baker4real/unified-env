@@ -18,6 +18,14 @@ intent: 记录办公室设备的受控环境事实与差异
 
 网络地址、SSH 用户、密钥路径、登录态和凭据属于调用端本地事实，不写入仓库；连接前必须从当前设备的本地配置重新确认。
 
+## 主板与 USB 外设端口
+
+2026-12-04 与 12-07 经受管 SSH 只读探针实测（证据 `D:\agents\run-evidence\office-keyboard-24g-diag-20261204\`、`D:\agents\run-evidence\office-keyboard-stutter-diag-20261207\`）：
+
+- 主板型号：`ASUSTeK PRIME H610M-F D4 R2.0`（Intel USB 3.20 xHCI `PCI\VEN_8086&DEV_7AE0`），系统电源方案「USB 选择性暂停」为禁用（`0x00000000`），交互会话筛选键为关闭（`FilterKeysFlags=126`）。
+- `USB\ROOT_HUB30` 物理端口归属：机箱前置面板含 `Port_#0001`/`#0002`（前置 USB 3.2 头伴生通道）与 `Port_#0009`/`#0010`（前置 9-pin `USB_910` 头）；主板后置面板含 `Port_#0003`/`#0004`（后置蓝色 USB 3.2 叠口）与 `Port_#0005`–`#0008`（后置两组黑色 USB 2.0 叠口）。
+- 现役无线键鼠：X80 三模机械键盘（蕊源 `ROYUAN`，2.4G 接收器 `USB\VID_3151&PID_4011` 固件 `0x0502`，有线模式 `USB\VID_3151&PID_4015`；板载 `Fn + 左 Win` 切换硬件锁 Win 常亮提示）与 2.4G 无线鼠标（`YICHIP` `USB\VID_3151&PID_3020`）。两枚同厂 `VID_3151` 2.4G 接收器禁紧贴叠插，且键盘接收器插后置口（如 `Port_#0008`）易受金属机箱遮挡致弱信号重传卡顿，宜插前置口或桌面延长座。
+
 ## 显示环境
 
 2026-10-10 经受管 office helper 的只读 SSH 探针实测（证据 `D:\agents\run-evidence\office-display-probe\20261010-130705\result.json`，探针发起于家里）：
@@ -58,7 +66,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 ### 办公网
 
-- 当前出口是移动 `cmcc.wifi`，没有全局 IPv6 路由。
+- 当前上游出口是移动 `cmcc.wifi`，没有全局 IPv6 路由；主机物理接入为板载千兆有线网卡（`Realtek PCIe GBE Family Controller`，1 Gbps 802.3），无板载或 USB Wi-Fi / 蓝牙适配器（`netsh wlan` 无接口，`PNPClass=Bluetooth` 零实例）。
 - 对部分境外目标按 IP 在 TLS 阶段重置：TCP 能握手，随后连接被杀。2026-08-22 01:23 直连 `controlplane.tailscale.com` 仍是此模式。
 - 同一出口对机场订阅 IP 的封锁会变。2026-08-21 晚 `blogzone.me` 直连 TLS 被杀，2026-08-22 01:23 直连 HTTP 200。把直连偶然通畅写成已经解封，或因此改回直连节点，都会误判。
 - 网卡 DNS 已固定 `223.5.5.5` 与 `119.29.29.29`。原路由器 DNS 对外部域名普遍超时。
@@ -198,4 +206,5 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - Magpie 没自启的排查与处置（`magpie.exe` 进程与 3425 监听、`magpie usage`、`app.log`、11:49–11:57 的关机与重启事件、`magpie autostart` 与 HKCU Run、16:25 拉起后网关与路由的 `/v1/models`）：2026-11-13 16:08–16:27 从家里经正式 SSH 回读并处置。证据在家里 `D:\agents\run-evidence\office-dsh-image-fail-20261113\`。
 - 生图 `unexpected EOF` 那次的 Magpie 日志与用量、机器级 `HTTP(S)_PROXY`、v2rayN 激活条目与在跑的核心、均衡器与内核日志开关：2026-11-13 18:14–18:24 与 20:35 从家里经正式 SSH 只读回读。证据在家里 `D:\agents\run-evidence\office-dsh-image-eof-20261113\`（`probe-1` 到 `probe-4`、`usage-stats` 的 `.out.txt`）。
 - 键盘输入卡顿根因修复（卸载 `360huabao` 与回收残留、禁 USB 选择性挂起、关闭豆包 `text_picker` 全局钩子并保留 `E:\HRSoftstore\Install\doubao`、部署每日 `03:05` `\Codex Office Nightly Input Hygiene` 与禁用态 `\WeeklySaturdayReboot`）、三盘存储扫描与全量绿级瘦身及回收站受管清空（C 盘释放至 ~60.0 GiB 空闲、D 盘释放至 ~102.5 GiB 空闲，禁用 `QQNT`/Edge 后台预启动与 `HPPrintScanDoctorService`），以及 `52f7e05` 快照与 `office-20261207` 部署同步：2026-12-03 至 12-07 从家里经正式 SSH 处置并回读（2.8 天开机提交内存 12.31/22.82 GB、非分页池 0.66 GB、`Get-ConsoleLaunchAudit` `clean`）。证据在家里 `D:\agents\run-evidence\office-keyboard-lag-20261203\`、`D:\agents\run-evidence\office-slimdown-audit-20261203\`、`D:\agents\run-evidence\recycle-bin-auth-policy-20261204\` 与 `D:\agents\run-evidence\retro-office-slimdown-20261207\`。
+- 主板型号与前后面板 USB 端口映射、板载千兆有线网卡（无 Wi-Fi/蓝牙硬件）、`VID_3151` 无线键鼠拓扑（`4011`/`4015`/`3020`）及实时 USB EP0 往返与 `D0` 电源态核验：2026-12-04 与 12-07 从家里经正式 SSH 只读回读。证据在家里 `D:\agents\run-evidence\office-keyboard-24g-diag-20261204\` 与 `D:\agents\run-evidence\office-keyboard-stutter-diag-20261207\`。
 - 设备页是快照。服务、进程、监听和激活节点操作前仍须实时复核。
