@@ -68,7 +68,7 @@ python scripts/daily-update/report-summary.py collect --kind catalog --run-direc
 python scripts/daily-update/report-summary.py read --kind menu --input <完整menu.json> --max-bytes 1600
 ~~~
 
-完整原始上游 JSON 留在 `--output` 新证据文件（供 `finalize-run.py` 校验字段：`menu` 为 `findingCount`/`identityFindingCount`/`warningCount` 且无 `ok`；`closure` 为 `summary.finding_count` 且无 `ok`；`catalog` 为 `checks.ledger.status` 与 `checks.resource_closure.status`），而 stdout 返回有界 snake_case 摘要：状态/计数、最多八个唯一文件路径、omitted_count、来源字节数与 SHA-256，总预算最多 6000 UTF-8 字节。描述正文不回显；异常 schema 或未知状态拒绝，不把任意上游字符串当状态输出。发现问题仍非零退出。不可覆盖旧报告；缩小来源后再读需要人工判断的条目，不全文注入长报告。
+完整原始上游 JSON 留在 `--output` 新证据文件（供 `finalize-run.py` 校验字段：`menu` 为 `findingCount`/`identityFindingCount`/`warningCount` 且无 `ok`；`closure` 为 `summary.finding_count` 且无 `ok`；`catalog` 为 `checks.ledger.status` 与 `checks.resource_closure.status`），而 stdout 返回有界 snake_case 摘要（`finding_count`/`identity_finding_count`/`warning_count`）：状态/计数、最多八个唯一文件路径、omitted_count、来源字节数与 SHA-256，总预算最多 6000 UTF-8 字节。描述正文不回显；异常 schema 或未知状态拒绝，不把任意上游字符串当状态输出。发现问题仍非零退出。不可覆盖旧报告；缩小来源后再读需要人工判断的条目，不全文注入长报告。单独导出 Markdown 闭包摘要时调 `python -B D:/agents/skills-manager/skills/skill-install-guard/scripts/skill_resource_closure.py --root D:/agents/skills-manager/skills --strict --format markdown`。
 
 ### 包签名与桌面快捷方式
 
@@ -246,7 +246,7 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 ## 逐项暂存技能候选
 
-使用已有本地克隆和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`；多技能大仓 `clone` 前先查 `gh api repos/<owner>/<repo>/compare/<old>...<new> --jq '[.files[].filename]'`，`upstream_path` 下零变更时直接跳过克隆）。为一个技能在当次证据目录保存配置。
+使用已有本地仓库和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`；多技能大仓拉取前先查 `gh api repos/<owner>/<repo>/compare/<old>...<new> --jq '[.files[].filename]'`，`upstream_path` 下零变更时直接跳过拉取；需要拉取时优先在空目录 `git init` + `git config core.autocrlf false` + `git fetch --depth 1 <repoUrl> <oldRefOrCommit> <newRefOrCommit>` 只取两个目标提交，避免全历史 `git clone` 在大包上卡死）。为一个技能在当次证据目录保存配置。
 
 ~~~json
 {"run_directory":"D:/agents/run-evidence/daily-codex-ecosystem-update/<ts>","repository":"D:/path/to/upstream-clone","active_root":"D:/agents/skills-manager/skills","name":"<skill>","mode":"update","upstream_path":"skills/<skill>","old_commit":"<精确旧提交>","new_commit":"<精确新提交>"}
@@ -322,7 +322,7 @@ python scripts/daily-update/kimi-runtime-transaction.py plan --config <当次配
 python scripts/daily-update/kimi-runtime-transaction.py apply --config <同一配置.json>
 ~~~
 
-plan 先校验当前版本，将旧二进制独立保存在当次 D 盘 run 的 `kimi-transaction/old-kimi.exe`，前后 hash 一致后从固定官方 HTTPS 地址直连保存 installer；不执行安装。apply 复验配置、备份、installer 和 live hash，发布 create-only intent，再执行官方安装器（精确允许 code.kimi.com 到 cdn.kimi.com 的官方脚本跳转，保留官方发布物 checksum 检查，设置 KIMI_NO_MODIFY_PATH=1、KIMI_VERSION=目标版本、KIMI_INSTALL_DIR=经核验的 bin 父目录）。成功要求 installation_ok、health_ok、rollback_available 全为 true；已退出但失败的安装恢复原二进制并复验版本/hash。超时或无法证明 installer 终态时返回 manual-review，不能与尚在运行的安装器竞速回滚或重启一次安装。收据拒绝覆盖；失败保留 apply-error，不能用后续成功覆盖。此备份合同不适用于用户明确要求退役删除的 payload。回归：`tests/Test-KimiRuntimeTransaction.py`。
+plan 先校验当前版本，将旧二进制独立保存在当次 D 盘 run 的 `kimi-transaction/old-kimi.exe`，前后 hash 一致后从固定官方 HTTPS 地址直连保存 installer；不执行安装。apply 复验配置、备份、installer 和 live hash，发布 create-only intent，在子进程内将 `.NET` `HttpClient.DefaultProxy` 置为空 `WebProxy` 强制直连（防止删除 `HTTPS_PROXY` 后回退到 Windows `WinInet` 系统代理导致大包中断），再原样执行经 SHA-256 校验的官方安装器（精确允许 code.kimi.com 到 cdn.kimi.com 的官方脚本跳转，保留官方发布物 checksum 检查，设置 KIMI_NO_MODIFY_PATH=1、KIMI_VERSION=目标版本、KIMI_INSTALL_DIR=经核验的 bin 父目录）。收据额外记录脱敏的 `installer_stdout_bytes`/`installer_stderr_bytes`/SHA-256、封闭枚举阶段 `installer_last_stage` 与错误码/异常类名 `installer_error_code`（不含原始输出、URL 或路径）。成功要求 installation_ok、health_ok、rollback_available 全为 true；已退出但失败的安装恢复原二进制并复验版本/hash。超时或无法证明 installer 终态时返回 manual-review，不能与尚在运行的安装器竞速回滚或重启一次安装。收据拒绝覆盖；失败保留 apply-error，不能用后续成功覆盖。此备份合同不适用于用户明确要求退役删除的 payload。回归：`tests/Test-KimiRuntimeTransaction.py`。
 
 ## 退役与批量清理路由
 

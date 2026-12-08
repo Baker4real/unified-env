@@ -2,7 +2,9 @@
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -107,6 +109,77 @@ class KimiTransactionTests(unittest.TestCase):
         self.assertFalse((self.run / 'kimi-transaction/official-install.ps1').exists())
         self.plan()
         self.assertEqual((self.run / 'kimi-transaction/old-kimi.exe').read_bytes(), b'2.5.2')
+
+    def test_failed_installer_records_sanitized_stage_and_exception_without_raw_output(self):
+        self.plan()
+
+        def failing_installer(argv, **kwargs):
+            if str(argv[-1]) == '--version':
+                return self.runner(argv, **kwargs)
+            return dict(
+                status='exited',
+                exit_code=1,
+                stdout='==> Detected target: win32-x64\n==> Downloading https://secret.example/token=abc.tar.gz\n',
+                stderr=(
+                    '================ DEBUG: FULL ERROR ================\n'
+                    'ExceptionType         : System.Net.Http.HttpRequestException\n'
+                    'Message               : secret-token-abc-in-message\n'
+                ),
+            )
+
+        with self.assertRaisesRegex(RuntimeError, 'upgrade-verification-failed'):
+            transaction.apply(self.config, failing_installer)
+        raw_receipt = (self.run / 'kimi-transaction/apply-error.json').read_text(encoding='utf-8')
+        self.assertNotIn('secret', raw_receipt)
+        self.assertNotIn('token=abc', raw_receipt)
+        receipt = json.loads(raw_receipt)
+        self.assertEqual(receipt['status'], 'rolled-back')
+        self.assertTrue(receipt['rollback_ok'])
+        self.assertEqual(receipt['installer_last_stage'], 'download-tarball')
+        self.assertEqual(receipt['installer_error_code'], 'System.Net.Http.HttpRequestException')
+        self.assertGreater(receipt['installer_stdout_bytes'], 0)
+        self.assertGreater(receipt['installer_stderr_bytes'], 0)
+
+    def test_production_default_runner_bypasses_system_proxy_in_pwsh(self):
+        csc = pathlib.Path(os.environ.get('WINDIR', r'C:\Windows')) / r'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        if os.name != 'nt' or not csc.is_file():
+            self.skipTest('Windows Framework64 csc.exe unavailable')
+
+        def build_version_exe(dest: pathlib.Path, ver: str):
+            src = self.root / f'ver_{ver.replace(".", "_")}.cs'
+            src.write_text(
+                f'public static class P {{ public static void Main() {{ System.Console.WriteLine("{ver}"); }} }}',
+                encoding='utf-8',
+            )
+            proc = subprocess.run(
+                [str(csc), '/nologo', '/target:exe', f'/out:{dest}', str(src)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+
+        build_version_exe(self.exe, '2.5.2')
+        staged_new = self.root / 'staged-2.5.3.exe'
+        build_version_exe(staged_new, '2.5.3')
+        fixture_installer = (
+            "$ErrorActionPreference = 'Stop'\n"
+            "Write-Host '==> Detected target: win32-x64'\n"
+            "$bypassed = [System.Net.Http.HttpClient]::DefaultProxy.IsBypassed([uri]'https://cdn.kimi.com/kimi-code/install.ps1')\n"
+            "if (-not $bypassed) { throw 'DefaultProxy did not bypass WinInet/env proxy' }\n"
+            "if ($env:HTTPS_PROXY -or $env:HTTP_PROXY -or $env:ALL_PROXY) { throw 'Proxy env leaked' }\n"
+            f"Copy-Item -LiteralPath '{staged_new}' -Destination (Join-Path $env:KIMI_INSTALL_DIR 'bin\\kimi.exe') -Force\n"
+            "Write-Host '==> Done.'\n"
+        ).encode('utf-8')
+        # Exercise production defaults without injecting a runner seam.
+        with mock.patch.dict(os.environ, {'HTTPS_PROXY': 'http://127.0.0.1:9', 'HTTP_PROXY': 'http://127.0.0.1:9'}):
+            transaction.plan(self.config, fetcher=lambda: fixture_installer)
+            result = transaction.apply(self.config)
+        self.assertEqual(result['status'], 'updated-verified')
+        self.assertTrue(result['installation_ok'])
+        self.assertTrue(result['health_ok'])
+        self.assertEqual(result['installer_last_stage'], 'done')
+        self.assertIsNone(result['installer_error_code'])
 
 
 if __name__ == '__main__':

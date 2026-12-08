@@ -20,6 +20,64 @@ def sibling(name, file):
 runtime = sibling('kimi_runtime_health', 'runtime-health.py')
 evidence = sibling('kimi_evidence', 'evidence_io.py')
 OFFICIAL_INSTALLER = 'https://code.kimi.com/kimi-code/install.ps1'
+DIRECT_INSTALL_BOOTSTRAP = (
+    '[System.Net.Http.HttpClient]::DefaultProxy = [System.Net.WebProxy]::new(); '
+    '& $env:KIMI_VERIFIED_INSTALLER; exit $LASTEXITCODE'
+)
+STAGE_PATTERNS = (
+    (re.compile(r'^==> Detected target:', re.M), 'detect-target'),
+    (re.compile(r'^==> (?:Using pinned version|Resolving latest version|Latest version:)', re.M), 'resolve-version'),
+    (re.compile(r'^==> Fetching manifest\b', re.M), 'fetch-manifest'),
+    (re.compile(r'^==> Downloading [^\r\n]*\.tar\.gz\b', re.M), 'download-tarball'),
+    (re.compile(r'^==> Extracting tarball\b', re.M), 'extract-tarball'),
+    (re.compile(r'^==> Tarball path failed\b', re.M), 'tarball-fallback'),
+    (re.compile(r'^==> Downloading (?!size:)\S', re.M), 'download-binary'),
+    (re.compile(r'^==> Verifying checksum\b', re.M), 'verify-checksum'),
+    (re.compile(r'^==> (?:Backed up existing|Installed to)\b', re.M), 'install-binary'),
+    (re.compile(r'^==> (?:Skipping PATH|Added .* to user PATH|.* already in user PATH)', re.M), 'configure-path'),
+    (re.compile(r'^==> Migrated previous kimi-cli installation:', re.M), 'legacy-migration'),
+    (re.compile(r'^==> Done\.', re.M), 'done'),
+)
+DIE_PATTERNS = (
+    (re.compile(r'^error: checksum mismatch:', re.M), 'checksum-mismatch'),
+    (re.compile(r'^error: invalid checksum\b', re.M), 'invalid-manifest-checksum'),
+    (re.compile(r'^error: platform .* not found in manifest', re.M), 'platform-not-in-manifest'),
+    (re.compile(r'^error: could not resolve latest version', re.M), 'latest-version-unresolved'),
+    (re.compile(r'^error: unsupported architecture:', re.M), 'unsupported-architecture'),
+)
+DOTNET_EXCEPTION_RE = re.compile(
+    r'^ExceptionType\s*:\s*((?:System|Microsoft)\.[A-Za-z0-9_.+]{1,100})\s*$', re.M
+)
+
+
+def classify_installer_output(stdout, stderr):
+    out_text = stdout or ''
+    err_text = stderr or ''
+    out_bytes = out_text.encode('utf-8', errors='replace')
+    err_bytes = err_text.encode('utf-8', errors='replace')
+    last_pos, last_stage = -1, None
+    for pattern, stage_name in STAGE_PATTERNS:
+        for match in pattern.finditer(out_text):
+            if match.start() > last_pos:
+                last_pos, last_stage = match.start(), stage_name
+    error_code = None
+    combined = out_text + '\n' + err_text
+    for pattern, code in DIE_PATTERNS:
+        if pattern.search(combined):
+            error_code = code
+            break
+    if error_code is None:
+        exc_match = DOTNET_EXCEPTION_RE.search(err_text)
+        if exc_match:
+            error_code = exc_match.group(1)
+    return dict(
+        installer_stdout_bytes=len(out_bytes),
+        installer_stderr_bytes=len(err_bytes),
+        installer_stdout_sha256=hashlib.sha256(out_bytes).hexdigest(),
+        installer_stderr_sha256=hashlib.sha256(err_bytes).hexdigest(),
+        installer_last_stage=last_stage,
+        installer_error_code=error_code,
+    )
 
 
 def sha(path):
@@ -140,22 +198,31 @@ def apply(config, runner=runtime.run_hidden):
     writer.write_json_new('kimi-transaction/apply-intent.json', dict(plan_sha256=sha(writer.output_path('kimi-transaction/plan.json'))))
     env = runtime.fresh_environment()
     for key in list(env):
-        if key.upper() in {'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'}:
+        if key.upper() in {'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY'}:
             del env[key]
     env['KIMI_NO_MODIFY_PATH'] = '1'
     # Pin both official installer inputs; inherited values must not select a
     # different runtime or race the planned stable version with latest.
     env['KIMI_VERSION'] = data['target_version']
     env['KIMI_INSTALL_DIR'] = str(exe.parent.parent)
+    env['KIMI_VERIFIED_INSTALLER'] = data['installer']
     pwsh = shutil.which('pwsh', path=env['PATH'])
     if not pwsh:
         raise ValueError('powershell-unavailable')
     result = dict(status='failed', installation_ok=False, health_ok=False,
                   rollback_available=True, rollback_triggered=False, rollback_ok=None)
     try:
-        child = runner([pwsh, '-NoProfile', '-NonInteractive', '-File', data['installer']], timeout=600, env=env)
+        # Unsetting HTTPS_PROXY alone makes .NET HttpClient fall back to WinInet
+        # HttpWindowsProxy when Windows system proxy is active; force an empty
+        # WebProxy in-process while running the hash-verified script unmodified.
+        child = runner(
+            [pwsh, '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', DIRECT_INSTALL_BOOTSTRAP],
+            timeout=600,
+            env=env,
+        )
         result['installer_process_status'] = child['status']
         result['installer_exit_code'] = child['exit_code']
+        result.update(classify_installer_output(child.get('stdout', ''), child.get('stderr', '')))
         if child['status'] != 'exited':
             # No terminal process evidence: never race a still-running installer with restore.
             result['status'] = 'manual-review-installer-state'
