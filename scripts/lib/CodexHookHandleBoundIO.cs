@@ -146,6 +146,56 @@ namespace CodexHookGovernance
             }
         }
 
+        public static byte[] ReadVerifiedRegularFileBytes(string expectedPath)
+        {
+            string lexicalPath = Path.GetFullPath(expectedPath);
+            // FileAccess.Read maps to FILE_GENERIC_READ (includes READ_CONTROL), and OpenVerifiedReadHandle
+            // already verified GetFinalPathNameByHandleW matches lexicalPath.
+            SafeFileHandle handle = OpenVerifiedReadHandle(lexicalPath);
+            using (FileStream stream = new FileStream(handle, FileAccess.Read))
+            {
+                ByHandleFileInformation fileInformation;
+                if (!GetFileInformationByHandle(handle, out fileInformation))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                if ((fileInformation.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new IOException("The guarded read target is a reparse point.");
+                }
+                if ((fileInformation.FileAttributes & (uint)FileAttributes.Directory) != 0)
+                {
+                    throw new IOException("The guarded read target is a directory.");
+                }
+                if (fileInformation.NumberOfLinks != 1)
+                {
+                    throw new IOException("The guarded read target is a hard link.");
+                }
+                long length = ((long)fileInformation.FileSizeHigh << 32) | fileInformation.FileSizeLow;
+                if (length >= 0 && length <= 1048576)
+                {
+                    byte[] exact = new byte[(int)length];
+                    int offset = 0;
+                    while (offset < exact.Length)
+                    {
+                        int read = stream.Read(exact, offset, exact.Length - offset);
+                        if (read <= 0) { break; }
+                        offset += read;
+                    }
+                    if (offset == exact.Length && stream.ReadByte() == -1)
+                    {
+                        return exact;
+                    }
+                    stream.Position = 0;
+                }
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    stream.CopyTo(buffer);
+                    return buffer.ToArray();
+                }
+            }
+        }
+
         internal static string GetFinalPath(SafeFileHandle handle)
         {
             return GetFinalPath(handle, FileNameNormalized);
@@ -2684,6 +2734,22 @@ namespace CodexHookGovernance
             {
                 LocalFree(descriptor);
             }
+        }
+
+        internal static void VerifyReadableSecurityDescriptorForHandle(SafeFileHandle targetHandle)
+        {
+            uint sections = OwnerSecurityInformation | GroupSecurityInformation | DaclSecurityInformation;
+            IntPtr ownerSid;
+            IntPtr groupSid;
+            IntPtr dacl;
+            IntPtr sacl;
+            IntPtr descriptor;
+            uint error = GetSecurityInfo(targetHandle, SeFileObject, sections, out ownerSid, out groupSid, out dacl, out sacl, out descriptor);
+            if (error != 0)
+            {
+                throw new Win32Exception(checked((int)error), "Unable to read the guarded ACL target security descriptor.");
+            }
+            LocalFree(descriptor);
         }
 
         internal static string GetSecurityDescriptorSddlForHandle(SafeFileHandle targetHandle, string originalPath)

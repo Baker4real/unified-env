@@ -4,6 +4,7 @@ param(
     [string]$TargetPath,
     [string[]]$TargetPaths,
     [string]$CapabilityRoot,
+    [switch]$AllowMultipleCapabilityRoots,
     [string]$PlanPath,
     [string]$ApprovedPlanSha256,
     [switch]$ConfirmApply,

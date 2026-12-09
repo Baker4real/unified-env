@@ -414,10 +414,10 @@ preflight 看不到的两处只列出、不阻止：
    不可达）。这与"缺少该节的旧 Plan 失败闭锁"一致，是有意收紧；部署本版本前控制面必须先把
    全部在途事务收尾清空（呼应 #45/#50 的上线排序）。
 
-批量清理使用 `BatchPurge`，调用方一次传入同一 capability root 下的多个 `TargetPaths`，并同时提供
-`ConfirmApply` 与 `ConfirmPurge`。省略 `CapabilityRoot` 时（2026-10-20 起），分发层先用 Check 的自动解析为每个目标选
+批量清理使用 `BatchPurge`，调用方一次传入多个 `TargetPaths`，并同时提供
+`ConfirmApply` 与 `ConfirmPurge`。默认要求整批目标同属同一条 capability root：省略 `CapabilityRoot` 时（2026-10-20 起），分发层先用 Check 的自动解析为每个目标选
 唯一合法条目，但不要求目标仍存在（与 `BatchPurge` 解析目标时的 `RequireExisting=false` 一致，已 quarantine 的目标照样
-能接续）；任一目标解析不出，或全部目标不属于同一条目时抛错，此时尚未初始化 evidence 根。选出的 root 与显式传入等价，
+能接续）；任一目标解析不出，或未显式开启跨根模式而全部目标不属于同一条目时抛错，此时尚未初始化 evidence 根。调用方已知整批目标分属多条允许条目（如同一项目的多个 depth-0 `rebuildable-build-output` 构建目录）时，可显式传入 `-AllowMultipleCapabilityRoots`（与显式 `-CapabilityRoot` 互斥，同时提供立即抛错拒绝）：分发层按 Check 规则逐目标解析并绑定各自的 `capabilityRoot`，全批仅获取一次 gate mutex 并共享单次 `historyScan`。选出的 root 与显式传入等价，
 之后的逐目标解析与校验不变。入口对每个目标仍逐项执行相同的 `Plan` / `Apply` / `Purge` 校验；
 如果发现同一目标已有 `quarantined` 或 `purging` transaction，且原路径不存在、quarantine 仍存在，
 则先按该 transaction 完成 `Purge`，再继续后续目标。这样批量调用中断后可以从受控 evidence 恢复，不需要
@@ -440,8 +440,8 @@ policy v5 下，`BatchPurge` 还要求 capability 的 `producerFenceMode=os-hand
 错误文本可能不同、动作相同：reference 模式下某目标自身匹配记录的裁决异常若先于全局坏记录被枚举，该目标
 `error` 取前者，fast 模式取扫描失败消息。
 
-预筛（#78）：fast 扫描对每个枚举到的 `transaction.json` 先调 `StatusScanCoordinator.ClassifyBatchHistoryTransaction`
-（`scripts/lib/CodexSafeTreeDeleteStatusScan.cs`，随原生加载器编译）。它沿用 Status fast scan 的规范位置
+预筛（#78）：fast 扫描先由 `StatusScanCoordinator.EnumerateBatchHistoryTransactionFiles` 并行枚举一级 run 子树中的 `transaction.json`（枚举异常回退串行参考枚举），再由 `StatusScanCoordinator.ClassifyBatchHistoryTransactions` 以有界并行工作线程批量预筛（单文件入口 `ClassifyBatchHistoryTransaction` 保留，均位于
+`scripts/lib/CodexSafeTreeDeleteStatusScan.cs`，随原生加载器编译；预校验完 evidence 根祖先链无重解析点后，句柄绑定读取省去重复 `GetFinalPathNameByHandleW` 与冗余 SDDL 字符串格式化，仅校验句柄可读安全描述符）。它沿用 Status fast scan 的规范位置
 （evidence 根直接 run 目录下的 `transaction.json`）与规范形态（schemaVersion 1..3 的 producer 属性集，ordinal
 精确）定义，路径链校验与句柄绑定读取和参考链相同，内容只读 `schemaVersion`、`status`、`targetPath`。只排除
 能证明参考认证链必然成功、且不会成为本批任何目标候选的记录：ordinal 终态 status，或 ordinal 在途 status 且

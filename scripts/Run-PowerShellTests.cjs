@@ -113,16 +113,24 @@ function buildCommands(moduleId = null, profileName = 'fixture', onlyPattern = n
   }
 
   const commands = [
-    ...standardTests.map((name) => ({
-      arguments: ['-NoProfile', '-NonInteractive', '-File', path.join(TEST_DIRECTORY, name)],
-      label: name,
-    })),
+    ...standardTests.map((name) => {
+      const scriptPath = path.join(TEST_DIRECTORY, name);
+      return {
+        arguments: ['-NoProfile', '-NonInteractive', '-File', scriptPath],
+        label: name,
+        scriptPath,
+      };
+    }),
     ...PARAMETERIZED_TESTS
       .filter(({ name }) => !selectedNames || selectedNames.has(name.toLowerCase()))
-      .flatMap(({ name, cases }) => cases.map((testCase) => ({
-      arguments: ['-NoProfile', '-NonInteractive', '-File', path.join(TEST_DIRECTORY, name), '-Case', testCase],
-      label: `${name} -Case ${testCase}`,
-      }))),
+      .flatMap(({ name, cases }) => {
+        const scriptPath = path.join(TEST_DIRECTORY, name);
+        return cases.map((testCase) => ({
+          arguments: ['-NoProfile', '-NonInteractive', '-File', scriptPath, '-Case', testCase],
+          label: `${name} -Case ${testCase}`,
+          scriptPath,
+        }));
+      }),
   ];
   const only = onlyPattern ? new RegExp(onlyPattern, 'i') : null;
   const skip = skipPattern ? new RegExp(skipPattern, 'i') : null;
@@ -144,7 +152,22 @@ function findLeakedReportsEntries(beforeEntries, afterEntries) {
     .sort((left, right) => left.localeCompare(right));
 }
 
+function hasUtf8Bom(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const prefix = Buffer.alloc(3);
+    const bytesRead = fs.readSync(fd, prefix, 0, 3, 0);
+    return bytesRead === 3 && prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function run(command, powershellExecutable) {
+  if (command.scriptPath && hasUtf8Bom(command.scriptPath)) {
+    throw new Error(`${command.label} has a UTF-8 BOM (EF BB BF); save as UTF-8 without BOM`);
+  }
   console.log(`Running ${command.label}`);
   const beforeReports = snapshotReportsEntries();
   const startedAt = process.hrtime.bigint();
@@ -230,6 +253,7 @@ function main(args) {
 module.exports = {
   buildCommands,
   findLeakedReportsEntries,
+  hasUtf8Bom,
   parseArguments,
   snapshotReportsEntries,
 };

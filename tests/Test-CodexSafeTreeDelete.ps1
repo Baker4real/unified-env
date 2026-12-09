@@ -1587,6 +1587,41 @@ try {
     Assert-True (@([IO.Directory]::GetFileSystemEntries($evidenceRoot)).Count -eq $evidenceEntryCountBeforeAutoRefusal) (
         '自动解析拒绝不得写入 evidence')
 
+    $multiRootPresent = Join-Path $batchParent 'auto-multi-root-present'
+    [void][IO.Directory]::CreateDirectory($multiRootPresent)
+    [IO.File]::WriteAllText((Join-Path $multiRootPresent 'payload.txt'), 'multi-root', [Text.UTF8Encoding]::new($false))
+    [void][IO.Directory]::CreateDirectory($rootTargetPath)
+    [IO.File]::WriteAllText((Join-Path $rootTargetPath 'payload.txt'), 'multi-root-2', [Text.UTF8Encoding]::new($false))
+    $multiRootConflictMessage = $null
+    try {
+        & $entryPath `
+            -Mode BatchPurge `
+            -TargetPaths @($multiRootPresent, $rootTargetPath) `
+            -CapabilityRoot $fixtureRoot `
+            -AllowMultipleCapabilityRoots `
+            -ConfirmApply `
+            -ConfirmPurge `
+            -FixturePolicyPath $policyPath `
+            -FixtureEvidenceRoot $evidenceRoot | Out-Null
+    } catch {
+        $multiRootConflictMessage = [string]$_.Exception.Message
+    }
+    Assert-True ($multiRootConflictMessage -ceq 'BatchPurge 模式不能同时指定 CapabilityRoot 与 AllowMultipleCapabilityRoots。') (
+        "CapabilityRoot 与 AllowMultipleCapabilityRoots 同时指定时必须拒绝，实际：$multiRootConflictMessage")
+    $multiRootResult = & $entryPath `
+        -Mode BatchPurge `
+        -TargetPaths @($multiRootPresent, $rootTargetPath) `
+        -AllowMultipleCapabilityRoots `
+        -ConfirmApply `
+        -ConfirmPurge `
+        -FixturePolicyPath $policyPath `
+        -FixtureEvidenceRoot $evidenceRoot
+    Assert-True ($multiRootResult.completed -eq $true -and
+        $multiRootResult.purgedCount -eq 2 -and
+        -not [IO.Directory]::Exists($multiRootPresent) -and
+        -not [IO.Directory]::Exists($rootTargetPath)) (
+        "显式 AllowMultipleCapabilityRoots 的 BatchPurge 必须单次完成跨条目目标清理：$($multiRootResult | ConvertTo-Json -Compress -Depth 6)")
+
     # 复核函数直接单测：存在目录、真缺席、父枚举旁证、父目录缺失、同名文件叶子。
     $recheckUnitPresent = Join-Path $batchParent 'recheck-unit-present'
     $recheckUnitFile = Join-Path $batchParent 'recheck-unit-file.txt'

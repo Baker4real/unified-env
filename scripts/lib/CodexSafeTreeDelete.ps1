@@ -1637,6 +1637,27 @@ function Resolve-CodexSafeTreeDeleteBatchCapabilityRoot {
     return @($rootsByEntryId.Values)[0]
 }
 
+function Resolve-CodexSafeTreeDeleteBatchTargetCapabilityRoots {
+    # BatchPurge 显式开启 -AllowMultipleCapabilityRoots 时：每个目标仍按 Check 的自动解析找唯一合法条目，
+    # 允许同批目标分属不同 policy 条目，单次调用只扫描一遍历史并逐目标按各自条目校验。
+    param(
+        [Parameter(Mandatory)][string[]]$TargetPaths,
+        [Parameter(Mandatory)][string]$PolicyPath
+    )
+
+    $policy = Read-CodexSafeTreeDeletePolicy -PolicyPath $PolicyPath
+    $rootsByTarget = [ordered]@{}
+    foreach ($targetPath in @($TargetPaths)) {
+        $row = Get-CodexSafeTreeDeleteCheckAutoRow -TargetPath $targetPath -Policy $policy -RequireExisting $false
+        if (-not $row.allowed) {
+            throw ('safe-delete BatchPurge 无法为目标自动解析 CapabilityRoot（{0}）：{1}。用 -Mode Check -TargetPath 查看候选条目，或显式传 -CapabilityRoot。' -f
+                $row.refusalReason, $row.targetPath)
+        }
+        $rootsByTarget[[string]$targetPath] = [string]$row.capabilityRoot
+    }
+    return $rootsByTarget
+}
+
 function Assert-CodexSafeTreeDeleteTargetTreePolicy {
     param(
         [Parameter(Mandatory)][object]$Target,
@@ -2022,6 +2043,7 @@ function Invoke-CodexSafeTreeDeleteMode {
     [string]$TargetPath = $EntryParameters['TargetPath']
     [string[]]$TargetPaths = $EntryParameters['TargetPaths']
     [string]$CapabilityRoot = $EntryParameters['CapabilityRoot']
+    [switch]$AllowMultipleCapabilityRoots = [bool]$EntryParameters['AllowMultipleCapabilityRoots']
     [string]$PlanPath = $EntryParameters['PlanPath']
     [string]$ApprovedPlanSha256 = $EntryParameters['ApprovedPlanSha256']
     [switch]$ConfirmApply = [bool]$EntryParameters['ConfirmApply']
@@ -2187,8 +2209,18 @@ function Invoke-CodexSafeTreeDeleteMode {
             if ($resolvedTargets.Count -eq 0) {
                 throw 'BatchPurge 模式要求 TargetPaths。'
             }
-            # CapabilityRoot 可省略：与 Check 一样自动解析唯一条目，解析不出或分属多条时抛错。
-            if ([string]::IsNullOrWhiteSpace($CapabilityRoot)) {
+            if ($AllowMultipleCapabilityRoots -and -not [string]::IsNullOrWhiteSpace($CapabilityRoot)) {
+                throw 'BatchPurge 模式不能同时指定 CapabilityRoot 与 AllowMultipleCapabilityRoots。'
+            }
+            # CapabilityRoot 可省略：默认自动解析唯一条目，解析不出或分属多条时抛错；显式 AllowMultipleCapabilityRoots 时逐目标绑定各自唯一条目。
+            $targetCapabilityRoots = $null
+            if ($AllowMultipleCapabilityRoots) {
+                if (-not ($resolvedTargets.Count -eq 1 -and $null -eq $resolvedTargets[0])) {
+                    $targetCapabilityRoots = Resolve-CodexSafeTreeDeleteBatchTargetCapabilityRoots `
+                        -TargetPaths $resolvedTargets `
+                        -PolicyPath $PolicyPath
+                }
+            } elseif ([string]::IsNullOrWhiteSpace($CapabilityRoot)) {
                 $CapabilityRoot = Resolve-CodexSafeTreeDeleteBatchCapabilityRoot `
                     -TargetPaths $resolvedTargets `
                     -PolicyPath $PolicyPath
@@ -2199,6 +2231,9 @@ function Invoke-CodexSafeTreeDeleteMode {
                 PolicyPath = $PolicyPath
                 EvidenceRoot = $EvidenceRoot
             } + $testArguments
+            if ($null -ne $targetCapabilityRoots) {
+                $libraryArguments.TargetCapabilityRoots = $targetCapabilityRoots
+            }
             Invoke-CodexSafeTreeDeleteBatchPurge @libraryArguments
         }
         default {
@@ -10000,12 +10035,16 @@ function Get-CodexSafeTreeDeleteRecoverableTransactionCandidates {
     $Metrics.scanCount = [long]$Metrics.scanCount + 1L
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        foreach ($transactionPath in [IO.Directory]::EnumerateFiles($FullEvidenceRoot, 'transaction.json', [IO.SearchOption]::AllDirectories)) {
+        $batchScan = [CodexSafeTreeDelete.StatusScanCoordinator]::ClassifyBatchHistoryTransactions(
+            $FullEvidenceRoot,
+            $prefilterTargets,
+            [Math]::Max(1, [Environment]::ProcessorCount))
+        $transactionPaths = $batchScan.TransactionPaths
+        $decisions = $batchScan.Decisions
+        for ($scanIndex = 0; $scanIndex -lt $transactionPaths.Length; $scanIndex++) {
+            $transactionPath = $transactionPaths[$scanIndex]
+            $decision = $decisions[$scanIndex]
             $Metrics.enumeratedFiles = [long]$Metrics.enumeratedFiles + 1L
-            $decision = [CodexSafeTreeDelete.StatusScanCoordinator]::ClassifyBatchHistoryTransaction(
-                $transactionPath,
-                $FullEvidenceRoot,
-                $prefilterTargets)
             if ($decision -eq $fallbackDecision) {
                 $Metrics.fallbackFiles = [long]$Metrics.fallbackFiles + 1L
             } else {
@@ -10250,38 +10289,56 @@ function New-CodexSafeTreeDeleteBatchTargetSkippedResult {
 function Invoke-CodexSafeTreeDeleteBatchPurge {
     param(
         [Parameter(Mandatory)][string[]]$TargetPaths,
-        [Parameter(Mandatory)][string]$CapabilityRoot,
+        [string]$CapabilityRoot,
         [Parameter(Mandatory)][string]$PolicyPath,
         [Parameter(Mandatory)][string]$EvidenceRoot,
+        [System.Collections.IDictionary]$TargetCapabilityRoots,
         # 只供 fixture 入口注入：fast 模式扫描成功后、处理第一个目标前调用，参数是
         # {targetPaths, candidates[{targetPath, transactionPath}]}。生产入口不传。
         [scriptblock]$AfterBatchHistoryScanForTest
     )
 
+    if ($null -eq $TargetCapabilityRoots -and [string]::IsNullOrWhiteSpace($CapabilityRoot)) {
+        throw 'Invoke-CodexSafeTreeDeleteBatchPurge 要求 CapabilityRoot 或 TargetCapabilityRoots。'
+    }
     $policy = Read-CodexSafeTreeDeletePolicy -PolicyPath $PolicyPath
+    $rootsToValidate = if ($null -ne $TargetCapabilityRoots) {
+        @($TargetCapabilityRoots.Values | Select-Object -Unique)
+    } else {
+        @($CapabilityRoot)
+    }
     if ([long]$policy.schemaVersion -eq 5L) {
-        $batchEntry = @($policy.entries | Where-Object {
-            Test-CodexSafeTreeDeletePathEqual `
-                -Left ([string]$_.capabilityRoot) `
-                -Right (Assert-CodexHookDPath -Value $CapabilityRoot -Name 'safe-delete batch capability root')
-        })
-        if ($batchEntry.Count -ne 1 -or
-            [string]$batchEntry[0].producerFenceMode -cne 'os-handle-required') {
-            throw 'safe-delete BatchPurge 只允许已接入 OS-backed producer fence 的 policy v5 capability。'
+        foreach ($rootCandidate in $rootsToValidate) {
+            $batchEntry = @($policy.entries | Where-Object {
+                Test-CodexSafeTreeDeletePathEqual `
+                    -Left ([string]$_.capabilityRoot) `
+                    -Right (Assert-CodexHookDPath -Value ([string]$rootCandidate) -Name 'safe-delete batch capability root')
+            })
+            if ($batchEntry.Count -ne 1 -or
+                [string]$batchEntry[0].producerFenceMode -cne 'os-handle-required') {
+                throw 'safe-delete BatchPurge 只允许已接入 OS-backed producer fence 的 policy v5 capability。'
+            }
         }
     }
     $seenTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $canonicalTargets = [Collections.Generic.List[string]]::new()
+    $canonicalCapabilityRoots = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($targetPath in @($TargetPaths)) {
+        $rawTargetCapabilityRoot = if ($null -ne $TargetCapabilityRoots) {
+            [string]$TargetCapabilityRoots[[string]$targetPath]
+        } else {
+            $CapabilityRoot
+        }
         $target = Resolve-CodexSafeTreeDeleteTarget `
             -TargetPath $targetPath `
-            -CapabilityRoot $CapabilityRoot `
+            -CapabilityRoot $rawTargetCapabilityRoot `
             -Policy $policy `
             -RequireExisting:$false
         if (-not $seenTargets.Add([string]$target.targetPath)) {
             throw 'safe-delete batch target 重复。'
         }
         $canonicalTargets.Add([string]$target.targetPath)
+        $canonicalCapabilityRoots[[string]$target.targetPath] = [string]$target.capabilityRoot
     }
     $fullEvidenceRoot = Initialize-CodexSafeTreeDeleteEvidenceRoot -EvidenceRoot $EvidenceRoot
 
@@ -10373,6 +10430,7 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
         $recoverable = $null
         $activeTransactionPath = $null
         $activeQuarantinePath = $null
+        $effectiveCapabilityRoot = $canonicalCapabilityRoots[$targetPath]
         try {
             if ($fastHistoryScan) {
                 $recoverable = Resolve-CodexSafeTreeDeleteRecoverableTransactionFromCandidates `
@@ -10381,7 +10439,7 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
             } else {
                 $recoverable = Find-CodexSafeTreeDeleteRecoverableTransaction `
                     -TargetPath $targetPath `
-                    -CapabilityRoot $CapabilityRoot `
+                    -CapabilityRoot $effectiveCapabilityRoot `
                     -PolicyPath $PolicyPath `
                     -EvidenceRoot $EvidenceRoot `
                     -HistoryScanMetrics $historyScan
@@ -10429,7 +10487,7 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
 
             $plan = New-CodexSafeTreeDeletePlan `
                 -TargetPath $targetPath `
-                -CapabilityRoot $CapabilityRoot `
+                -CapabilityRoot $effectiveCapabilityRoot `
                 -PolicyPath $PolicyPath `
                 -EvidenceRoot $EvidenceRoot
             $apply = Invoke-CodexSafeTreeDeleteQuarantine `

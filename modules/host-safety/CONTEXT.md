@@ -40,7 +40,7 @@ Status 的 C# fast scan 只裁决 producer 规范形态输入，其余回退 `Re
 
 处理 Status 性能、approved-plan receipt 或部署验收时，读性能 spec 的「Status 冷启动与大 plan 回退（#49 / #58）」节：该处维护 receipt 复用、live plan/policy 重读边界、#58 的 `DONE_WITH_CONCERNS` 验收状态和剩余限制。Apply/Purge 的 `SessionHashCache` 不属于此优化；源码发布、宿主委托路径和正式部署验收分别核验。
 
-BatchPurge 历史查找（spec #73「实现决策 › BatchPurge 单次历史扫描」）默认整批只扫一次历史（fast 模式）。扫描与逐目标重新认证、`CODEX_SAFE_TREE_DELETE_BATCH_HISTORY_SCAN` 退回开关、失败语义、C# 预筛（#78）与 `historyScan` 结果字段的合同见 capability spec 的 `BatchPurge` 段；这里只记它依赖的前提与维护要求。
+BatchPurge 历史查找（spec #73「实现决策 › BatchPurge 单次历史扫描」）默认整批只扫一次历史（fast 模式），跨多条 `os-handle-required` policy 条目的受控批清理显式传 `-AllowMultipleCapabilityRoots`（与 `-CapabilityRoot` 互斥）使单次调用只付一次门锁与一次历史扫描。扫描与逐目标重新认证、`CODEX_SAFE_TREE_DELETE_BATCH_HISTORY_SCAN` 退回开关、失败语义、C# 并行批量预筛（#78，`ClassifyBatchHistoryTransactions` + `EnumerateBatchHistoryTransactionFiles`）与 `historyScan` 结果字段的合同见 capability spec 的 `BatchPurge` 段；这里只记它依赖的前提与维护要求。
 
 - **等价前提**：fast 与 reference 等价，依赖 gate 的独占串行，即批处理期间只有本调用写 evidence；本批写入的记录只指向本批已去重的目标，不会成为其他目标的候选。gate 若改成共享锁或允许并发写 evidence，必须先重新论证这个前提，再保留 fast 模式。
 - **维护**：改预筛或参考链时须保留 `Test-CodexSafeTreeDeleteBatchHistoryScan.ps1` 的预筛快慢等价切片。真实历史档位的 `batch-scan-direct` 测量项直接调用批扫描组件，不经删除路径。
@@ -71,6 +71,17 @@ node .\scripts\Run-PowerShellTests.cjs --module host-safety --list
 - 2026-10-20（#93）：部署工具测试 seam 增加 `-GateWaitSecondsForTest` 与 `-InstalledShimGateWaitSecondsForTest`（等锁上限覆盖；生产默认 5/2 分钟与超时输出不变，缺其余测试 seam 时带它们直接拒绝），且测试 seam 生效时 legacy drain 只计命令行含本次 state root 的进程（生产仍全机枚举）。`Test-CodexSafeTreeDeleteDeployment.ps1` 的 S10 用秒级超时覆盖同一超时/holder 合同（不再真等 5 分钟与 2 分钟），S11 覆盖 drain 范围（外部带入口标记的进程不阻塞 fixture 部署、带 state root 标记的仍阻塞）。合同见 capability spec「部署门与维护窗口」。
 - 2026-10-21：「安静窗口」的四个可检查条件定义在 capability spec「部署门与维护窗口」的「安静窗口」小节。需要安静窗口时（如 host-live 档位、真实历史档位），从主工作树运行只读检查 `scripts/Get-CodexSafeTreeDeleteQuietWindow.ps1`，退出码 0 才算安静。
 - 2026-10-27：profile 实测时长（本机，供设置运行超时参考）：`fixture` 全档约 100 分钟（含 Phase3/PurgeBatch 万文件规模段），`host-live` 约 3–6 分钟。runner 支持 `--only <labelRegex>` 与 `--skip <labelRegex>` 按套件标签过滤（`--list` 同样生效，空选择与非法正则报错），超时中断后先用 `--list --skip <已完成套件>` 对齐剩余集再补跑，不要从头整档重跑。等待安静窗口的升级约定见 capability spec 同节。
+
+## 大文件符号定位
+
+下列核心文件超过千行，修改或核对实现前先跑单次 `rg -n` 取函数/类型行号，再按行号分段读取（避免无界多轮重读）：
+
+| 文件 | 符号索引命令 |
+| --- | --- |
+| `scripts/lib/CodexSafeTreeDelete.ps1` | `rg -n '^function ' scripts/lib/CodexSafeTreeDelete.ps1 -M 300 --max-columns-preview` |
+| `scripts/lib/CodexSafeTreeDeleteStatusScan.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeleteStatusScan.cs` |
+| `scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` |
+| `scripts/lib/CodexHookHandleBoundIO.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+)?(class|struct|\S+\s+\w+\s*\()' scripts/lib/CodexHookHandleBoundIO.cs` |
 
 ## 依赖方向
 

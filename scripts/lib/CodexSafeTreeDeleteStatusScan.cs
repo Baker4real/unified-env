@@ -250,6 +250,13 @@ namespace CodexSafeTreeDelete
         Excluded = 2
     }
 
+    /// <summary>BatchPurge 整批并行历史预筛结果，保持底层文件枚举原始顺序。</summary>
+    public sealed class BatchHistoryPrefilterBatchResult
+    {
+        public string[] TransactionPaths;
+        public BatchHistoryPrefilterDecision[] Decisions;
+    }
+
     public static class StatusScanCoordinator
     {
         private const uint InvalidFileAttributes = 0xFFFFFFFF;
@@ -2254,12 +2261,131 @@ namespace CodexSafeTreeDelete
         /// run 目录下的 transaction.json）与 HasCanonicalTransactionShape（schemaVersion 1..3 的
         /// producer 属性名，ordinal 精确匹配）；内容只读 schemaVersion、status、targetPath。
         /// </summary>
+        private static string[] EnumerateBatchHistoryTransactionFiles(string fullEvidenceRoot, int dop)
+        {
+            string[] topFiles = Directory.GetFiles(fullEvidenceRoot, "transaction.json", SearchOption.TopDirectoryOnly);
+            string[] topDirectories = Directory.GetDirectories(fullEvidenceRoot, "*", SearchOption.TopDirectoryOnly);
+            if (topDirectories.Length == 0)
+            {
+                return topFiles;
+            }
+
+            List<string>[] perDirectory = new List<string>[topDirectories.Length];
+            ParallelOptions enumOptions = new ParallelOptions();
+            enumOptions.MaxDegreeOfParallelism = dop;
+            Exception[] firstError = new Exception[topDirectories.Length];
+            Parallel.For(0, topDirectories.Length, enumOptions, delegate(int dirIndex)
+            {
+                try
+                {
+                    List<string> found = new List<string>(2);
+                    foreach (string file in Directory.EnumerateFiles(
+                        topDirectories[dirIndex], "transaction.json", SearchOption.AllDirectories))
+                    {
+                        found.Add(file);
+                    }
+                    perDirectory[dirIndex] = found;
+                }
+                catch (Exception ex)
+                {
+                    firstError[dirIndex] = ex;
+                }
+            });
+
+            for (int i = 0; i < firstError.Length; i++)
+            {
+                if (firstError[i] != null)
+                {
+                    // Fall back to sequential enumeration so the exact first enumeration exception matches reference order.
+                    List<string> sequential = new List<string>();
+                    foreach (string transactionPath in Directory.EnumerateFiles(
+                        fullEvidenceRoot, "transaction.json", SearchOption.AllDirectories))
+                    {
+                        sequential.Add(transactionPath);
+                    }
+                    return sequential.ToArray();
+                }
+            }
+
+            int total = topFiles.Length;
+            for (int i = 0; i < perDirectory.Length; i++)
+            {
+                if (perDirectory[i] != null) { total += perDirectory[i].Count; }
+            }
+            List<string> combined = new List<string>(total);
+            for (int i = 0; i < topFiles.Length; i++)
+            {
+                combined.Add(topFiles[i]);
+            }
+            for (int i = 0; i < perDirectory.Length; i++)
+            {
+                if (perDirectory[i] != null && perDirectory[i].Count > 0)
+                {
+                    combined.AddRange(perDirectory[i]);
+                }
+            }
+            return combined.ToArray();
+        }
+
+        public static BatchHistoryPrefilterBatchResult ClassifyBatchHistoryTransactions(
+            string fullEvidenceRoot, string[] targetPaths, int maxDegreeOfParallelism)
+        {
+            int dop = maxDegreeOfParallelism < 1 ? 1 : maxDegreeOfParallelism;
+            string[] paths = EnumerateBatchHistoryTransactionFiles(fullEvidenceRoot, dop);
+            BatchHistoryPrefilterDecision[] decisions = new BatchHistoryPrefilterDecision[paths.Length];
+            if (paths.Length == 0)
+            {
+                BatchHistoryPrefilterBatchResult empty = new BatchHistoryPrefilterBatchResult();
+                empty.TransactionPaths = paths;
+                empty.Decisions = decisions;
+                return empty;
+            }
+
+            string normalizedRoot = null;
+            bool rootAncestorsVerified = false;
+            try
+            {
+                normalizedRoot = AssertDPath(fullEvidenceRoot, "safe-delete recover transaction evidence root");
+                rootAncestorsVerified =
+                    AssertNoReparseAncestor(normalizedRoot, "safe-delete recover transaction") == null;
+            }
+            catch (Exception)
+            {
+                normalizedRoot = null;
+                rootAncestorsVerified = false;
+            }
+
+            ParallelOptions options = new ParallelOptions();
+            options.MaxDegreeOfParallelism = dop;
+            Parallel.For(0, paths.Length, options, delegate(int index)
+            {
+                try
+                {
+                    decisions[index] = ClassifyBatchHistoryTransactionCore(
+                        paths[index],
+                        fullEvidenceRoot,
+                        targetPaths,
+                        normalizedRoot,
+                        rootAncestorsVerified);
+                }
+                catch (Exception)
+                {
+                    decisions[index] = BatchHistoryPrefilterDecision.Fallback;
+                }
+            });
+
+            BatchHistoryPrefilterBatchResult result = new BatchHistoryPrefilterBatchResult();
+            result.TransactionPaths = paths;
+            result.Decisions = decisions;
+            return result;
+        }
+
         public static BatchHistoryPrefilterDecision ClassifyBatchHistoryTransaction(
             string transactionPath, string fullEvidenceRoot, string[] targetPaths)
         {
             try
             {
-                return ClassifyBatchHistoryTransactionCore(transactionPath, fullEvidenceRoot, targetPaths);
+                return ClassifyBatchHistoryTransactionCore(transactionPath, fullEvidenceRoot, targetPaths, null, false);
             }
             catch (Exception)
             {
@@ -2268,7 +2394,11 @@ namespace CodexSafeTreeDelete
         }
 
         private static BatchHistoryPrefilterDecision ClassifyBatchHistoryTransactionCore(
-            string transactionPath, string fullEvidenceRoot, string[] targetPaths)
+            string transactionPath,
+            string fullEvidenceRoot,
+            string[] targetPaths,
+            string prevalidatedRoot,
+            bool rootAncestorsVerified)
         {
             const string name = "safe-delete recover transaction";
             if (transactionPath == null || fullEvidenceRoot == null || targetPaths == null)
@@ -2286,22 +2416,43 @@ namespace CodexSafeTreeDelete
 
             // 位置：只裁决 evidence 根的直接 run 目录下的 transaction.json。
             string fullPath = AssertDPath(transactionPath, name + " path");
-            string fullRoot = AssertDPath(fullEvidenceRoot, name + " evidence root");
+            string fullRoot = prevalidatedRoot ?? AssertDPath(fullEvidenceRoot, name + " evidence root");
             string runDirectory = Path.GetDirectoryName(fullPath);
-            if (string.IsNullOrEmpty(runDirectory) ||
-                !PathEqual(ResolveManagedFilePath(runDirectory, fullRoot, "transaction.json", name), fullPath))
+            if (string.IsNullOrEmpty(runDirectory))
             {
                 return BatchHistoryPrefilterDecision.Fallback;
             }
 
             // 路径链：与参考链 Assert-CodexHookCapabilityPath 相同的检查（D 盘、capability 范围、
-            // ADS、精确路径、reparse 祖先）。
-            AssertCapabilityPath(fullPath, fullRoot, fullPath, name);
+            // ADS、精确路径、reparse 祖先）。整批扫描已验证 fullRoot 祖先链无 reparse 时只验直接子目录与文件。
+            if (rootAncestorsVerified)
+            {
+                string parentOfRun = Path.GetDirectoryName(runDirectory);
+                if (string.IsNullOrEmpty(parentOfRun) ||
+                    !PathEqual(parentOfRun, fullRoot) ||
+                    !string.Equals(Path.GetFileName(fullPath), "transaction.json", StringComparison.OrdinalIgnoreCase) ||
+                    !PathWithin(fullPath, fullRoot) ||
+                    fullPath.Substring(2).Contains(":"))
+                {
+                    return BatchHistoryPrefilterDecision.Fallback;
+                }
+                if (!IsNonReparseLeafChain(runDirectory, fullPath))
+                {
+                    return BatchHistoryPrefilterDecision.Fallback;
+                }
+            }
+            else
+            {
+                if (!PathEqual(ResolveManagedFilePath(runDirectory, fullRoot, "transaction.json", name), fullPath))
+                {
+                    return BatchHistoryPrefilterDecision.Fallback;
+                }
+                AssertCapabilityPath(fullPath, fullRoot, fullPath, name);
+            }
 
-            // 读取：直接调用参考链所用的 governance 句柄绑定读取（final path、硬链接、reparse 与
-            // ACL 目标校验都在其中；#86 起它与本文件编译进同一程序集），再按
-            // Read-CodexHookSafeUtf8FileSnapshot 的规则做严格 UTF-8 解码（可带 BOM）。
-            byte[] bytes = CodexHookGovernance.HandleBoundFileReader.ReadAllBytes(fullPath).Bytes;
+            // 读取：句柄绑定验证 final path、非目录、非硬链接、非 reparse 与可读安全描述符（省去未使用的 SDDL 字符串格式化），
+            // 再按 Read-CodexHookSafeUtf8FileSnapshot 的规则做严格 UTF-8 解码（可带 BOM）。
+            byte[] bytes = CodexHookGovernance.HandleBoundFileReader.ReadVerifiedRegularFileBytes(fullPath);
             string text = DecodeStrictUtf8(bytes);
 
             // 解析：严格 JSON 之后参考链还要过 ConvertFrom-Json -Depth 32；深度阈值与 Status
@@ -2700,6 +2851,27 @@ namespace CodexSafeTreeDelete
             {
                 throw new StatusScanUserException(reparseError);
             }
+        }
+
+        private static bool IsNonReparseLeafChain(string runDirectory, string fullPath)
+        {
+            uint runAttributes = GetFileAttributesW(runDirectory);
+            if (runAttributes == InvalidFileAttributes)
+            {
+                int err = Marshal.GetLastWin32Error();
+                return err == ErrorFileNotFound || err == ErrorPathNotFound;
+            }
+            if ((runAttributes & FileAttributeReparsePoint) != 0)
+            {
+                return false;
+            }
+            uint fileAttributes = GetFileAttributesW(fullPath);
+            if (fileAttributes == InvalidFileAttributes)
+            {
+                int err = Marshal.GetLastWin32Error();
+                return err == ErrorFileNotFound || err == ErrorPathNotFound;
+            }
+            return (fileAttributes & FileAttributeReparsePoint) == 0;
         }
 
         private static string AssertNoReparseAncestor(string fullPath, string name)

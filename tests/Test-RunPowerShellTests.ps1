@@ -61,4 +61,23 @@ $leakObj = ($leakProbe -join "`n") | ConvertFrom-Json
 Assert-True (@($leakObj.a).Count -eq 1 -and $leakObj.a[0] -eq 'leaked-dir') 'findLeakedReportsEntries must return newly created entries under reports/'
 Assert-True (@($leakObj.b).Count -eq 0) 'findLeakedReportsEntries must ignore pre-existing entries under reports/'
 
+Assert-True ($source.Contains('hasUtf8Bom(')) 'run() must reject PowerShell test scripts saved with a UTF-8 BOM before spawning pwsh'
+$bomProbeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("runner-bom-probe-" + [guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($bomProbeDir)
+try {
+    $withBomPath = Join-Path $bomProbeDir 'with-bom.ps1'
+    $noBomPath = Join-Path $bomProbeDir 'no-bom.ps1'
+    [System.IO.File]::WriteAllText($withBomPath, "'probe'`n", [System.Text.UTF8Encoding]::new($true))
+    [System.IO.File]::WriteAllText($noBomPath, "'probe'`n", [System.Text.UTF8Encoding]::new($false))
+    $bomProbe = & node -e "const r = require(process.argv[1]); console.log(JSON.stringify({ withBom: r.hasUtf8Bom(process.argv[2]), noBom: r.hasUtf8Bom(process.argv[3]) }));" $runnerPath $withBomPath $noBomPath 2>&1
+    Assert-True ($LASTEXITCODE -eq 0) "hasUtf8Bom probe failed: $($bomProbe -join ' ')"
+    $bomObj = ($bomProbe -join "`n") | ConvertFrom-Json
+    Assert-True ([bool]$bomObj.withBom -and -not [bool]$bomObj.noBom) 'hasUtf8Bom must detect EF BB BF and pass UTF-8 without BOM'
+}
+finally {
+    if (Test-Path -LiteralPath $bomProbeDir) {
+        Remove-Item -LiteralPath $bomProbeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 'ok=True'

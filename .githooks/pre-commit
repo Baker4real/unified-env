@@ -6,7 +6,7 @@ node "$(dirname "$0")/../managed/claude-hooks/claude-public-push-guard.mjs" --st
 # 拒绝暂存文本/源码文件带 UTF-8 BOM（EF BB BF），在提交前拦截机械编码漂移。
 node -e '
 const { execFileSync } = require("node:child_process");
-const re = /\.(?:ps1|psm1|py|json|md|mjs|cjs)$/i;
+const re = /\.(?:ps1|psm1|psd1|cs|py|json|md|yml|yaml|mjs|cjs)$/i;
 const raw = execFileSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], { encoding: "utf8" });
 const bad = [];
 for (const p of raw.split("\0").filter(Boolean)) {

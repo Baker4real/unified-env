@@ -79,7 +79,7 @@ jobs:
               text=True,
               check=False,
           )
-          pattern = re.compile(r'\.(?:ps1|psm1|py|json|md|mjs|cjs)$', re.IGNORECASE)
+          pattern = re.compile(r'\.(?:ps1|psm1|psd1|cs|py|json|md|yml|yaml|mjs|cjs)$', re.IGNORECASE)
           changed = [line for line in proc.stdout.splitlines() if pattern.search(line)]
           bad = []
           for rel in changed:
