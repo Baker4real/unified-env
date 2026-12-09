@@ -1296,6 +1296,36 @@ Assert-Case 'preflight rejects Start-ScheduledTask followed immediately by while
     }
 }
 
+Assert-Case 'preflight rejects PowerShell pipeline into remote ssh bare POSIX shell without CR stripping' {
+    $invalidCases = @(
+        '$raw | ssh -o BatchMode=yes operator@192.0.2.10 "/bin/sh"; "SSH-CRLF-SECRET-SENTINEL"',
+        "@'`necho hi`n'@ | ssh operator@192.0.2.10 'sh -eu'",
+        '$payload | ssh.exe -i "D:/key" operator@192.0.2.10 "sudo -n /bin/bash -s"',
+        '$payload | ssh operator@192.0.2.10 "/usr/bin/env zsh"'
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'native-argument-error command=ssh reason=unguarded-posix-shell-crlf') {
+            throw "Unstripped ssh POSIX shell pipe was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('SSH-CRLF-SECRET-SENTINEL')) {
+            throw 'unguarded-posix-shell-crlf rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        '$raw | ssh -o BatchMode=yes operator@192.0.2.10 "tr -d ''\r'' | /bin/sh"',
+        "@'`nprint(1)`n'@ | ssh operator@192.0.2.10 'python3 -'",
+        'ssh -o BatchMode=yes operator@192.0.2.10 "/bin/sh -c ''hostname; whoami''"',
+        '$bytes | ssh operator@192.0.2.10 "cat > /tmp/stage.bin"'
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Valid ssh invocation was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
 $failed = @($cases | Where-Object status -eq 'failed')
 $report = [ordered]@{
     status = if ($failed.Count) { 'failed' } else { 'passed' }

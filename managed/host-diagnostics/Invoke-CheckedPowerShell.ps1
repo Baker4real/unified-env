@@ -476,6 +476,36 @@ foreach ($pipeline in $ast.FindAll({ param($node) $node -is [System.Management.A
     }
 }
 
+# PowerShell pipes append Windows CRLF (\r\n) when writing strings to a native executable's stdin, even when the
+# input string itself was stripped of \r. Piping directly into a bare remote POSIX shell via ssh fails on the
+# remote side with `\r: command not found` (exit 127) unless the remote command strips CR first (e.g. tr -d '\r' | /bin/sh).
+foreach ($pipeline in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.PipelineAst] -and $node.PipelineElements.Count -ge 2 }, $true)) {
+    for ($stageIdx = 1; $stageIdx -lt $pipeline.PipelineElements.Count; $stageIdx++) {
+        $stage = $pipeline.PipelineElements[$stageIdx]
+        if ($stage -isnot [System.Management.Automation.Language.CommandAst]) { continue }
+        $elements = @($stage.CommandElements)
+        if ($elements.Count -lt 3) { continue }
+        $executable = $elements[0]
+        if ($executable -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+            $executable.StringConstantType -in @('DoubleQuoted', 'DoubleQuotedHereString')) { continue }
+        $exeBase = [IO.Path]::GetFileNameWithoutExtension($executable.Value)
+        if ($exeBase -ine 'ssh') { continue }
+        $lastElem = $elements[$elements.Count - 1]
+        $remoteCmd = $null
+        if ($lastElem -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $remoteCmd = $lastElem.Value
+        } elseif ($lastElem -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+            $remoteCmd = $lastElem.Value
+        }
+        if ($null -ne $remoteCmd -and
+            $remoteCmd -cmatch '^\s*(?:(?:/usr/bin/)?sudo\s+(?:-[A-Za-z]+\s+)*)?(?:/usr/bin/env\s+)?(?:/bin/|/usr/bin/)?(?:sh|bash|zsh|dash)(?:\s+-[A-Za-z0-9-]+)*(?:\s+--)?\s*$') {
+            [Console]::Error.WriteLine(('CheckedPowerShell native-argument-error command=ssh reason=unguarded-posix-shell-crlf line={0} column={1}; PowerShell pipes append Windows CRLF to native stdin so remote POSIX shells fail with ''\r: command not found'' (exit 127); pipe into "tr -d ''\r'' | /bin/sh" on the remote side' -f
+                $stage.Extent.StartLineNumber, $stage.Extent.StartColumnNumber))
+            exit 2
+        }
+    }
+}
+
 # Assigning to PowerShell's AllScope read-only/constant automatic variables (case-insensitive, e.g. $pId = ...)
 # always throws SessionStateUnauthorizedAccessException at runtime, including inside functions and foreach/param.
 $readOnlyAutoVars = @{
