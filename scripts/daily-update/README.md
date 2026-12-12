@@ -245,6 +245,14 @@ python scripts/daily-update/preflight-summary.py runtime-command --component npm
 
 该摘要不替代逐项证据。缺少必查单位返回 `office-inventory-required`；只附文件而未检查或摘要与本轮不符时返回 `office-inventory-unverified`。保留当次报告，补齐真实检查后再发布，不回填历史数据。
 
+### DSH 插件清单
+
+`required_units` 同时列入 `home-dsh-plugins` 和 `office-dsh-plugins`，每个单位把同名 `.json` 一并列入 `evidence` 和 `checks`，`equals` 核对 `ok: true`、`status: "verified"`。按当次设备和 desktop profile 生成，不能复用上轮收据。缺单位返回 `dsh-inventory-required`，核对不通过返回 `dsh-inventory-unverified`。
+
+- 顶层：`ok: true`、`status: "verified"`、`run_id`（运行目录名）、`target`（`home` 或 `office`）、`inventory_complete: true`。`installed` 为从安装清单独立取得的包名数组（含禁用项和链接包，不含内置或市场未安装项）；`plugins` 为逐包验收行，与其一一对应。只有确证未安装时才能给空清单，离线不能填空。
+- 每行：`name`、实装 `version`、布尔 `enabled_before` 和 `enabled` 必须保持一致，按安装指引完成依赖、配置及适用的运行态验收后才记 `verified: true`。发行包的 `latest` 为同源稳定版本号，须与实装一致。仅限无发行源的自建包可改用 `local_only: true`、`link_verified: true`、`integrity_verified: true`。
+- 生图工作台即使是链接安装也须给出适配器 `version` 和 `latest`，并额外记录 `web`、`web_latest`（非预发布，去掉 v）、`assets_verified: true` 和布尔 `live`。按受管提示词的专用更新路径逐文件验收；已启用须在实际端口通过，禁用则仅核对磁盘，`live: false`。确认两层均已最新时也执行验收。保留逐包原始检查结果，缺少证据、回滚或待重启不计成功。
+
 完成最后一项验收及 `RESULT.md` 后，登记 `scope-manifest.json`、`scope-checkpoint.json` 和最新的恢复索引。每个 `processed` 单位在 `evidence` 中列出本次相对路径，在 `checks` 中列出该单位适用的业务谓词。两种检查可按单位组合。
 
 ~~~json

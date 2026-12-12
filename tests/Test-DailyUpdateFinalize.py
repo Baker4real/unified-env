@@ -36,7 +36,7 @@ class FinalizeTests(unittest.TestCase):
         self.now = dt.datetime.now(dt.UTC)
 
     def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed',
-                include_office=True, required='health'):
+                include_office=True, include_dsh=True, required='health'):
         start = (started_at or self.now).astimezone(TAIPEI)
         run = self.collection / (start.strftime('%Y%m%d-%H%M%S') + '-' + label)
         run.mkdir()
@@ -47,6 +47,20 @@ class FinalizeTests(unittest.TestCase):
                       'checks': [{'path': 'health.json', 'equals': {'ok': True, 'status': 'verified'}}]},
                      {'id': 'optional', 'status': 'skipped', 'evidence': []}]
         manifest = {'required_units': [required], 'optional_units': ['optional'], 'units': units}
+        if include_dsh:
+            for target in ('home', 'office'):
+                unit_id = f'{target}-dsh-plugins'
+                manifest['required_units'].append(unit_id)
+                file = unit_id + '.json'
+                put(run / file, {'run_id': run.name, 'target': target, 'ok': True, 'status': 'verified',
+                    'inventory_complete': True, 'installed': ['dsh-gpt-image-playground', 'sidebar'],
+                    'plugins': [{'name': 'dsh-gpt-image-playground', 'enabled_before': True, 'enabled': True,
+                                 'version': '0.2.13', 'latest': '0.2.13', 'verified': True,
+                                 'web': '0.9.11', 'web_latest': '0.9.11', 'assets_verified': True, 'live': True},
+                                {'name': 'sidebar', 'enabled_before': False, 'enabled': False,
+                                 'version': '0.33.0', 'latest': '0.33.0', 'verified': True}]})
+                units.append({'id': unit_id, 'status': 'processed', 'evidence': [file],
+                              'checks': [{'path': file, 'equals': {'ok': True, 'status': 'verified'}}]})
         if include_office:
             manifest['required_units'].append('office-inventory')
             put(run / 'office-inventory.json', {
@@ -55,14 +69,14 @@ class FinalizeTests(unittest.TestCase):
                 'eligible_updates': 0, 'verified_updates': 0})
             units.append({'id': 'office-inventory', 'status': 'processed', 'evidence': ['office-inventory.json'],
                           'checks': [{'path': 'office-inventory.json', 'equals': {'ok': True, 'status': 'verified'}}]})
-        elif counts is None:
-            counts = {'processed': 1, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
+        if counts is None:
+            counts = {'processed': len(manifest['required_units']), 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         digest = put(run / 'scope-manifest.json', manifest)
         self.checkpoint(run, digest, counts, completed_at, status)
         return run
 
     def checkpoint(self, run, digest, counts=None, completed_at=None, status='completed'):
-        counts = counts or {'processed': 2, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
+        counts = counts or {'processed': 4, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         put(run / 'scope-checkpoint.json', {'finalize_schema_version': 1,
             'scope_manifest': 'scope-manifest.json', 'scope_manifest_sha256': digest, 'status': status,
             'counts': counts, 'scope_total': sum(counts.values()), 'completed_at': (completed_at or self.now).isoformat()})
@@ -102,6 +116,38 @@ class FinalizeTests(unittest.TestCase):
         self.index(run)
         self.assertEqual(self.assert_refused(run)['reason'], 'office-inventory-unverified')
         self.assertFalse(self.latest.exists())
+
+    def test_dsh_inventory_cannot_be_omitted_from_a_successful_run(self):
+        run = self.receipt('no-dsh', include_dsh=False)
+        self.index(run)
+        self.assertEqual(self.assert_refused(run)['reason'], 'dsh-inventory-required')
+
+    def test_dsh_inventory_checks_both_versions_and_disabled_plugins(self):
+        run = self.receipt('dsh')
+        path = run / 'office-dsh-plugins.json'
+        proof = json.loads(path.read_bytes())
+        app, other = proof['plugins']
+        for change in ({'target': 'home'}, {'run_id': 'wrong'}, {'inventory_complete': False},
+                       {'plugins': [app]}, {'plugins': [app, app]}, {'plugins': [app, dict(other, enabled=True)]},
+                       {'plugins': [dict(app, web='0.9.10'), other]}, {'plugins': [dict(app, live=False), other]},
+                       {'plugins': [dict(app, latest='0.2.14'), other]}, {'plugins': [dict(app, assets_verified=False), other]},
+                       {'plugins': [dict(app, web=None, web_latest=None), other]},
+                       {'plugins': [dict(app, local_only=True, link_verified=True, integrity_verified=True, web='0.8.1'), other]},
+                       {'plugins': [app, dict(other, local_only=True, link_verified=False, integrity_verified=True)]}):
+            with self.subTest(change=change):
+                put(path, {**proof, **change})
+                self.index(run, replace=True)
+                self.assertEqual(self.assert_refused(run)['reason'], 'dsh-inventory-unverified')
+                self.assertFalse(self.latest.exists())
+        put(path, dict(proof, installed=['sidebar'], plugins=[other]))
+        home = dict(proof, target='home', installed=[app['name'], '@local/bridge'], plugins=[
+            dict(app, enabled_before=False, enabled=False, live=False),
+            {'name': '@local/bridge', 'version': '1.0.0', 'local_only': True, 'link_verified': True,
+             'integrity_verified': True, 'enabled_before': True, 'enabled': True, 'verified': True}])
+        put(run / 'home-dsh-plugins.json', home)
+        self.index(run, replace=True)
+        result, value = self.finalize(run)
+        self.assertEqual(result.returncode, 0, value)
 
     def test_codex_plugin_scope_requires_enabled_versions_not_just_green_exit(self):
         unit = {'id': 'codex-plugins', 'status': 'processed', 'evidence': ['health.json', 'post-refresh.json'],
@@ -210,7 +256,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(value['status'], 'published')
         self.assertEqual(value['local_date'], self.now.astimezone(TAIPEI).date().isoformat())
-        self.assertEqual(value['counts'], {'processed': 2, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
+        self.assertEqual(value['counts'], {'processed': 4, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
         expected = (first / 'RESULT.md').read_bytes()
         self.assertEqual(self.latest.read_bytes(), expected)
         original_mtime = self.latest.stat().st_mtime_ns
