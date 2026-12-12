@@ -35,7 +35,8 @@ class FinalizeTests(unittest.TestCase):
         self.latest = self.collection / 'LATEST.md'
         self.now = dt.datetime.now(dt.UTC)
 
-    def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed'):
+    def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed',
+                include_office=True, required='health'):
         start = (started_at or self.now).astimezone(TAIPEI)
         run = self.collection / (start.strftime('%Y%m%d-%H%M%S') + '-' + label)
         run.mkdir()
@@ -45,16 +46,62 @@ class FinalizeTests(unittest.TestCase):
             units = [{'id': 'health', 'status': 'processed', 'evidence': ['health.json'],
                       'checks': [{'path': 'health.json', 'equals': {'ok': True, 'status': 'verified'}}]},
                      {'id': 'optional', 'status': 'skipped', 'evidence': []}]
-        manifest = {'required_units': ['health'], 'optional_units': ['optional'], 'units': units}
+        manifest = {'required_units': [required], 'optional_units': ['optional'], 'units': units}
+        if include_office:
+            manifest['required_units'].append('office-inventory')
+            put(run / 'office-inventory.json', {
+                'ok': True, 'status': 'verified', 'target': 'office', 'run_id': run.name,
+                'identity_verified': True, 'inventory_complete': True, 'unresolved': 0,
+                'eligible_updates': 0, 'verified_updates': 0})
+            units.append({'id': 'office-inventory', 'status': 'processed', 'evidence': ['office-inventory.json'],
+                          'checks': [{'path': 'office-inventory.json', 'equals': {'ok': True, 'status': 'verified'}}]})
+        elif counts is None:
+            counts = {'processed': 1, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         digest = put(run / 'scope-manifest.json', manifest)
         self.checkpoint(run, digest, counts, completed_at, status)
         return run
 
     def checkpoint(self, run, digest, counts=None, completed_at=None, status='completed'):
+        counts = counts or {'processed': 2, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         put(run / 'scope-checkpoint.json', {'finalize_schema_version': 1,
             'scope_manifest': 'scope-manifest.json', 'scope_manifest_sha256': digest, 'status': status,
-            'counts': counts or {'processed': 1, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0},
-            'scope_total': 2, 'completed_at': (completed_at or self.now).isoformat()})
+            'counts': counts, 'scope_total': sum(counts.values()), 'completed_at': (completed_at or self.now).isoformat()})
+
+    def test_home_only_scope_cannot_publish_even_with_a_green_checkpoint(self):
+        run = self.receipt('home-only', include_office=False)
+        self.index(run)
+        self.assertEqual(self.assert_refused(run)['reason'], 'office-inventory-required')
+        self.assertFalse(self.latest.exists())
+
+    def test_office_proof_must_cover_this_run_and_all_eligible_updates(self):
+        run = self.receipt('office-proof')
+        path = run / 'office-inventory.json'
+        proof = json.loads(path.read_bytes())
+        for change in ({'target': 'home'}, {'run_id': 'another-run'}, {'identity_verified': False},
+                       {'inventory_complete': False}, {'unresolved': 1}, {'eligible_updates': 1},
+                       {'verified_updates': False}, {'eligible_updates': -1, 'verified_updates': -1}):
+            with self.subTest(change=change):
+                put(path, {**proof, **change})
+                self.index(run, replace=True)
+                self.assertEqual(self.assert_refused(run)['reason'], 'office-inventory-unverified')
+                self.assertFalse(self.latest.exists())
+        put(path, dict(proof, eligible_updates=2, verified_updates=2))
+        self.index(run, replace=True)
+        result, value = self.finalize(run)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(value['status'], 'published')
+
+    def test_office_proof_must_be_checked_not_just_attached(self):
+        run = self.receipt('office-unchecked')
+        path = run / 'scope-manifest.json'
+        manifest = json.loads(path.read_bytes())
+        office = manifest['units'][-1]
+        office['evidence'].append('health.json')
+        office['checks'] = [{'path': 'health.json', 'equals': {'ok': True}}]
+        self.checkpoint(run, put(path, manifest))
+        self.index(run)
+        self.assertEqual(self.assert_refused(run)['reason'], 'office-inventory-unverified')
+        self.assertFalse(self.latest.exists())
 
     def test_codex_plugin_scope_requires_enabled_versions_not_just_green_exit(self):
         unit = {'id': 'codex-plugins', 'status': 'processed', 'evidence': ['health.json', 'post-refresh.json'],
@@ -62,9 +109,7 @@ class FinalizeTests(unittest.TestCase):
                            {'path': 'post-refresh.json', 'equals': {'ok': True, 'status': 'healthy'}}]}
         optional = {'id': 'optional', 'status': 'skipped', 'evidence': []}
         def plugin_run(label):
-            run = self.receipt(label, units=[unit, optional])
-            manifest = {'required_units': ['codex-plugins'], 'optional_units': ['optional'], 'units': [unit, optional]}
-            self.checkpoint(run, put(run / 'scope-manifest.json', manifest))
+            run = self.receipt(label, units=[unit, optional], required='codex-plugins')
             put(run / 'post-refresh.json', {'ok': True, 'status': 'healthy', 'schema_version': 1,
                 'phase': 'Check', 'checks': {key: True for key in ('menu', 'closure', 'catalog', 'system_provenance')}})
             return run
@@ -165,7 +210,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(value['status'], 'published')
         self.assertEqual(value['local_date'], self.now.astimezone(TAIPEI).date().isoformat())
-        self.assertEqual(value['counts'], {'processed': 1, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
+        self.assertEqual(value['counts'], {'processed': 2, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
         expected = (first / 'RESULT.md').read_bytes()
         self.assertEqual(self.latest.read_bytes(), expected)
         original_mtime = self.latest.stat().st_mtime_ns
@@ -187,7 +232,7 @@ class FinalizeTests(unittest.TestCase):
         for label, spec in (
             ('failed-checkpoint', {'status': 'failed'}),
             ('missing-success', {'units': [dict(default_unit, status='pending'), optional]}),
-            ('failed-count', {'counts': {'processed': 0, 'failed': 1, 'pending': 0, 'skipped': 1, 'running': 0}}),
+            ('failed-count', {'counts': {'processed': 1, 'failed': 1, 'pending': 0, 'skipped': 1, 'running': 0}}),
         ):
             with self.subTest(label=label):
                 run = self.receipt(label, **spec)

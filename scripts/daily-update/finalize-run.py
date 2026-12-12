@@ -212,6 +212,19 @@ def validate_codex_plugin_adoption(json_evidence, checked_paths):
     raise Refusal('codex-plugin-adoption-unverified')
 
 
+def validate_office_inventory(run, json_evidence, checked_paths):
+    path = run.output_path('office-inventory.json')
+    proof = json_evidence.get(path)
+    require(path in checked_paths and isinstance(proof, dict)
+            and proof.get('ok') is True and proof.get('status') == 'verified'
+            and proof.get('run_id') == run.root.name and proof.get('target') == 'office'
+            and proof.get('identity_verified') is True and proof.get('inventory_complete') is True
+            and int_equals(proof.get('unresolved'), 0), 'office-inventory-unverified')
+    eligible = proof.get('eligible_updates')
+    require(type(eligible) is int and eligible >= 0 and int_equals(proof.get('verified_updates'), eligible),
+            'office-inventory-unverified')
+
+
 def validate_units(run, manifest, read_bound, completed):
     require(isinstance(manifest, dict), 'invalid-manifest')
     required = manifest.get('required_units')
@@ -219,6 +232,7 @@ def validate_units(run, manifest, read_bound, completed):
     units = manifest.get('units')
     require(isinstance(required, list) and required and isinstance(optional, list) and isinstance(units, list),
             'invalid-unit-scope')
+    require('office-inventory' in required, 'office-inventory-required')
     names = required + optional
     require(all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names),
             'invalid-unit-scope')
@@ -256,6 +270,8 @@ def validate_units(run, manifest, read_bound, completed):
             checked_paths.add(path)
         require(not unchecked_steps, 'unchecked-step-receipt')
         validate_shared_skill_delivery(json_evidence, checked_paths, outcome == 'processed')
+        if name == 'office-inventory':
+            validate_office_inventory(run, json_evidence, checked_paths)
         if name == 'codex-plugins' and outcome == 'processed':
             validate_codex_plugin_adoption(json_evidence, checked_paths)
         counts[outcome] += 1

@@ -1,4 +1,4 @@
-执行本机「更新全部 Skills 及相关组件」。每轮先清点所有现役 Skill 和相关组件，再逐项查新、实际更新、验收并报告。对已获授权且通过检查的稳定更新，必须完成安装和验证，不能只列出可用版本。
+执行「更新全部 Skills 及相关组件」。每轮由家里（本机）统一调度，分别清点家里和办公室的现役 Skill 及相关组件并逐项查新。两台设备均已获用户持续授权，按各自实际安装情况自动安装并验证符合下文条件的稳定更新，不能只列出可用版本。办公室另须遵守「办公室自动更新」的远端操作限制。
 
 工作目录必须是 D:\agents\projects\统一环境。
 读取该目录 AGENTS.md。创建当次证据目录后，用 `Read-SessionDocument.ps1` 按需读取 D:\Codex\.codex\docs\agent-guidance 下 `host-runbook.md` 和 `skill-operations.md` 的相关范围。从第一次读取起使用同一个 `<当次目录>/document-reads.json`，并登记到恢复索引。参数见 `scripts/daily-update/README.md` 的「恢复索引」节。
@@ -17,6 +17,13 @@
 - RESULT.md 顶部设「需要用户裁决」区。悬置/阻塞项只逐条列出与上次运行相比有变化的；未变项折叠为一行「未变 N 项（列名称）」。每个悬置项记录首次出现日期；满 3 天仍未变的，在「需要用户裁决」区写成一个单选问题。
 - 环境指纹（全根 closure findings 集合、wrapper/脚本哈希、候选 upstream SHA）与上次相同的已阻塞项不重新 stage，只写一行"未变"。
 - 开工用 `preflight-summary.py worktree` 检查 `D:\agents\skills-manager\skills`。传准确的带时区运行开始时间，保存摘要为当次 JSON，完整 Git 清单由命令写入证据目录。`dirty_age_gate_failed: true` 时，将范围中的对应单位和检查点标记失败，并在 RESULT.md 记录变更计数、最近提交时间与 24 小时比较。每轮都用 `Get-MagpieSkillLibraryState.ps1` 记录 Magpie 进程与 Library 技能登记/链接对账状态（`library.status`、`missing_in_library`、`broken_library_links`），缺失或漂移时原样保留探测状态（Skills Manager 已彻底退役删除，不再探测 SM 进程或锁文件）。
+
+办公室自动更新（每轮由家里发起）：
+- 本机唯一执行检查通过后，在当次 `scope-manifest.json` 的 `required_units` 中登记 `office-inventory`。按 `docs/environments/ban-gong-shi.md` 和 `D:\Codex\.codex\docs\agent-guidance\ssh-mesh.md`，先经 `D:\Codex\.codex\scripts\Invoke-RemoteStep.ps1 -Target office -ScriptPath <只读探针> -IncludeOutput` 核实主机名、目标和无同类更新在途。无法确认时停止办公室写入。不开第二个调度，不自动转用 UU。
+- 按下列必查类别和显式维护项盘点办公室实装情况。从办公室设备页「远端操作边界」定位自定义根、外部官方 `.system`、账本和 catalog，逐一核实；需要目标配置的操作必须先通过该机配置预检。另查 Magpie、DSH 及其他实装宿主、插件随附 Skill 和配套组件。可复用同源同渠道的上游查询，版本、路径、代理、受管入口、补丁与分发范围以办公室现场为准，不照搬家里的安装布局或清单。
+- 对符合下文稳定版和授权条件的更新，在办公室记录旧版本、备份及可执行的回滚步骤，再用该机官方或受管入口自动安装。Skill 按第 4 条执行，保留该机的本地改动和宿主选择；官方 `.system` 随所属宿主维护。需要额外审批、GUI、缺少安全回滚路径或会中断 SSH、Tailscale、v2rayN 等远程连接的操作只报告并列明原因。
+- 安装、修复和回滚等远端写入统一经 `Invoke-RemoteStep.ps1 -Target office -ScriptPath <当次脚本> -WriteOperation -IncludeOutput`，脚本第一条有效语句必须是 `if ($env:CODEX_REMOTE_EXECUTION_TARGET -ne 'office') { throw 'Remote execution context required: office' }`，写前再次比对登记的主机名。逐步核对目标、退出码和完整业务结果。安装后从办公室新进程回读版本并按第 7 条验证调用方；失败按第 6 条逐项回滚并复验。断线或超时后先核实在途状态、实际版本与事务收据，结果不明时禁止重复安装或记成功。
+- 办公室单位 ID 使用 `office-` 前缀。家里当次目录保存脱敏的设备身份、清单、安装、验证及回滚证据，按 `scripts/daily-update/README.md`「当日成功结果发布」生成并绑定 `office-inventory.json`。按第 8 条分设备汇报旧版→实装版和未完成项。离线、身份不符或清单不完整时将 `office-inventory` 记为 `failed`；单项未查清或验收失败则标记对应单位失败。数量未知写「未知」而非零，下轮复查。继续家里及其他独立项，整体未完成时不发布成功结果。
 
 每轮必查范围（按当次安装事实生成，不固定数量）：
 - 共享和本地 Skill：核对 `D:\agents\skills-manager\skills` 实体目录、`SKILL.md`、`SOURCE.md`、统一账本的 `sources` 和 `unresolved`、本机 catalog 以及 Magpie 技能登记。按 README 的 `magpie-library-state` 示例验证 `library.status`，将 `active_skill_count` 与 `system_skill_count` 分列，核对隐藏的 `.system` 和各类登记差异。当前会话菜单不是全量清单。按来源和路径去重，保留每个使用宿主及其版本、链接或副本映射。源不明、未登记、缺文件及本地保留项都要有结论。

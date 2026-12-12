@@ -238,6 +238,13 @@ python scripts/daily-update/preflight-summary.py runtime-command --component npm
 
 ## 当日成功结果发布
 
+家里和办公室共用一个发布结果。`required_units` 必须包含 `office-inventory`。从办公室当次逐项证据汇总到运行目录的 `office-inventory.json`，同时列入该单位的 `evidence` 和 `checks`（`equals` 至少核对 `ok: true`、`status: "verified"`）。核对后再创建或刷新恢复索引。发布器要求：
+
+- `run_id` 等于当次目录名，`target` 为 `office`，`identity_verified` 和 `inventory_complete` 均为布尔值 `true`，`unresolved` 为整数 0。
+- `eligible_updates` 是该机应自动安装的更新数，`verified_updates` 是其中已在该机回读版本并通过调用方验证的数量。两者须为相等的非负整数。只有完整核对后确认无更新才能都填 0。未查清、安装后失联或回滚不能计作验证成功。
+
+该摘要不替代逐项证据。缺少必查单位返回 `office-inventory-required`；只附文件而未检查或摘要与本轮不符时返回 `office-inventory-unverified`。保留当次报告，补齐真实检查后再发布，不回填历史数据。
+
 完成最后一项验收及 `RESULT.md` 后，登记 `scope-manifest.json`、`scope-checkpoint.json` 和最新的恢复索引。每个 `processed` 单位在 `evidence` 中列出本次相对路径，在 `checks` 中列出该单位适用的业务谓词。两种检查可按单位组合。
 
 ~~~json
