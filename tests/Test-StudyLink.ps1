@@ -36,10 +36,10 @@ $fakeTailscale = Join-Path $pathRoot 'tailscale.cmd'
     'echo pong from zi-xi-shi (192.0.2.10) via 192.0.2.10:41641 in 7ms'
     'exit /b 0'
     ':relay'
-    'echo pong from zi-xi-shi (192.0.2.10) via DERP(fixture) in 30ms'
-    'exit /b 0'
+    'echo pong from zi-xi-shi (192.0.2.10) via DERP(lax) in 961ms direct connection not established'
+    'exit /b 1'
     ':offline'
-    'echo no reply'
+    'echo ping zi-xi-shi timed out no reply'
     'exit /b 1'
 ) -join "`r`n") + "`r`n", $utf8)
 $searchPath = $pathRoot + [IO.Path]::PathSeparator + $env:PATH
@@ -78,7 +78,7 @@ if ($entryOffline.exitCode -ne 1 -or $entryOffline.report.status -ne 'offline' -
 $pingArguments = [IO.File]::ReadAllText((Join-Path $pathRoot 'tailscale-args.txt')).Trim()
 if ($pingArguments -ne 'ping --c 1 --timeout 3s zi-xi-shi') { throw "Entry pinged with unexpected arguments: $pingArguments" }
 $entryRelay = Invoke-StudyLinkEntry 'relay' 0
-if ($entryRelay.exitCode -ne 0 -or $entryRelay.report.status -ne 'online' -or $entryRelay.report.connectionType -ne 'relay' -or -not $entryRelay.stepCalled) { throw "Entry did not report a relay link as online: $($entryRelay.stderr)" }
+if ($entryRelay.exitCode -ne 0 -or $entryRelay.report.status -ne 'online' -or -not $entryRelay.report.success -or $entryRelay.report.connectionType -ne 'relay' -or $entryRelay.report.transportExitCode -ne 1 -or $entryRelay.report.directEstablished -or -not $entryRelay.stepCalled) { throw "Entry did not report a relay link as online: $($entryRelay.stderr)" }
 $entryDirect = Invoke-StudyLinkEntry 'direct' 1
-if ($entryDirect.exitCode -ne 1 -or $entryDirect.report.status -ne 'ssh-failed' -or $entryDirect.report.connectionType -ne 'direct') { throw "Entry hid an SSH failure: $($entryDirect.stderr)" }
+if ($entryDirect.exitCode -ne 1 -or $entryDirect.report.status -ne 'ssh-failed' -or -not $entryDirect.report.success -or $entryDirect.report.connectionType -ne 'direct' -or $entryDirect.report.transportExitCode -ne 0 -or -not $entryDirect.report.directEstablished) { throw "Entry hid an SSH failure: $($entryDirect.stderr)" }
 [ordered]@{ status = 'passed'; cases = 6; evidence = $evidence } | ConvertTo-Json -Compress

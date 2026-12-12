@@ -109,12 +109,15 @@ function Test-StudyLink {
     )
     $ping = & $PingHandler
     if (-not $ping.success) {
-        return [pscustomobject]@{ status = 'offline'; connectionType = 'unreachable'; sshSuccess = $null }
+        return [pscustomobject]@{ status = 'offline'; success = $false; connectionType = 'unreachable'; transportExitCode = $ping.transportExitCode; directEstablished = $false; sshSuccess = $null }
     }
     $ssh = & $SshHandler
     [pscustomobject]@{
         status = if ($ssh.success) { 'online' } else { 'ssh-failed' }
+        success = [bool]$ping.success
         connectionType = [string]$ping.connectionType
+        transportExitCode = $ping.transportExitCode
+        directEstablished = [bool]$ping.directEstablished
         sshSuccess = [bool]$ssh.success
     }
 }

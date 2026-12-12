@@ -27,10 +27,13 @@ $pingHandler = {
     if (-not $process.WaitForExit(8000)) { $process.Kill($true) }
     $process.WaitForExit()
     $text = $stdout.GetAwaiter().GetResult()
-    $success = $process.ExitCode -eq 0 -and $text -match 'pong from'
+    $success = $text -match 'pong from'
+    $connectionType = if (-not $success) { 'unreachable' } elseif ($text -match 'via DERP' -or $text -match 'direct connection not established') { 'relay' } else { 'direct' }
     [pscustomobject]@{
         success = $success
-        connectionType = if (-not $success) { 'unreachable' } elseif ($text -match 'via DERP') { 'relay' } else { 'direct' }
+        connectionType = $connectionType
+        transportExitCode = [int]$process.ExitCode
+        directEstablished = $success -and $connectionType -eq 'direct'
     }
 }
 $sshHandler = {
@@ -50,7 +53,10 @@ $sshHandler = {
 $result = Test-StudyLink -PingHandler $pingHandler -SshHandler $sshHandler
 [ordered]@{
     status = $result.status
+    success = $result.success
     connectionType = $result.connectionType
+    transportExitCode = $result.transportExitCode
+    directEstablished = $result.directEstablished
     sshSuccess = $result.sshSuccess
 } | ConvertTo-Json -Compress
 if ($result.status -ne 'online') { exit 1 }
