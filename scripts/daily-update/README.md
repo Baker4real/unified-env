@@ -312,7 +312,9 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 
 **更新候选早检**：在安装预演之前，运行 `python -B -I scripts/daily-update/check-skill-preflight.py --candidate <单项候选目录> --active-root D:/agents/skills-manager/skills`。它复用本机可信检查器，只读检查历史来源、行尾和入口中的资源引用。项目交付物标为 `<project-root>/...`。受管预演一次只暂存一个技能：跨技能资料先验证并分发提供方，再预演引用方，不能依赖暂存树里的兄弟目录。检查失败先看返回的定位和修复建议；通过也不能跳过受管预演、安装与交付验收。
 
-**核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`。使用真实绝对目录。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
+**核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`。遇 `desktop-path-reparse`，核实链接指向后传绝对实体目录。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
+
+**盘点退役备份**：在旧入口还存在时运行 `python -B -I scripts/daily-update/inventory-skill-backups.py --name <技能名>`，从来源记录定位安装事务。缺少记录的历史事务用 `--transaction <绝对事务目录>`，通用名候选或快照用 `--snapshot <直接包含 SKILL.md 的绝对目录>` 补充。目标必须在证据根下，其他已核实的根单独用 `--evidence-root` 指定。`--limit` 只限制展示，`complete=false` 表示仍有未核实项。结果只覆盖声明的范围，不替代对临时区、压缩包和其他备份根的核对，也不授权删除。
 
 新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到 `text-merge-conflict`（未写 `receipt.json`）且本地 overlay 可安全三方消解时，在独立审阅副本 `<当次目录>/skills/review/<skill>` 完成合并，经 `install_skill_guarded.py --candidate <审阅副本> --candidate-integrity-only` 生成指纹后直接走 `--dry-run` 与正式激活；无法安全合并或哈希漂移时记录对应阻塞。
 
@@ -321,6 +323,8 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 ## 共享技能分发
 
 对 guarded wrapper 新安装成功的单个技能使用 `shared-skill-delivery.py`。每次动作都指定同一事务、目标预设和调用策略，写一份新的当次收据。
+
+已有技能更新只用 `verify`。合并退役时指定本次更新的存续技能和原始成功事务；校验器核对激活记录、旧目录退役证明和存续技能哈希，不依赖旧备份仍在。验收存续技能不证明各宿主的旧入口已消失，另按「核对退役来源」检查。
 
 ~~~powershell
 python -B scripts/daily-update/shared-skill-delivery.py register --run-directory <当次目录> --receipt delivery/<skill>-dsh.json --transaction-manifest <成功事务manifest绝对路径> --name <skill> --preset cordis --cwd <使用工作区> --model-invocable no --user-invocable yes --like <已采用的同源技能>

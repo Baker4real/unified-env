@@ -18,6 +18,81 @@ delivery = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(delivery)
 
 
+class GuardedSkillTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name).resolve()
+        self.active = root / 'active'
+        self.active.mkdir()
+        self.manifest = root / 'manifest.json'
+        self.patch = patch.multiple(delivery, EVIDENCE=root, ACTIVE=self.active)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.new = dict(name='current', active=str(self.active / 'current'), activated=True,
+                        activated_payload_seal={}, had_existing=True)
+        seal = dict(directory_count=1, file_count=2, tree_sha256='c' * 64)
+        self.old = dict(name='former', active=str(self.active / 'former'), activated=False,
+                        retired=True, had_existing=True, backup_moved=True, backup_seal=seal)
+        retired = dict(name='former', tree_seal=seal, source_id='former-group', skill_md_sha256='b' * 64)
+        survivor = dict(name='current', skill_md_sha256='a' * 64)
+        self.receipt = dict(schema_version=1, status='succeeded', targets=['current'], target_scope='active',
+                            active_root=str(self.active), decision=dict(decision='update'), transaction_id='t',
+                            directory_records=[self.old, self.new],
+                            catalog_verification=dict(skills=[dict(survivor, path='current')]),
+                            merge_retirement=dict(retired=retired, survivors=[survivor]),
+                            merge_retirement_verification=dict(
+                                retired=dict(retired, active_absent=True, catalog_absent=True,
+                                             ledger_live_coverage_absent=True, source_deleted_skills_recorded=True),
+                                survivors=[survivor]))
+
+    def load(self):
+        self.manifest.write_text(json.dumps(self.receipt), encoding='utf-8')
+        return delivery.GuardedSkill('current', self.manifest, 'cordis', self.active, False, True)
+
+    def test_merge_verifies_only_the_surviving_update_in_either_order(self):
+        for records in ([self.old, self.new], [self.new, self.old]):
+            self.receipt['directory_records'] = records
+            skill = self.load()
+            self.assertFalse(skill.new_install)
+            self.assertEqual(skill.sha256, 'a' * 64)
+
+    def test_rejects_ambiguous_or_unbound_records(self):
+        for records in ([], [self.new], [self.new, self.new], [self.old, self.new, self.new],
+                        [dict(self.old, name='other'), self.new], [dict(self.old, activated=True), self.new],
+                        [dict(self.old, active=self.new['active']), self.new], [self.old, dict(self.new, retired=True)],
+                        [dict(self.old, backup_seal={}), self.new]):
+            with self.subTest(records=records), self.assertRaises(delivery.DeliveryError):
+                self.receipt['directory_records'] = records
+                self.load()
+
+    def test_rejects_missing_retirement_proof_or_survivor_mismatch(self):
+        proof = self.receipt['merge_retirement_verification']
+        for bad in (None, dict(proof, retired=dict(proof['retired'], active_absent=False)),
+                    dict(proof, retired=dict(proof['retired'], catalog_absent=1)),
+                    dict(proof, survivors=[]), dict(proof, survivors=[dict(name='current', skill_md_sha256='f' * 64)])):
+            with self.subTest(proof=bad), self.assertRaises(delivery.DeliveryError):
+                self.receipt['merge_retirement_verification'] = bad
+                self.load()
+
+    def test_declared_and_verified_retirement_need_the_original_identity(self):
+        for section in ('merge_retirement', 'merge_retirement_verification'):
+            self.receipt[section]['retired'].pop('source_id')
+        with self.assertRaises(delivery.DeliveryError):
+            self.load()
+
+    def test_ordinary_transactions_still_require_a_single_record(self):
+        self.receipt.pop('merge_retirement')
+        self.receipt.pop('merge_retirement_verification')
+        with self.assertRaises(delivery.DeliveryError):
+            self.load()
+        self.receipt['directory_records'] = [self.new]
+        self.assertFalse(self.load().new_install)
+        self.receipt['decision']['decision'] = 'install'
+        self.new['had_existing'] = False
+        self.assertTrue(self.load().new_install)
+
+
 class MagpieFixture:
     def __init__(self, events):
         self.events = events

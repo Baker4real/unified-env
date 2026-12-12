@@ -45,6 +45,47 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def activated_record(receipt, name, digest):
+    records = receipt.get('directory_records')
+    require(isinstance(records, list) and all(isinstance(r, dict) for r in records),
+            'invalid-directory-records')
+    current = [r for r in records if r.get('name') == name]
+    require(len(current) == 1 and current[0].get('activated') is True
+            and current[0].get('retired', False) is False
+            and Path(current[0]['active']) == ACTIVE / name, 'activation-does-not-bind-skill')
+    merge = receipt.get('merge_retirement')
+    proof = receipt.get('merge_retirement_verification')
+    if merge is None and proof is None:
+        require(len(records) == 1, 'unexpected-directory-records')
+        return current[0]
+
+    # A merge update also records the previous skill. Its backup is transient.
+    require(receipt['decision']['decision'] == 'update' and len(records) == 2
+            and isinstance(merge, dict) and isinstance(proof, dict), 'invalid-merge-retirement')
+    old = next(r for r in records if r is not current[0])
+    retired = merge.get('retired')
+    require(isinstance(retired, dict) and isinstance(retired.get('name'), str)
+            and re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', retired['name'])
+            and isinstance(retired.get('source_id'), str) and retired['source_id'].strip()
+            and isinstance(retired.get('skill_md_sha256'), str)
+            and re.fullmatch(r'[a-f0-9]{64}', retired['skill_md_sha256'])
+            and old.get('name') == retired['name'] and Path(old['active']) == ACTIVE / retired['name']
+            and old.get('activated') is False and old.get('retired') is True
+            and old.get('had_existing') is True and old.get('backup_moved') is True
+            and isinstance(retired.get('tree_seal'), dict) and old.get('backup_seal') == retired['tree_seal'],
+            'invalid-retired-directory')
+    verified = proof.get('retired')
+    checks = ('active_absent', 'catalog_absent', 'ledger_live_coverage_absent', 'source_deleted_skills_recorded')
+    require(isinstance(verified, dict) and all(verified.get(k) is True for k in checks)
+            and {k: v for k, v in verified.items() if k not in checks} == retired, 'retirement-not-verified')
+    survivors = merge.get('survivors')
+    require(isinstance(survivors, list) and proof.get('survivors') == survivors
+            and all(isinstance(s, dict) and s.get('name') != retired['name'] for s in survivors)
+            and [s for s in survivors if s.get('name') == name] == [dict(name=name, skill_md_sha256=digest)],
+            'survivor-not-verified')
+    return current[0]
+
+
 class GuardedSkill:
     def __init__(self, name, manifest, preset, cwd, model_invocable, user_invocable):
         require(re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name) and len(name) <= 64, 'invalid-skill-name')
@@ -61,18 +102,17 @@ class GuardedSkill:
                 'guarded-install-required')
         # An update is accepted for read-only verification. Mutating commands check `new_install`.
         self.source = ACTIVE / name
-        record, = receipt['directory_records']
-        require(record['name'] == name and Path(record['active']) == self.source
-                and record['activated'] is True, 'activation-does-not-bind-skill')
+        rows = receipt['catalog_verification']['skills']
+        require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                and rows[0].get('name') == name and rows[0].get('path') == name, 'catalog-does-not-bind-skill')
+        self.sha256 = rows[0]['skill_md_sha256']
+        record = activated_record(receipt, name, self.sha256)
         self.seal = record['activated_payload_seal']
         operation = receipt['decision']['decision']
         require((operation == 'install' and record['had_existing'] is False)
                 or (operation == 'update' and record['had_existing'] is True), 'invalid-guarded-operation')
         self.new_install = operation == 'install'
         self.operation = operation
-        row, = receipt['catalog_verification']['skills']
-        require(row['name'] == name and row['path'] == name, 'catalog-does-not-bind-skill')
-        self.sha256 = row['skill_md_sha256']
         self.transaction = receipt['transaction_id']
         self.manifest = manifest
         self.manifest_sha256 = sha256(raw)

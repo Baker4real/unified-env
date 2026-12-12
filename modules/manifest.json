@@ -763,6 +763,7 @@
         "scripts/daily-update/check-skill-mirrors.py",
         "scripts/daily-update/check-skill-preflight.py",
         "scripts/daily-update/check-retired-skill.py",
+        "scripts/daily-update/inventory-skill-backups.py",
         "scripts/daily-update/shared-skill-delivery.py"
       ],
       "dependsOn": ["host-safety", "skill-supply-chain", "dev-environment"],
@@ -792,6 +793,7 @@
             "tests/Test-SkillMirrors.py",
             "tests/Test-SkillPreflight.py",
             "tests/Test-RetiredSkill.py",
+            "tests/Test-SkillBackupInventory.py",
             "tests/Test-SharedSkillDelivery.py",
             "tests/Test-StoreUpdateGate.py",
             "tests/Test-CodexStorePlugins.py",

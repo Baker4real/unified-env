@@ -98,6 +98,22 @@ class RetiredSkillTests(unittest.TestCase):
         (empty / 'skills' / NAME).mkdir()
         self.check('--desktop', empty, ok=False)
 
+    @unittest.skipUnless(os.name == 'nt', 'requires a Windows junction')
+    def test_desktop_junction_requires_verified_physical_path_only_for_desktop(self):
+        root = self.desktop('clean', [], payload=False)
+        link = root.parent.with_name('alias')
+        subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', link, root.parent], check=True, capture_output=True)
+        alias = link / root.name
+        result = self.check('--desktop', alias, ok=False)
+        self.assertEqual(result['reason'], 'desktop-path-reparse')
+        self.assertIn('--desktop', result['hint'])
+        self.assertIn('verified absolute physical directory', result['hint'])
+        self.check('--desktop', root)
+
+        self.library = alias / 'manifest.json'
+        self.assertEqual(self.check('--desktop', root, ok=False),
+                         dict(ok=False, reason='magpie-audit-unexpected-reparse'))
+
     def test_reparse_directory_does_not_prove_origin(self):
         root = self.desktop('linked', [BUNDLED], payload=False)
         link = root / 'skills' / NAME

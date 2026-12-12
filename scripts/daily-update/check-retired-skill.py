@@ -41,7 +41,12 @@ def skill_document(path):
 
 def desktop_bundled(root, name):
     require(root.parent.parent.name == 'skills-plugin', 'invalid-desktop-root')
-    rows = skill_document(root / 'manifest.json')['skills']
+    try:
+        rows = skill_document(root / 'manifest.json')['skills']
+    except delivery.DeliveryError as error:
+        if str(error) == 'magpie-audit-unexpected-reparse':
+            raise delivery.DeliveryError('desktop-path-reparse') from error
+        raise
     skill_id = 'bundled:' + name
     matches = [row for row in rows if row['name'].casefold() == name or row.get('skillId') == skill_id]
     skills = root / 'skills'
@@ -68,7 +73,8 @@ def check():
     parser = delivery.AuditParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--name', required=True)
     parser.add_argument('--library', required=True, type=Path)
-    parser.add_argument('--desktop', type=Path, action='append', default=[], help='实际 skills-plugin/<账号>/<安装> 目录，可重复')
+    parser.add_argument('--desktop', type=Path, action='append', default=[],
+                        help='传入经过核实的绝对实体目录 skills-plugin/<账号>/<安装>，路径不得经过 junction，可重复')
     parser.add_argument('--before', action='store_true', help='退役前仅读取当前登记的宿主')
     args = parser.parse_args()
     name = args.name
@@ -91,6 +97,8 @@ if __name__ == '__main__':
         result = check()
     except delivery.DeliveryError as error:
         result = dict(ok=False, reason=str(error))
+        if result['reason'] == 'desktop-path-reparse':
+            result['hint'] = 'Pass --desktop a verified absolute physical directory without junctions or other reparse points.'
     except (OSError, ValueError, RecursionError):
         result = dict(ok=False, reason='unreadable-or-invalid-evidence')
     print(json.dumps(result, separators=(',', ':')))
