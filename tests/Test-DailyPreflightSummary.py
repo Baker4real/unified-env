@@ -115,7 +115,7 @@ class PreflightSummaryTests(unittest.TestCase):
         self.assertTrue(result.stdout.endswith(b'\n'))
         self.assertNotIn(b'\r\n', result.stdout)
 
-    def test_execution_gate_verifies_unique_antigravity_executor_and_blocks_duplicates(self):
+    def test_execution_gate_verifies_unique_dsh_executor_and_blocks_duplicates(self):
         temp_root = 'D:/Codex/temp' if os.name == 'nt' else None
         with tempfile.TemporaryDirectory(dir=temp_root) as scratch:
             root = pathlib.Path(scratch)
@@ -129,14 +129,26 @@ class PreflightSummaryTests(unittest.TestCase):
             cfg_path = home / '.gemini/config/config.json'
             cfg_path.write_text(json.dumps({
                 'sidecars': {
-                    'codex-ecosystem-update': {'enabled': True},
+                    'codex-ecosystem-update': {'enabled': False},
                     'daily-inbox-digest': {'enabled': True},
                 }
             }), encoding='utf-8')
 
             dsh_sched = home / '.dsh/storages/schedule.json'
             dsh_sched.parent.mkdir(parents=True)
-            dsh_sched.write_text('{"unit":{"name":"schedule","version":2},"global":null,"tables":{"tasks":{}}}\n', encoding='utf-8')
+            task_id = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
+            active = {'status': 'active', 'target': {'kind': 'new'}, 'record': {
+                'id': task_id, 'kind': 'rrule', 'title': '更新全部 Skills 及相关组件',
+                'prompt': '读取 D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md 全文',
+            }}
+            unrelated_task = {'status': 'active', 'record': {'title': 'Daily Inbox'}}
+
+            def write_tasks(tasks):
+                dsh_sched.write_text(json.dumps({
+                    'unit': {'name': 'schedule', 'version': 2}, 'tables': {'tasks': tasks},
+                }), encoding='utf-8')
+
+            write_tasks({task_id: active, 'inbox': unrelated_task})
 
             codex_home = root / 'codex'
             (codex_home / 'sqlite').mkdir(parents=True)
@@ -194,18 +206,49 @@ class PreflightSummaryTests(unittest.TestCase):
             self.assertEqual(report['status'], 'unique-executor')
             self.assertEqual(report['antigravity']['duplicate_enabled'], [])
 
-            # Re-introducing the legacy DSH schedule must fail with duplicate-daily-update
-            dsh_sched.write_text(json.dumps({
-                'unit': {'name': 'schedule', 'version': 2},
-                'tables': {'tasks': {summary.KNOWN_DSH_SCHEDULE: {'status': 'active', 'record': {'title': '隔天更新'}}}}
-            }), encoding='utf-8')
-            dup = summary.execution_gate_summary(
-                home / '.gemini/config/sidecars', cfg_path, dsh_sched,
-                codex_home / 'sqlite/codex.db', codex_home / 'automations/codex/automation.toml',
-                zcode_db, 'Disabled',
-            )
-            self.assertFalse(dup['ok'])
-            self.assertEqual(dup['status'], 'duplicate-daily-update')
+            self.assertIs(report['antigravity']['enabled'], False)
+            self.assertEqual(report['dsh']['active_same_scope_count'], 1)
+            self.assertEqual(report['dsh']['executor_id'], task_id)
+
+            def assert_blocked():
+                result = summary.execution_gate_summary(
+                    home / '.gemini/config/sidecars', cfg_path, dsh_sched,
+                    codex_home / 'sqlite/codex.db', codex_home / 'automations/codex/automation.toml',
+                    zcode_db, 'Disabled',
+                )
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['status'], 'duplicate-daily-update')
+
+            for case, tasks in {
+                'missing': {},
+                'paused': {task_id: dict(active, status='paused')},
+                'other id': {'other': active},
+                'wrong prompt': {task_id: dict(active, record=dict(active['record'], prompt='other'))},
+                'wrong target': {task_id: dict(active, target={'kind': 'this_session'})},
+                'legacy': {task_id: active, summary.RETIRED_DSH_SCHEDULE: unrelated_task},
+                'duplicate': {task_id: active, 'clone': dict(active, record={'title': '隔天更新'})},
+                'renamed duplicate': {task_id: active, 'clone': dict(active, record={'title': active['record']['title']})},
+                'unknown clone status': {task_id: active, 'clone': {'record': {'title': '隔天更新'}}},
+                'invalid active record': {task_id: active, 'clone': {'status': 'active', 'record': None}},
+            }.items():
+                with self.subTest(case=case):
+                    write_tasks(tasks)
+                    assert_blocked()
+
+            write_tasks({task_id: active})
+            for state in ({'enabled': True}, {'enabled': 'false'}, {}):
+                with self.subTest(antigravity=state):
+                    cfg_path.write_text(json.dumps({'sidecars': {summary.KNOWN_AGY_SIDECAR: state}}), encoding='utf-8')
+                    assert_blocked()
+            cfg_path.write_text(json.dumps({'sidecars': {
+                summary.KNOWN_AGY_SIDECAR: {'enabled': False}, unrelated.name: {'enabled': True},
+            }}), encoding='utf-8')
+            (unrelated / 'sidecar.json').write_text('{"display_name":"更新 Codex 生态组件"}', encoding='utf-8')
+            assert_blocked()
+            cfg_path.write_text(json.dumps({'sidecars': {
+                summary.KNOWN_AGY_SIDECAR: {'enabled': False}, unrelated.name: {},
+            }}), encoding='utf-8')
+            assert_blocked()
 
 
 if __name__ == '__main__':

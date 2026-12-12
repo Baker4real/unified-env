@@ -18,7 +18,10 @@ $processes = @(
 $library = [ordered]@{
     status = 'missing'
     active_skill_count = 0
+    system_skill_count = $null
     registered_skill_count = 0
+    duplicate_registrations = @()
+    stale_registrations = @()
     missing_in_library = @()
     broken_library_links = @()
     applied_hosts = @()
@@ -43,11 +46,12 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
         }
         # Project only skill names and applied host keys; never inspect mcp credentials.
         $registeredSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $duplicates = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($entry in @($skillsProp.Value)) {
             if ($null -eq $entry) { throw 'Null skill entry.' }
             $entryName = [string]($entry.PSObject.Properties['name']?.Value)
             if ([string]::IsNullOrWhiteSpace($entryName)) { throw 'Skill entry missing name.' }
-            [void]$registeredSet.Add($entryName)
+            if (-not $registeredSet.Add($entryName)) { [void]$duplicates.Add($entryName) }
         }
 
         $appliedProp = $doc.PSObject.Properties['applied']
@@ -69,6 +73,14 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
                 Sort-Object
         )
 
+        # System skills come from their host, not the Magpie registration set.
+        $systemRoot = Join-Path $ActiveRoot '.system'
+        $library.system_skill_count = @(if (Test-Path -LiteralPath $systemRoot -PathType Container) {
+            Get-ChildItem -LiteralPath $systemRoot -Directory -Force | Where-Object {
+                Test-Path -LiteralPath (Join-Path $_.FullName 'SKILL.md') -PathType Leaf
+            }
+        }).Count
+        $stale = @($registeredSet | Where-Object { $_ -notin $activeNames } | Sort-Object)
         $missingInLib = @(foreach ($skillName in $activeNames) {
             if (-not $registeredSet.Contains($skillName)) { $skillName }
         })
@@ -86,10 +98,14 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
 
         $library.active_skill_count = $activeNames.Count
         $library.registered_skill_count = $registeredSet.Count
+        $library.duplicate_registrations = @($duplicates | Sort-Object | Select-Object -First 20)
+        $library.stale_registrations = @($stale | Select-Object -First 20)
         $library.missing_in_library = @($missingInLib | Select-Object -First 20)
         $library.broken_library_links = @($brokenLinks | Select-Object -First 20)
         $library.applied_hosts = $appliedHosts
-        $library.status = if ($missingInLib.Count -eq 0 -and $brokenLinks.Count -eq 0) { 'ok' } else { 'drift' }
+        $library.status = if ($missingInLib.Count + $brokenLinks.Count + $duplicates.Count + $stale.Count -eq 0) {
+            'ok'
+        } else { 'drift' }
     } catch {
         $library.status = 'unreadable-or-invalid'
     }

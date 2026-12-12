@@ -2,6 +2,7 @@
 import hashlib
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -167,6 +168,33 @@ class StepTests(unittest.TestCase):
                     equals={'ok': True, 'sha256': hashlib.sha256(value.encode('utf-8')).hexdigest()})
                 self.assertFalse(marker.exists(), 'parameter text ran as a command')
                 self.assertEqual(process.returncode, 0, receipt)
+
+    def test_magpie_counts_system_skills_separately_and_flags_duplicate_or_stale_entries(self):
+        active = self.root / 'active'
+        library = self.root / 'library'
+        config = self.root / 'library.json'
+        for path in (active / 'shared', active / '.system' / 'builtin', library / 'shared', library / 'stale'):
+            path.mkdir(parents=True)
+            (path / 'SKILL.md').write_text('fixture', encoding='utf-8')
+
+        def probe(names):
+            config.write_text(json.dumps({'skills': [{'name': name} for name in names]}), encoding='utf-8')
+            result = subprocess.run([
+                shutil.which('pwsh'), '-NoProfile', '-File', str(ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'),
+                '-LibraryPath', str(config), '-LibrarySkillsDir', str(library), '-ActiveRoot', str(active),
+            ], capture_output=True, check=True)
+            return json.loads(result.stdout)['library']
+
+        clean = probe(['shared'])
+        self.assertEqual(clean['status'], 'ok')
+        self.assertEqual(clean['active_skill_count'], 1)
+        self.assertEqual(clean['system_skill_count'], 1)
+        for names, field in [(['shared', 'shared'], 'duplicate_registrations'),
+                             (['shared', 'stale'], 'stale_registrations')]:
+            with self.subTest(names=names):
+                drift = probe(names)
+                self.assertEqual(drift['status'], 'drift')
+                self.assertEqual(drift[field], [names[-1]])
 
     @unittest.skipUnless(HOST_CHECKED.is_file(), 'host-installed Invoke-CheckedPowerShell is unavailable on CI')
     def test_magpie_skill_library_state_missing_drift_and_ok(self):

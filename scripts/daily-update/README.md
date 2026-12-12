@@ -185,12 +185,12 @@ python scripts/daily-update/daily-update-step.py run --spec <outDir>/magpie-libr
 spec 示例（参数为字典，bool/int/string 保留类型，不放秘密）：
 
 ~~~json
-{"command_id":"magpie-library-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-MagpieSkillLibraryState.ps1","parameters":{},"required_fields":["process_query_ok","running","processes","library.status"],"equals":{"process_query_ok":true},"timeout_seconds":60}
+{"command_id":"magpie-library-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-MagpieSkillLibraryState.ps1","parameters":{},"required_fields":["process_query_ok","running","processes","library.status","library.active_skill_count","library.system_skill_count"],"equals":{"process_query_ok":true,"library.status":"ok"},"timeout_seconds":60}
 ~~~
 
 原生 JSON 命令改为 `kind=native` 和 `argv` 字符串数组，例如 runtime-health.py；不与 powershell 的 script/parameters 混用。required_fields 只检查非 null 存在性，false/0 合法；equals 逐字段严格比较类型和值，`ok=false` 不会匹配 true。输出非空且单份 JSON、退出码 0、字段与谓词全部通过才记 ok。字段可用点分路径。receipt 只留 command_id、spec/输出哈希、字节数、退出码、超时和合同结果，不保存命令、原始 stdout/stderr 或配置内容；原始错误需要另走脱敏证据入口。新建收据拒绝覆盖，重试另取文件名，汇总不得把失败收据改成成功。receipt 必须与 spec 推导出的当次 run 一致，跨 run 在执行命令前拒绝；spec 位于其他位置时用 `--run-directory` 显式绑定。此入口只用于同步验收，不负责后台服务生命周期。
 
-Magpie Library 探针只投影 `library.json` 的 `skills[].name` 与 `applied` 宿主名（不读取 `mcp` 凭据段），核对现役技能登记覆盖率与 `library/skills` 链接可读性，并列出 `magpie`/`magpie-bun` 进程状态；`missing`/`drift`/`unreadable-or-invalid` 原样报告，业务要求零漂移时在 equals 增加 `library.status="ok"`。单步测试中的三项宿主 wrapper 用例在未安装该入口的 CI 上会显式 skip 并注明原因，其余用例照常运行；本机整组运行应无 skip。
+`Get-MagpieSkillLibraryState.ps1` 只投影技能名和已应用宿主名。`library.active_skill_count` 是顶层共享数，`system_skill_count` 是同根 `.system` 下有入口的技能数，未能读取时为 null。系统技能不要求在 Magpie 登记。缺项、断链、重复登记和多余登记分别见 `missing_in_library`、`broken_library_links`、`duplicate_registrations`、`stale_registrations`（每类最多 20 项），任一非空即 `drift`。先核对多余项的来源，不据此自动删除。`ok` 不证明跨宿主覆盖：另查账本 `sources`、`unresolved`、独立安装与插件清单；按来源去重，本地保留项不重复相加。读取失败或漂移须保留失败证据。宿主 wrapper 在未安装入口的 CI 上显式 skip，独立探针测试照常运行。
 
 ## 10. 恢复索引（定位后复用现有 reader）
 
@@ -214,7 +214,15 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 ## 有界导航、唯一执行面、工作树与代理摘要
 
-开始日更时只投影目标模块，不全文读取 manifest。唯一执行面由 `execution-gate` 统一只读核验 Antigravity `codex-ecosystem-update`（已启用且无其他启用的同类日更 sidecar）、DSH `schedule.json` 旧任务已删除且无同类活动任务、Codex 数据库/TOML 为 `PAUSED`、ZCode `automations` 为 0 以及 Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled`。代理端口从现场 loopback（`127.0.0.1`/`::1`）及本机通配（`0.0.0.0`/`::`，兼容 Clash Verge `allow-lan`）LISTENING 与配置取证，并将选中/配置端口置顶保留在窗口内；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用 `pwsh -NoProfile -File D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1 -Proxy $PROXY` 验证真实 HTTP 204（脚本经 `[Console]::Out` 输出 JSON，用 `-File` 捕获 stdout）。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`（`Check` 模式不传仅限 `Restore` 的 `-EvidencePath`）。
+开始日更时只投影目标模块，不全文读取 manifest。`execution-gate` 只读核验以下条件，只有 `ok=true` 且 `status="unique-executor"` 才继续：
+
+- DSH `schedule.json` 中 `ACTIVE_DSH_SCHEDULE` 是唯一活动的同类任务，每次新建会话并引用受管提示词；`RETIRED_DSH_SCHEDULE` 已删除。两项 ID 定义在 `preflight-summary.py`，重建调度时须核实新 ID 并同步检查和测试。
+- Antigravity 的 `codex-ecosystem-update` 定义保留，`~/.gemini/config/config.json` 中该项 `enabled` 明确为 `false`，无其他已启用的同类 sidecar。
+- Codex 数据库与 TOML 为 `PAUSED` 或已移除，ZCode `automations` 为空，Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled` 或已移除。
+
+切换或改名时先用 `schedule_view` 回读 ID、完整引导、时区、下次触发时间与目标会话，再核对原任务开关和原调度进程。`execution-gate` 校验本地配置，不证明后台进程已退出或定时更新已跑完。同类任务状态无法判定时检查 `antigravity.unknown_same_scope` 与 `dsh.unverified_count`；未知不能按停用处理。新会话的起始目录可以与业务目录不同，引导必须先切换目录再加载本项目规则。变更调度使用宿主工具，不直接写运行中的调度存储。
+
+代理端口从现场 loopback（`127.0.0.1`/`::1`）及本机通配（`0.0.0.0`/`::`，兼容 Clash Verge `allow-lan`）LISTENING 与配置取证，并将选中/配置端口置顶保留在窗口内；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用 `pwsh -NoProfile -File D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1 -Proxy $PROXY` 验证真实 HTTP 204（脚本经 `[Console]::Out` 输出 JSON，用 `-File` 捕获 stdout）。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`（`Check` 模式不传仅限 `Restore` 的 `-EvidencePath`）。
 
 ~~~powershell
 python scripts/daily-update/preflight-summary.py module --id workstation-operations
