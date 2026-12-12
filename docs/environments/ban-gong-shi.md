@@ -62,7 +62,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 ## 办公网、v2rayN 与 Tailscale
 
-2026-08-21 办公室订阅故障处置、2026-08-22 01:23 从家里经正式 SSH 的只读复核，以及 2026-10-19 的 v2rayN 升级、新界订阅与 OpenAI 分组改造（23:17 经正式 SSH 回读）。连接方向、identity 与 known-hosts 以 `D:\Codex\.codex\docs\agent-guidance\ssh-mesh.md` 为准；本文只记办公室本机事实。
+复查代理自恢复、任务回执或高峰采样，先看[提权看门狗](#提权看门狗)。连接方向、身份和主机校验以 `D:\Codex\.codex\docs\agent-guidance\ssh-mesh.md` 为准。历史部署包里的验收脚本可能写入网卡设置，不能用作只读巡检。
 
 ### 办公网
 
@@ -83,7 +83,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - OpenAI 组按备注正则从新界订阅选成员，正则在 `D:\Codex\.codex\tools\office-v2rayn\openai-filter.txt`：排除香港（保留“香港中转”到其他地区的线路）、澳门、中国大陆、俄罗斯、白俄、伊朗、朝鲜、叙利亚、古巴、委内瑞拉，以及 IPv6、剩余/到期/订阅更新、故障、“将在…恢复”条目。2026-10-19 结果：120 条中 72 条入组（AnyTLS 19、Trojan 11、VLESS 42），选中 `China Taiwan B02`，`chatgpt.com/cdn-cgi/trace` 为 `loc=TW`。
 - 探测间隔由 v2rayN 写死：sing-box urltest 用默认 3 分钟、50 ms 容差、`www.gstatic.com/generate_204`（Xray leastPing 同为 3 分钟）。改成 5 分钟只能改 v2rayN 本身。
 - 2026-10-19 23:17 的一轮探测：72 个成员中 64 个有成功延迟，最快约 148 ms，8 个没有成功记录。其中包括非 `*.nwncd.com` 的直连节点，所以“激活节点必须是香港/台湾中转”已不是当前事实。出口封锁会变，改由分组自动择优，不再手工固定节点。
-- 这台 Wi-Fi 没有 IPv6，IPv6-only 节点会让“通过代理更新”秒死；OpenAI 组已按正则排除这些节点。
+- 这台电脑使用有线网，物理接口没有可用公网 IPv6；OpenAI 组排除 IPv6-only 节点。
 - 订阅 `新界`（SubItem Id `5419959239927671091`，原名 `import_sub`）指向 `6691fe61.neworld.digital`，完整链接只存 v2rayN 数据库。原 `blogzone.me` 链接约自 10-10 起返回 404，此后节点列表一直没刷新。`AutoUpdateInterval=1440`，另由 03:00 任务强制刷新；订阅更新不会删除 `IsSub=0` 的策略组。
 - 策略组 `办公室 - 自动最低延迟`（`office-auto-lowest-latency`，Xray，2026-10-12 建）：2026-10-19 改造时未激活、未改；2026-11-13 回读时它是激活条目，见本节末条。
 - 计划任务 `Codex Office v2rayN Autostart`：Highest + Interactive，启动 `D:\v2rayN-windows-64\v2rayN.exe`。进程不退出时 `LastTaskResult=267009`（`SCHED_S_TASK_RUNNING`）表示任务仍在跑，不是失败。维护脚本都经它重启 v2rayN。
@@ -111,9 +111,19 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 ### 提权看门狗
 
-- 计划任务 `Codex Office Proxy FailSafe`：脚本 `D:\Codex\.codex\tools\office-v2rayn\Ensure-ProxyFailSafe.ps1`。UU 远程会话是中完整性，杀不掉提权的 v2rayN，也写不了 HKLM；一次性提权修复要借用该任务写入自解除块，跑完还原原件。
-- 2026-10-22 回读时该任务主体曾缺 `RunLevel`（即 LeastPrivilege）；2026-12-08 已将其 XML 主体升级为 `RunLevel=HighestAvailable`（保留 `hidden-console-launcher.py` 隐藏启动），并经哨兵值实测确认 2 秒内成功提权写入 `HKLM` 环境变量。
-- 每 5 分钟检查一次：`10808` 在听时按需幂等写入 Machine 级 `HTTP_PROXY`、`HTTPS_PROXY`（`http://127.0.0.1:10808`）与 `NO_PROXY`（`localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,.local,.ts.net`），并在系统代理开启时确保 WinInet `ProxyOverride` 包含 `100.*;*.ts.net;[::1]`；不在听时清掉指向 `10808` 的 HKCU 系统代理及 Machine/User 代理环境变量。它不会拉起 v2rayN 或核心。
+从本仓库根经受管入口只读核对，指定本次独立的本地证据文件。外层 `status=ok` 仅证明读取成功，还要检查内层 `status`、`lastProbe` 与 `peak.status`。
+
+```powershell
+$out = "D:/agents/run-evidence/office-network-check/$([guid]::NewGuid())/health.out.txt"
+$run = & D:/Codex/.codex/scripts/Invoke-RemoteStep.ps1 -Target office -ScriptPath ./scripts/Get-OfficeNetworkHealth.ps1 -OutputPath $out -IncludeOutput | ConvertFrom-Json
+if ($run.status -ne "ok" -or $run.outputTruncated) { throw "Office read failed" }
+$run.output | ConvertFrom-Json
+```
+
+- `Codex Office Proxy FailSafe` 在管理员已登录时每 5 分钟运行一次。`Ensure-ProxyFailSafe.ps1` 先检查联网，再按本机代理是否监听维护 Machine 代理变量和 WinInet 例外，未监听时清掉指向本机代理的失效设置。`healthy` 只表示最近一轮代理探测成功；退出码为零、旧回执或仅端口在听均不足以证明当前联网。
+- 自 2026-12-12 起，两个代理站点都无 HTTP 响应且国内直连正常，须连续三轮才考虑恢复。持有维护锁后再次核验网络、会话与进程身份，通过原自启任务恢复并复查。每 24 小时最多两次，间隔至少 30 分钟。01:50 至 03:35 跳过主动检查，旧回执可能显示 `stale`。手动停用前先在办公室 `D:\agents\run-evidence\office-guard-1212\` 放置 `pause` 标记，保留原有变量清理。
+- 2026-12-14 09:30 至 10:30（东八区）为一次性高峰采样，须保持已登录、不休眠。`pending` / `collecting` 表示未开始 / 进行中；结束后按 12 个不同的五分钟时段判定 `complete`、`partial` 或 `missing`。`complete` 只说明覆盖完整。分开看 `missed`（Ping 未响应数）和 `webFailures`（任一网页结果异常的时段数）；TCP 重传参考值用 `tcpResent / tcpSent`，发送数为零时不计算。
+- 部署及回滚证据：家里 `D:\agents\run-evidence\office-health-20261212-1828\RESULT.md`。原任务手动及自然触发均通过，故障恢复仅做过隔离模拟。办公室 `office-v2rayn\health-1212\Rollback.ps1` 无参数仅校验回退条件，实际回退须另获授权。
 
 ### 回滚材料（办公室本机）
 
@@ -126,7 +136,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 | 触发 | 先做 | 仍失败 |
 |---|---|---|
-| 10808 未监听，或 v2rayN/核心（sing-box 或 xray）不在 | 看 Autostart 与 FailSafe 任务状态；需要提权则走 FailSafe 脚本通道 | 按 ssh-mesh 用 UU 做 bootstrap/救援，不改正式 SSH 密钥 |
+| 10808 未监听，或客户端、核心不在 | 检查登录状态、维护窗口、暂停标记及最近恢复结果 | 正式连接不可用时按 ssh-mesh 的救援边界处理 |
 | Tailscale 在线但 SSH 失败 | 复核 sshd 与 TCP 22 | 同上 |
 | 10808 在听但代理不通 | sing-box 核心时看 Clash API `127.0.0.1:10813` 中 `proxy-auto` 的当前选择与成员延迟（2026-11-13 在跑的 xray 没开这个端口，见「v2rayN」末条）；再看 `office-v2rayn-maint\*-last.json` | 中转入口会轮换；全面超时先等几分钟再改配置 |
 | 02:00/03:00 任务后不通 | 读 `app-update-last.json` / `sub-update-last.json` 的 `result` 与日志；脚本失败时会自动回滚 | 用上一节的回滚材料手工恢复 |
@@ -156,7 +166,7 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - 接收目录是 `HKEY_USERS\<Administrator SID>\Software\KONICA MINOLTA\KMFTP` 的 `RootFolder`，现为 `D:\Users\Administrator\Desktop\扫描文件`。7-09 迁移删掉了 C 盘的 `扫描文件` 目录，它却一直指着那里，直到 10-26 才改正。改值的写法见 `ssh-mesh.md`「远端脚本的写法」；改前的值和回滚方法见家里 `D:\agents\run-evidence\office-printer-diag\20261026\fix-kmftp.out.txt` 的 `rollback` 字段。
 - `KMFtp.exe` 必须跑在 Administrator 的交互会话里。公共启动文件夹的 `FTP Utility.lnk` 负责登录自启（StartupApproved 为启用），桌面另有同名快捷方式供现场手动启动。本机没配自动登录，重启后要有人登录才会接收：10-26 23:04 重启、10-27 00:14 登录后，它 00:15:43 自启并监听 21。从家里远程启动用 `ssh-mesh.md` 的临时计划任务做法。
 - 核对扫描是否到达：除了列接收目录，还要看 `D:\$Recycle.Bin\<SID>\` 的 `$I` 记录（原路径与删除时间）和 Administrator「最近使用」里的 `SKM_*.pdf.lnk`。10-27 的测试件 08:36:58 收到，现场 08:37:08 打开，08:37:24 连同两个三月的旧 PDF 一起删进了回收站；只看目录会误报“没收到”。
-- 本机以太网地址由 DHCP 分配。复印机若按 IP 记着这台电脑，地址一变扫描就送不到；路由器上的 DHCP 保留尚未做（as of 2026-10-27）。
+- 2026-12-12 确认电脑仍用 DHCP。当前租约不能证明服务器已保留地址；由网管确认绑定，续租后核对地址并试扫。申请材料仅保留在本地，不在电脑上强设静态地址。
 
 ## Magpie 与 DeepSeek Harness
 

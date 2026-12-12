@@ -393,6 +393,7 @@
         "scripts/lib/SafeCleanupJob.ps1",
         "scripts/Measure-CodexSafeTreeDeleteHistory.ps1",
         "scripts/Get-CodexSafeTreeDeleteQuietWindow.ps1",
+        "scripts/Get-OfficeNetworkHealth.ps1",
         "scripts/lib/CodexHookHandleBoundIO.cs",
         "scripts/lib/CodexHostSafety.ps1",
         "scripts/lib/CodexUserEnvironmentTransaction.cs",
@@ -408,6 +409,8 @@
         "files": [
           "docs/handoffs/20260902T164751Z-safe-tree-delete-status-slow-path.md",
           "tests/Test-AntigravityDesktopContracts.ps1",
+          "tests/Test-OfficeNetworkHealth.ps1",
+          "scripts/Get-OfficeNetworkHealth.ps1",
           "docs/env-governance/host-diagnostics.md",
           "docs/env-governance/wechat-devtools-update-diagnostics.md",
           "docs/env-governance/gui-session.md",
@@ -599,6 +602,7 @@
         },
         "fixture": {
           "powershell": [
+            "tests/Test-OfficeNetworkHealth.ps1",
             "tests/Test-CodexSafeTreeDelete.ps1",
             "tests/Test-CodexSafeTreeDeleteModeDispatch.ps1",
             "tests/Test-CodexSafeTreeDeleteQuietWindow.ps1",
