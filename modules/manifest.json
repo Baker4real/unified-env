@@ -380,6 +380,7 @@
         "managed/host-diagnostics/Invoke-RemotePython.ps1",
         "managed/host-diagnostics/codex_diagnostics.py",
         "managed/host-diagnostics/Invoke-UuTerminalCommand.ps1",
+        "managed/host-diagnostics/Get-TailscaleMeshDiagnostic.ps1",
         "managed/host-diagnostics/Get-WeChatDevToolsUpdateDiagnostic.ps1",
         "managed/host-diagnostics/RemoteOperations.psm1",
         "managed/host-diagnostics/Get-SafeTreeDeleteCapability.ps1",
@@ -593,6 +594,7 @@
             "tests/Test-LoopbackProxy.ps1",
             "tests/Test-RemoteProcesses.ps1",
             "tests/Test-StudyLink.ps1",
+            "tests/Test-TailscaleMeshDiagnostic.ps1",
             "tests/Test-WeChatDevToolsUpdateDiagnostic.ps1",
             "tests/Test-GitHubReleaseAsset.ps1",
             "tests/Test-UuMarkerReader.ps1"

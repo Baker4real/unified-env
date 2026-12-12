@@ -40,7 +40,8 @@ intent: 定义诊断工具的源码归属、部署闭包、输出边界和验收
 | `Invoke-UuTerminalCommand.ps1`、`Read-StudyUuMarker.ps1` | UU 新建唯一会话；每条命令以退出码 0 结束才写唯一 marker，核对通过才允许下一条。缺少 reader、marker 超时（含命令失败）、传输失败或清理不完整均闭锁；marker 只证明命令成功退出，不证明业务效果。reader 经同目录 RemoteStep 走 SSH 回读，路径、哈希和 runId 以 Base64 嵌入；SSH 不可用时回读失败、序列闭锁。 |
 | `RemoteOperations.psm1` | 提供 UU marker 序列、路径规范化进程停止和链路预检的公共函数；停止前先核对全部同名进程的路径，任何一个不符都不停止。进程已消失可忽略停止竞态，仍存活则失败。 |
 | `Get-SafeTreeDeleteCapability.ps1` | 只读解析同目录 safe-delete 的 Mode AST（shim 委托时读被委托的实现及现役共享 dispatcher）、CapabilityRoot 需求、结果格式与回收工具可用性。返回支持 mode 的 requiredParameters/confirms、batchGroupingKey=policyEntryId、listArgumentSeparator=:: 与 lowercase-hex-sha256 调用合同；不据此生成授权。支持 `Check` 时放行与否、CapabilityRoot 和拒绝原因原样取自 `Check`；没有 `Check` 的旧版只列出 root 包含目标的 policy 条目作为 `capabilityRootCandidates`，报 `check-unavailable`。不执行 Plan/Apply/Purge。 |
-| `Test-StudyLink.ps1` | 一次 `--c 1 --timeout 3s` Tailscale ping 失败即停止，不进入 SSH；成功后才经同目录 RemoteStep 做严格身份预检，并区分 relay/direct。默认 ping 自习室在 Tailscale 登记的设备名 `zi-xi-shi`，`-TargetHost` 可改。 |
+| `Test-StudyLink.ps1` | 一次 `--c 1 --timeout 3s` Tailscale ping 无 pong 即停止，不进入 SSH；已有 pong 才经同目录 RemoteStep 做严格身份预检。DERP pong 即使 exit 1 也按 relay 处理，`transportExitCode` 与 `directEstablished` 单独报告。默认 ping 自习室在 Tailscale 登记的设备名 `zi-xi-shi`，`-TargetHost` 可改。 |
+| `Get-TailscaleMeshDiagnostic.ps1` | 有界只读聚合办公室与自习室的 Tailscale pong、最近握手、服务代理和 daemon 错误，供 ssh-mesh 的双端故障定位使用；严格 SSH 仍由 `Invoke-RemoteStep.ps1` 独立验收，不以单个 exit code 或 `directEstablished` 代替 relay / SSH 判读。 |
 | `Get-GitHubReleaseAsset.ps1` | 用 `gh api --jq` 只投影指定 release 资产的名称、大小、digest 和 URL，避免整份 release JSON 进入上下文。 |
 
 参数与返回结构以各脚本帮助/源码为准。活动日志不是原子快照；命名模式脱敏不保证发现任意秘密，仍要缩小敏感来源与字段范围。需要复核某条失败时保留来源、行窗口和退出码，不输出完整日志。
