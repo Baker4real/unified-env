@@ -323,7 +323,34 @@ function applyWslLayer(origSource, stageDir) {
 // Layer 2: desktop-zhcn (3.0.8)
 // ---------------------------------------------------------------------------
 
-async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, origLoadingOverlay, stateRoot, postQuitHookPath, stageDir }) {
+const LANGUAGE_URLS = ['https://127.0.0.1:*/main.js', 'http://127.0.0.1:*/main.js'];
+
+function languageRedirect(urls) {
+  return `    electron_1.session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['${urls.join("', '")}'] },
+        (_details, callback) => {
+            callback({ redirectURL: 'agy-zhcn://bundle/main.js' });
+        }
+    );`;
+}
+
+const VENDOR_REDIRECT = languageRedirect([LANGUAGE_URLS[0]]);
+const MANAGED_REDIRECT = languageRedirect(LANGUAGE_URLS);
+
+function languageLoaderIssue(scheme, constants, allowLegacy = false) {
+  const source = `\n${scheme}\n`;
+  const legacy = allowLegacy && source.includes(`\n${VENDOR_REDIRECT}\n`);
+  if (countOccurrences(scheme, '.onBeforeRequest') !== 1 || !(legacy || source.includes(`\n${MANAGED_REDIRECT}\n`))) {
+    return 'Unexpected desktop-zhcn onBeforeRequest registration';
+  }
+  const assignments = constants?.match(/^exports\.WINDOW_ORIGIN\b.*$/gm) ?? [];
+  const origin = assignments.length === 1 && /^exports\.WINDOW_ORIGIN = '([^']+)';$/.exec(assignments[0])?.[1];
+  const urls = legacy ? [LANGUAGE_URLS[0]] : LANGUAGE_URLS;
+  if (!origin || !urls.includes(`${origin}:*/main.js`)) return 'Desktop-zhcn redirect does not cover WINDOW_ORIGIN';
+  return null;
+}
+
+async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, origLoadingOverlay, constants, stateRoot, postQuitHookPath, stageDir }) {
   const fromLib = (name) => import(pathToFileURL(path.join(ZHCN_LIB_DIR, name)).href);
   const prevPack = process.env.AGY_LANGUAGE_PACK;
   const prevState = process.env.AGY_ZHCN_STATE_DIR;
@@ -352,7 +379,7 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
     }
 
     const versionStateDir = toPosix(path.join(stateRoot, `language-${hostVersion}`));
-    let patchedScheme = patchCustomSchemeSource(origCustomScheme);
+    let patchedScheme = replaceUniqueAnchor(patchCustomSchemeSource(origCustomScheme), VENDOR_REDIRECT, MANAGED_REDIRECT, 'desktop-zhcn onBeforeRequest');
 
     const defaultStateLiteral = '"D:/Codex/tools/antigravity-addons/state/language"';
     if (countOccurrences(patchedScheme, defaultStateLiteral) !== 1) {
@@ -371,8 +398,10 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       patchedScheme = patchedScheme.replace(willQuitAnchor, () => willQuitGuarded);
     }
 
-    if (!patchedScheme.includes('agy-zhcn://bundle/main.js') || !patchedScheme.includes('onlineTranslate: false, titleWriteBack: false')) {
-      throw new Error('Patched customScheme.js missing expected loader or offline defaults');
+    const issue = languageLoaderIssue(patchedScheme, constants);
+    if (issue) throw new Error(issue);
+    if (!patchedScheme.includes('onlineTranslate: false, titleWriteBack: false')) {
+      throw new Error('Patched customScheme.js missing offline defaults');
     }
     verifyNodeSyntax(patchedScheme, stageDir, 'dist/customScheme.js');
 
@@ -1740,6 +1769,7 @@ async function inspectLive(opts) {
   const langUiExists = fs.existsSync(langUiPath);
 
   let state = 'needs-reconcile';
+  let languageIssue;
   const pendingTargetSha = pending ? (pending.replaceTargetSha256 || pending.officialSha256) : null;
   if (
     pending &&
@@ -1749,8 +1779,25 @@ async function inspectLive(opts) {
     pending.reconcilerSha256 === reconcilerSha256
   ) {
     state = 'pending-ready';
-  } else if (active && active.combinedSha256 === currentAsarSha && active.languageServerSha256 === lsSha && (!markers.includes('desktop-zhcn') || langUiExists)) {
-    state = 'up-to-date';
+  } else if (active && active.combinedSha256 === currentAsarSha && active.languageServerSha256 === lsSha) {
+    if (entries.has('dist/customScheme.js') || entries.has('dist/constants.js')) {
+      if (!markers.includes('desktop-zhcn') || active.layers?.language?.status === 'skipped') {
+        languageIssue = active.layers?.language?.reason || 'Desktop-zhcn loader missing';
+      } else if (!langUiExists) {
+        languageIssue = 'Localized UI bundle missing';
+      } else {
+        const scheme = getAsarMember(body, entries.get('dist/customScheme.js')).toString('utf8');
+        const constants = entries.get('dist/constants.js');
+        languageIssue = languageLoaderIssue(scheme,
+          constants && !constants.unpacked ? getAsarMember(body, constants).toString('utf8') : null, true);
+        const expected = active.layers?.language?.uiSha256;
+        if (!languageIssue && active.layers?.language?.status === 'applied') {
+          const actual = await sha256File(langUiPath).catch(() => null);
+          if (!actual || actual !== expected) languageIssue = 'Localized UI bundle SHA-256 unavailable or mismatched';
+        }
+      }
+    }
+    state = languageIssue ? 'language-degraded' : 'up-to-date';
   } else if (markers.length > 0) {
     state = 'already-patched-untracked';
   }
@@ -1764,6 +1811,7 @@ async function inspectLive(opts) {
     languageServerSha256: lsSha,
     markers,
     langUiExists,
+    languageIssue,
     activeBuild: active,
     pendingApply: pending && pendingAsarExists ? pending : null,
     asarBuf,
@@ -1793,8 +1841,8 @@ async function cmdAdopt(opts) {
 async function cmdReconcile(opts) {
   const info = await inspectLive(opts);
   if (!opts.fromBackup) {
-    if (info.state === 'up-to-date') {
-      return { status: 'up-to-date', version: info.version, combinedSha256: info.currentAsarSha, markers: info.markers };
+    if (info.state === 'up-to-date' || info.state === 'language-degraded') {
+      return { status: info.state, version: info.version, combinedSha256: info.currentAsarSha, markers: info.markers, languageIssue: info.languageIssue };
     }
     if (info.state === 'pending-ready' && opts.apply && !opts.stageOnly && !opts.dryRun) {
       const pendingPath = path.join(opts.stateRoot, 'pending-app.asar');
@@ -1909,6 +1957,7 @@ async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntri
         hostVersion: info.version,
         origCustomScheme: origScheme,
         origLoadingOverlay: origOverlay,
+        constants: readTextMember('dist/constants.js'),
         stateRoot: opts.stateRoot,
         postQuitHookPath,
         stageDir: workDir,
@@ -2111,6 +2160,7 @@ async function main() {
       languageServerSha256: info.languageServerSha256,
       markers: info.markers,
       langUiExists: info.langUiExists,
+      languageIssue: info.languageIssue,
       hasPending: Boolean(info.pendingApply),
     };
   } else if (opts.command === 'adopt') {

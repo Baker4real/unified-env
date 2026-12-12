@@ -1,6 +1,9 @@
 #Requires -Version 7.5
 [CmdletBinding()]
-param()
+param(
+    [switch]$LanguageOnly,
+    [ValidateRange(0, 10)][int]$WaitSeconds = 0
+)
 
 function Get-AntigravityInstalledReadback {
     param([object[]]$Nodes, [string]$ConfigDirectory, [string[]]$ExpectedSkills)
@@ -157,25 +160,88 @@ function Read-AntigravityInstalledView([IntPtr]$Window, [int]$ProcessId, [string
     if ($root.Current.ProcessId -ne $ProcessId) { throw 'Automation window identity changed.' }
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
-    $ErrorActionPreference = 'Stop'
-    $process = $null
+function Get-AntigravityLanguageReadback($Elements) {
+    $zh = [string[]]@('设置','项目','新建对话','插件','自动化','搜索对话','添加上下文')
+    $en = [string[]]@('Settings','Projects','New Conversation','Plugins','Automations','Search Conversations','Add Context')
+    $labels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($element in $Elements) {
+        $item = $element.Cached
+        if ($item.IsOffscreen -ne $false -or $item.ControlType -ne [Windows.Automation.ControlType]::Button) { continue }
+        if ($zh.Contains($item.Name) -or $en.Contains($item.Name)) { [void]$labels.Add($item.Name) }
+    }
+
+    # Settings and Projects identify the main view; any contrary marker rules out a single language.
+    if ($labels.Overlaps($zh) -and $labels.Overlaps($en)) {
+        return [pscustomobject]@{status='not-verified'; reason='mixed-ui'; language='mixed'}
+    }
+    if ($labels.Contains('设置') -and $labels.Contains('项目')) {
+        return [pscustomobject]@{status='verified'; reason=$null; language='zh-CN'}
+    }
+    if ($labels.Contains('Settings') -and $labels.Contains('Projects')) {
+        return [pscustomobject]@{status='not-verified'; reason='english-ui'; language='en'}
+    }
+    [pscustomobject]@{status='not-verified'; reason='language-inconclusive'; language='unknown'}
+}
+
+function Read-AntigravityLanguageView([IntPtr]$Window, [int]$ProcessId) {
+    $null = Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $root = [Windows.Automation.AutomationElement]::FromHandle($Window)
+    if ($root.Current.ProcessId -ne $ProcessId) { throw 'Automation window identity changed.' }
+    $type = [Windows.Automation.AutomationElement]::ControlTypeProperty
+    $offscreen = [Windows.Automation.AutomationElement]::IsOffscreenProperty
+    $filter = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($type, [Windows.Automation.ControlType]::Button),
+        [Windows.Automation.PropertyCondition]::new($offscreen, $false))
+    $cache = [Windows.Automation.CacheRequest]::new()
+    $cache.Add($type)
+    $cache.Add($offscreen)
+    $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
+    $cache.AutomationElementMode = [Windows.Automation.AutomationElementMode]::None
+    $scope = $cache.Activate()
+    try { $buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) }
+    finally { $scope.Dispose() }
+    if ($root.Current.ProcessId -ne $ProcessId) { throw 'Automation window identity changed.' }
+    $buttons
+}
+
+function Find-AntigravityMainFrame([int]$ProcessId) {
+    [HostDiagnostics.AntigravityDesktopFrame]::Find($ProcessId)
+}
+
+function Get-AntigravityLanguageWindowReport([int]$ProcessId) {
+    $frames = @(Find-AntigravityMainFrame $ProcessId)
+    if ($frames.Count -eq 1) {
+        $frame = $frames[0]
+        $buttons = @(Read-AntigravityLanguageView $frame.Handle $ProcessId)
+        $frames = @(Find-AntigravityMainFrame $ProcessId)
+        if ($frames.Count -eq 1 -and $frame.Matches($frames[0])) {
+            return Get-AntigravityLanguageReadback $buttons
+        }
+    }
+    $reason = if ($frames.Count -gt 1) { 'desktop-window-ambiguous' } else { 'desktop-window-unavailable' }
+    [pscustomobject]@{status='not-verified'; reason=$reason; language='unknown'}
+}
+
+function Get-AntigravityDesktopReadback([string[]]$ApplicationPaths, [int]$SessionId, [switch]$LanguageOnly) {
+    $running = $false
+    $main = @(foreach ($exe in $ApplicationPaths) {
+        foreach ($row in Get-AntigravityObservedProcess $exe $SessionId) {
+            $running = $true
+            if ($row.isDesktopMain) { [pscustomobject]@{observed=$row; executable=$exe} }
+        }
+    })
+    if ($main.Count -ne 1) {
+        if (!$LanguageOnly) { return @{status='not-verified'; reason='desktop-window-unavailable'} }
+        $reason = if (!$running) { 'desktop-not-running' }
+            elseif ($main.Count -gt 1) { 'desktop-window-ambiguous' }
+            else { 'desktop-window-unavailable' }
+        return [pscustomobject]@{status='not-verified'; reason=$reason; language='unknown'}
+    }
+    $process = Assert-AntigravityDesktopMainProcess $main[0].observed $main[0].executable $SessionId
     try {
-        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib/AntigravityProcessIdentity.ps1')
-        $applicationPaths = @(
-            'D:\Apps\Google.Antigravity\Antigravity.exe'
-            (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\antigravity\Antigravity.exe')
-        )
-        $session = (Get-Process -Id $PID).SessionId
-        $main = @(foreach ($exe in $applicationPaths) {
-            Get-AntigravityObservedProcess $exe $session | Where-Object isDesktopMain | ForEach-Object {
-                [pscustomobject]@{observed=$_; executable=$exe}
-            }
-        })
-        if ($main.Count -ne 1) {
-            $result = @{status='not-verified'; reason='desktop-window-unavailable'}
+        if ($LanguageOnly) {
+            $result = Get-AntigravityLanguageWindowReport $process.Id
         } else {
-            $process = Assert-AntigravityDesktopMainProcess $main[0].observed $main[0].executable $session
             $homePath = [Environment]::GetFolderPath('UserProfile')
             $configDirectory = Join-Path $homePath '.gemini\config'
             $library = 'D:/Codex/.config/magpie/library.json'
@@ -184,12 +250,32 @@ if ($MyInvocation.InvocationName -ne '.') {
             # Electron overlays can occupy Process.MainWindowHandle alongside the real application window.
             $windows = @(Find-AntigravityVisibleWindow $process.Id)
             $result = Get-AntigravityInstalledWindowReport $windows $process.Id $configDirectory $expected
-            if ($process.HasExited) { throw 'Desktop process exited during readback.' }
         }
+        if ($process.HasExited) { throw 'Desktop process exited during readback.' }
+        return $result
+    } finally { $process.Dispose() }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    $ErrorActionPreference = 'Stop'
+    if (!$LanguageOnly -and $PSBoundParameters.ContainsKey('WaitSeconds')) { throw '-WaitSeconds requires -LanguageOnly.' }
+    try {
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib/AntigravityProcessIdentity.ps1')
+        $applicationPaths = @(
+            'D:\Apps\Google.Antigravity\Antigravity.exe'
+            (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\antigravity\Antigravity.exe')
+        )
+        $session = (Get-Process -Id $PID).SessionId
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $result = Get-AntigravityDesktopReadback $applicationPaths $session -LanguageOnly:$LanguageOnly
+            $remaining = $WaitSeconds * 1000 - $clock.ElapsedMilliseconds
+            if ($remaining -le 0 -or $result.reason -notin 'desktop-not-running','desktop-window-unavailable','language-inconclusive') { break }
+            Start-Sleep -Milliseconds ([Math]::Min(250, [int]$remaining))
+        } while ($clock.ElapsedMilliseconds -lt $WaitSeconds * 1000)
     } catch {
-        $result = @{status='not-verified'; reason='client-readback-unavailable'; errorType=$_.Exception.GetType().Name}
-    } finally {
-        if ($process) { $process.Dispose() }
+        $result = @{status='not-verified'; reason='client-readback-unavailable'}
+        if ($LanguageOnly) { $result.language = 'unknown' } else { $result.errorType = $_.Exception.GetType().Name }
     }
     $result | ConvertTo-Json -Depth 4 -Compress
     if ($result.status -ne 'verified') { exit 1 }

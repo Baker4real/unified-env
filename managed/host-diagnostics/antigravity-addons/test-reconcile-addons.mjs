@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import {
   applyUpdaterLayer,
   applyWslLayer,
@@ -351,6 +352,29 @@ async function createTestRoot(mode) {
   return fsp.mkdtemp(path.join(base, `antigravity-addons-${mode}-`));
 }
 
+function verifyLanguageRedirect(scheme) {
+  const calls = [];
+  const webRequest = { onBeforeRequest: (filter, listener) => calls.push({ filter, listener }) };
+  const registrations = scheme.match(/^    electron_1\.session\.defaultSession\.webRequest\.onBeforeRequest\([\s\S]*?^    \);/gm);
+  assert.equal(registrations?.length, 1);
+  vm.runInNewContext(registrations[0], { electron_1: { session: { defaultSession: { webRequest } } } });
+  assert.equal(calls.length, 1);
+  const { filter, listener } = calls[0];
+  assert.deepEqual([...filter.urls].sort(), ['http://127.0.0.1:*/main.js', 'https://127.0.0.1:*/main.js']);
+  for (const [url, expected] of [
+    ['http://127.0.0.1:45001/main.js', ['agy-zhcn://bundle/main.js']],
+    ['https://127.0.0.1:53322/main.js', ['agy-zhcn://bundle/main.js']],
+    ['http://localhost:45001/main.js', []],
+    ['https://example.org:53322/main.js', []],
+    ['http://127.0.0.1:45001/sub/main.js', []],
+    ['https://127.0.0.1:53322/other.js', []],
+  ]) {
+    const redirects = [];
+    if (filter.urls.includes(url.replace(/:\d+\//, ':*/'))) listener({ url }, (result) => redirects.push(result.redirectURL));
+    assert.deepEqual(redirects, expected, url);
+  }
+}
+
 async function runUnitTests() {
   const tmpRoot = await createTestRoot('unit');
   try {
@@ -453,6 +477,8 @@ async function runUnitTests() {
     const wslSkipped = applyWslLayer('exports.listWslDistros = async () => [];', tmpRoot);
     assert.equal(wslSkipped.status, 'skipped');
     console.log('UNIT PASS 4: applyWslLayer behavioral fixture and anchor degradation');
+
+    await verifyLanguageLoader(tmpRoot, syntheticWslJs);
 
     // Unit 5: parseArgs handles flags cleanly and rejects unknown flags
     const parsed = parseArgs(['reconcile', '--apply', '--from-backup', '--app-dir', 'D:/tmp/app']);
@@ -787,6 +813,102 @@ async function setupFixture(rootDir, name, installOfficial = true) {
   return fixture;
 }
 
+async function verifyLanguageLoader(tmpRoot, syntheticWslJs) {
+  const lang = await setupFixture(tmpRoot, 'language-loader', false);
+  await fsp.writeFile(lang.lsPath, 'synthetic language server');
+  const oldScheme = `    electron_1.session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['https://127.0.0.1:*/main.js'] },
+        (_details, callback) => {
+            callback({ redirectURL: 'agy-zhcn://bundle/main.js' });
+        }
+    );`;
+  const httpOrigin = "exports.WINDOW_ORIGIN = 'http://127.0.0.1';";
+  const httpsOrigin = "exports.WINDOW_ORIGIN = 'https://127.0.0.1';";
+  const languageAsar = (scheme, origin, version = '2.40.0') => buildSyntheticAsar({
+    'package.json': JSON.stringify({ version }),
+    'dist/constants.js': `exports.FLAG = exports.WINDOW_ORIGIN = exports.DYNAMIC_PORT = void 0;\n${origin}`,
+    'dist/customScheme.js': scheme,
+    'dist/wsl.js': syntheticWslJs,
+  });
+  const langCli = path.join(lang.base, 'reconcile-addons.mjs');
+  await fsp.copyFile(RECONCILER, langCli);
+  const lib = path.join(lang.base, 'desktop-zhcn-v3.0.8/antigravity汉化包/语言包/核心程序/src/lib');
+  await fsp.mkdir(lib, { recursive: true });
+  await fsp.writeFile(path.join(lib, 'runtime-bundle.mjs'), `export const readEmbeddedWindowsUi = () => ({ source: 'embedded', buffer: Buffer.alloc(500000) });`);
+  await fsp.writeFile(path.join(lib, 'translator.mjs'), 'export const loadDomTranslations = () => ({});');
+  await fsp.writeFile(path.join(lib, 'localize-progress.mjs'), `export const createLocalizedBundleWithProgress = () => ({ buffer: Buffer.from('/* localized */') });`);
+  const vendorPatch = `
+    const state = "D:/Codex/tools/antigravity-addons/state/language";
+    const defaults = { onlineTranslate: false, titleWriteBack: false };
+${oldScheme}
+`;
+  const setPatch = patch => fsp.writeFile(path.join(lib, 'patcher-d-hosted.mjs'),
+    `export const patchCustomSchemeSource = source => source + ${JSON.stringify(patch)};`);
+  await setPatch(vendorPatch);
+  const cli = (...args) => runCli([...args, ...lang.commonArgs], langCli);
+  for (const [version, origin] of [['2.40.0', httpOrigin], ['2.39.0', httpsOrigin]]) {
+    await fsp.writeFile(lang.asarPath, languageAsar('"use strict";', origin, version));
+    const built = cli('reconcile', '--apply');
+    assert.equal(built.layers.language.status, 'applied', built.layers.language.reason);
+    const generated = unpackAsarMember(await fsp.readFile(lang.asarPath), 'dist/customScheme.js').toString('utf8');
+    verifyLanguageRedirect(generated);
+    assert.equal(cli('status').status, 'up-to-date');
+    const uiPath = path.join(lang.stateRoot, `language-${version}`, 'agy_zhcn_ui_main.js');
+    const localized = await fsp.readFile(uiPath);
+    await fsp.writeFile(uiPath, Buffer.alloc(localized.length));
+    const damaged = cli('status');
+    assert.equal(damaged.langUiExists, true);
+    assert.equal(damaged.status, 'language-degraded', 'A damaged localized bundle must not count as installed');
+    assert.match(damaged.languageIssue, /SHA-256/);
+    await fsp.writeFile(uiPath, localized);
+    assert.equal(cli('status').status, 'up-to-date');
+  }
+  const oldAsar = languageAsar(oldScheme, httpOrigin);
+  await fsp.writeFile(lang.asarPath, oldAsar);
+  assert.equal(cli('reconcile', '--apply').status, 'refused-already-patched');
+  cli('adopt');
+  const stale = cli('status');
+  assert.deepEqual(stale.markers, ['desktop-zhcn']);
+  assert.equal(stale.langUiExists, true);
+  assert.equal(stale.status, 'language-degraded', 'HTTP window cannot load an HTTPS-only Chinese bundle');
+  assert.equal(cli('reconcile', '--apply').status, 'language-degraded');
+  assert.equal(sha256File(lang.asarPath), sha256(oldAsar));
+  for (const [scheme, origin, status] of [
+    [oldScheme, httpsOrigin, 'up-to-date'],
+    [oldScheme, `${httpsOrigin}\n${httpOrigin}`, 'language-degraded'],
+    [oldScheme.replace('redirectURL:', 'wrongKey:'), httpsOrigin, 'language-degraded'],
+    [`${oldScheme}\n${oldScheme}`, httpsOrigin, 'language-degraded'],
+  ]) {
+    await fsp.writeFile(lang.asarPath, languageAsar(scheme, origin, '2.39.0'));
+    cli('adopt');
+    assert.equal(cli('status').status, status);
+  }
+  console.log('FIXTURE PASS: HTTP and HTTPS desktop-zhcn registration, callback, exclusions and stale loader status');
+
+  const partial = await setupFixture(tmpRoot, 'skipped-language', false);
+  await fsp.writeFile(partial.lsPath, 'synthetic language server');
+  for (const [origin, patch, reason] of [
+    ["exports.WINDOW_ORIGIN = 'http://localhost';", vendorPatch, /WINDOW_ORIGIN/],
+    [httpOrigin, vendorPatch.replace('redirectURL:', 'wrongKey:'), /onBeforeRequest/],
+  ]) {
+    await setPatch(patch);
+    await fsp.writeFile(partial.asarPath, languageAsar('"use strict";', origin));
+    const skipped = runCli(['reconcile', '--apply', ...partial.commonArgs], langCli);
+    assert.deepEqual(skipped.appliedLayers, ['wsl']);
+    assert.equal(skipped.layers.language.status, 'skipped');
+    assert.match(skipped.layers.language.reason, reason);
+    const activePath = path.join(partial.stateRoot, 'active-build.json');
+    const activeHash = sha256File(activePath);
+    const degraded = runCli(['status', ...partial.commonArgs], langCli);
+    assert.equal(degraded.status, 'language-degraded', 'Skipping the language layer must not report a healthy build');
+    assert.match(degraded.languageIssue, reason);
+    assert.equal(runCli(['reconcile', '--apply', ...partial.commonArgs], langCli).status, 'language-degraded');
+    assert.equal(sha256File(partial.asarPath), skipped.combinedSha256);
+    assert.equal(sha256File(activePath), activeHash);
+  }
+  console.log('FIXTURE PASS: skipped language is reported without overwriting a working WSL layer');
+}
+
 async function installOfficialPayload({ asarPath, lsPath }) {
   await fsp.copyFile(OFFICIAL_ASAR, asarPath);
   await fsp.copyFile(OFFICIAL_LS, lsPath);
@@ -937,6 +1059,7 @@ async function runE2eTests() {
     assert.equal(ctxModules.modules.proxy.enabled, false);
 
     const customSchemeSrc = unpackAsarMember(fs.readFileSync(patchedAsarPath), 'dist/customScheme.js').toString('utf8');
+    verifyLanguageRedirect(customSchemeSrc);
     assert.ok(customSchemeSrc.includes('post-quit-hook.json'), 'Hook path not redirected to D: stateRoot');
     assert.ok(customSchemeSrc.includes('__zhcnUpdaterRelaunchHandedOff'), 'will-quit duplicate guard missing');
     assert.ok(!customSchemeSrc.includes('agy_zhcn_autofollow_hook.json'), 'Old userData hook path still present');

@@ -53,6 +53,21 @@ node managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs --e2e
 python -B -I 'D:\Codex\tools\asar-extract\asar_extract.py' grep 'D:\Apps\Google.Antigravity\resources\app.asar' 'listWslDistros' --paths '^dist/'
 ```
 
+## 更新后中文界面变回英文
+
+先判断磁盘上的汉化包，再核对当前窗口。两项检查都不会启动或重启客户端。在仓库根目录运行：
+
+```powershell
+& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Status
+pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCustomizationStatus.ps1 -LanguageOnly -WaitSeconds 5
+```
+
+- `reconciler.status=language-degraded` 时先读 `languageIssue`。核对语言层是否跳过、中文包能否读出且与构建记录的 SHA-256 一致，以及主窗口地址是否命中加载规则。旧的 `adopt` 记录没有中文包指纹，不能据此证明内容完整。
+- `up-to-date` 表示磁盘检查通过，`pending-ready` 表示有包待生效。两者都不能证明窗口已显示中文。只有窗口检查返回 `status=verified`、`language=zh-CN` 才通过。`en` 或 `mixed` 表示读到英文或混合控件；`unknown` 时查看 `reason`，先确认已打开唯一主窗口并展开侧栏。不要为验证自动关闭用户窗口。
+- Antigravity 2.39 的 `WINDOW_ORIGIN` 是 HTTPS，2.40 改为 HTTP。生成器只对 `127.0.0.1` 上这两种协议的 `/main.js` 注册重定向。若将来入口或地址改变，先核对官方 `dist/constants.js` 和 `dist/customScheme.js` 中的实际注册，再扩展测试。不要扩大到任意主机或全部脚本。
+
+恢复前确认 `updateTarget.ready`、同版本官方备份及哈希，保留现有组合包与状态。普通 `Apply` 保留已跟踪的降级包，避免在旧补丁上重复叠加。经授权部署修复后，运行上方 `Rebuild -StageOnly`，检查 `appliedLayers` 和 `skippedLayers`，确认其他层不丢失。用户保存工作并正常退出后从原快捷方式启动，再复查磁盘和窗口。只有在接受撤下全部叠加层时才使用 `Rollback`。
+
 ## 更新目标与离线验收
 
 `Status` 的 `updateTarget` 按 `Registry32`、`Registry64` 分别读取 HKCU 的 NSIS 产品 `InstallLocation` 和卸载登记。已验证的 2.34.0 每用户安装器在更新器未传入 `/D` 时采用产品键。`product-location-mismatch` 指向需要核对的产品键和实际目录，`uninstall-path-mismatch` 指向卸载目录或卸载程序路径。`machineRegistrationPresent` 提示存在同产品的机器级登记。`deployment` 给出受管磁盘路径和文件缺失、不可读或重解析点原因。

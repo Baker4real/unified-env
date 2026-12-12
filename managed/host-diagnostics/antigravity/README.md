@@ -23,6 +23,8 @@
 
 ## 复测更新后的应用
 
+更新后界面变回英文，或汉化已安装但不生效时，先做[汉化包与当前窗口的两步只读核对](../antigravity-addons/README.md#更新后中文界面变回英文)。
+
 1. 更新前运行 [扩展对账器的 Status](../antigravity-addons/README.md#更新目标与离线验收)，确认 `updateTarget.ready=true`。两个注册表视图的 NSIS 产品键与卸载登记都应指向 D 盘。再从官方渠道更新，核对新版来源和 `resources/app.asar` SHA-256，保留对应版本的官方包用于恢复。
 2. 运行以下检查。已有窗口时添加 `-Restart`，它会正常关闭 Antigravity，再通过原桌面快捷方式开一个新实例；叠加了 `context-viewer` 时加 `-CheckContextViewer` 同步验收本地鉴权与额度状态。检查记录应用版本和归档哈希、两个进程的代理设置、匿名 Google OAuth 响应及 WSL 启动观察。匿名请求以 `HTTP 400` 和 `invalid_request` 验证连通性。Google 账户授权在应用中完成。
 
