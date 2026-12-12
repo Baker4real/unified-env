@@ -50,6 +50,8 @@ pwsh -NoProfile -File scripts/daily-update/Invoke-ElevatedUpdate.ps1 -Mode Launc
 
 Validate 不运行更新、不弹 UAC：校验阶段、参数名/必填参数/静态参数集/ValidateSet/标量类型、业务谓词、物理当次收据路径及所有生命周期 sidecar 均未使用。动态参数无法静态验证时拒绝。Launch 仅在明确提权授权后调用，先预留 intent/结果文件，再启动单个隐藏 Worker；Worker 复核管理员身份及 spec/脚本 SHA-256，实际执行前再核验，拒绝等待 UAC 期间的修改。`launched-not-yet-verified` 仅证明已启动；结束须收据 ok、目标 phase/version/status 和对应 PID 退出都可证明。启动后记录异常仍返回 PID 和已启动状态，不能说 rejected。这里只编排已存在事务，不替代其备份、验证和回滚。
 
+若更新对象是 PowerShell，先用保留版本的真实绝对路径调用 `-Mode Validate` 检查回滚规格，核对 `pwsh_sha256` 与该程序的 SHA-256。执行时也用同一入口，不依赖可能已改指向的兼容目录或 PATH。参数验证和受管执行跟随启动器的宿主；业务脚本内部另起的命令仍须独立核验。`pre-elevation-contract-rejected` 可带 `reason`，其中 `activation-status-and-target-version-required` 表示缺少有效的成功条件，`new_version` 不能代替 `equals.version`。预检通过不证明回滚已执行。
+
 ### 官方刷新后的受管修复
 
 ~~~powershell
@@ -131,6 +133,14 @@ python scripts/daily-update/runtime-health.py mcp --out-dir <全新MCP证据子�
 ~~~
 
 三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标（`--aliases node` 接受 `24.x.y` 或 `v24.x.y` 并统一归一为无 `v` 版本号）。空输出、旧版本、超时均失败。子进程隐藏窗口；MCP 模式调用第4项脚本，同时验证退出码、全新结果、两服务 identity、完整 initialize 与非空 tools/list。真实 query 仍按组件合同验收；此工具不证明已有客户端采用新运行时。
+
+### Magpie 通道验收
+
+运行 `python -B scripts/daily-update/runtime-health.py magpie --evidence <当次观测.json的D盘绝对路径>`。输入是普通文件，UTF-8、最多 64 KiB、键不重复。只读取同一轮的事实，不查网、不修改安装，也不把旧收据的 `ok` 当结论。不要用事后的最新版本或另一通道补齐旧观测。
+
+输入为一个 JSON 对象：`checked_at`（带时区的 ISO 时间）、`channel`（实配 daily 或 every）、`official`（当次官方响应，含 channel、version 和 assets 下 magpie-windows-amd64.exe 的 size、sha256）、`old_version` 与 `version`（更新前后完整的 `magpie X.Y.Z`）、`running_version`（进程版本 `X.Y.Z`）、`size` 和 `sha256`（本机程序）、`update_exit` 与 `check_exit`（整数退出码）、`check`（去掉首尾空白的单行复查结果）。
+
+复查行形如 `✓ magpie X.Y.Z is up to date on the daily channel (daily is X.Y.Z)`，every 同理。仅 `up-to-date` 和 `updated` 成功。`pending-restart` 须等待实际进程切换；缺字段或复查期间目标变化记为 `unknown` 并保留原始证据。不能由命令退出 0 或版本前缀匹配推定已更新。
 
 ## 6. python-update-gate.py（官方选择门）
 

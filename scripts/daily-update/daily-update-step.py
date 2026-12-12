@@ -19,6 +19,10 @@ _evidence_loader.loader.exec_module(evidence_io)
 EVIDENCE = pathlib.Path('D:/agents/run-evidence')
 CHECKED = 'D:/Codex/.codex/scripts/Invoke-CheckedPowerShell.ps1'
 MISSING = object()
+PHASE_ERRORS = frozenset({
+    'explicit-phase-required', 'invalid-execution-phase', 'phase-requires-powershell',
+    'phase-mode-mismatch', 'activation-status-and-target-version-required',
+})
 
 
 def digest(data):
@@ -43,7 +47,7 @@ def json_field(value, field):
     return value
 
 
-def argv_for(spec, env):
+def argv_for(spec, env, pwsh=None):
     if spec['kind'] == 'native':
         if 'script' in spec or 'parameters' in spec:
             raise ValueError('mixed-execution-kinds')
@@ -79,7 +83,14 @@ def argv_for(spec, env):
             raise ValueError('invalid-parameter-name')
         command += ' -' + key + ':' + quote(value)
     # The receipt parses and hashes the whole stdout, so the entry's display cap (-MaxOutputChars) is turned off.
-    return [shutil.which('pwsh', path=env['PATH']), '-NoProfile', '-NonInteractive', '-File',
+    # A rollback can start in a retained runtime while the new PATH entry is broken.
+    if pwsh is not None:
+        if not pwsh.is_absolute() or pwsh.name.lower() != "pwsh.exe" or not pwsh.is_file():
+            raise ValueError("invalid-pwsh-host")
+        executable = str(pwsh.resolve(strict=True))
+    else:
+        executable = shutil.which("pwsh", path=env["PATH"])
+    return [executable, '-NoProfile', '-NonInteractive', '-File',
             CHECKED, '-CommandText', command, '-TimeoutSeconds', str(spec.get('timeout_seconds', 60)),
             '-MaxOutputChars', '0']
 
@@ -100,7 +111,7 @@ def validate_phase(spec, require=False):
     return phase
 
 
-def compile_spec(spec, require_phase=False):
+def compile_spec(spec, require_phase=False, pwsh=None):
     allowed = {'command_id', 'kind', 'argv', 'script', 'parameters', 'required_fields', 'equals', 'timeout_seconds', 'phase'}
     if not isinstance(spec, dict) or set(spec) - allowed:
         raise ValueError('unknown-spec-fields')
@@ -119,11 +130,11 @@ def compile_spec(spec, require_phase=False):
                 or not isinstance(equals.get('version'), str) or not equals['version']):
             raise ValueError('activation-status-and-target-version-required')
     env = runtime.fresh_environment()
-    return argv_for(spec, env), timeout, phase, required, equals, env
+    return argv_for(spec, env, pwsh), timeout, phase, required, equals, env
 
 
-def execute(spec):
-    argv, timeout, phase, required, equals, env = compile_spec(spec)
+def execute(spec, pwsh=None):
+    argv, timeout, phase, required, equals, env = compile_spec(spec, pwsh=pwsh)
     child = runtime.run_hidden(argv, timeout=timeout + (7 if spec['kind'] == 'powershell' else 0), env=env)
     output = child['stdout']
     parsed = False
@@ -167,6 +178,7 @@ def main():
     parser.add_argument('mode', choices=['run', 'validate'])
     parser.add_argument('--spec', required=True, type=pathlib.Path)
     parser.add_argument('--receipt')
+    parser.add_argument("--pwsh", type=pathlib.Path, help="Launcher host path, never taken from the update spec")
     parser.add_argument('--require-phase', action='store_true', help='Pre-elevation check: reject a missing explicit Mode/phase binding')
     parser.add_argument('--expected-spec-sha256', help='Elevated worker binding; recheck exact spec bytes immediately before execution')
     parser.add_argument('--expected-script-sha256', help='Reject a target script changed while waiting for UAC')
@@ -180,7 +192,7 @@ def main():
             if len(raw) > 65536:
                 raise ValueError('spec-too-large')
             spec = json.loads(raw.decode('utf-8-sig'))
-            argv, _, phase, _, _, env = compile_spec(spec, require_phase=args.require_phase)
+            argv, _, phase, _, _, env = compile_spec(spec, require_phase=args.require_phase, pwsh=args.pwsh)
             if args.require_phase:
                 probe = runtime.run_hidden([argv[0], '-NoProfile', '-NonInteractive', '-File',
                     str(BASE / 'Test-UpdateScriptParameters.ps1'), '-Spec', str(args.spec)], timeout=30, env=env)
@@ -191,6 +203,8 @@ def main():
             result = {'ok': True, 'status': 'validated-not-executed', 'phase': phase, 'spec_sha256': digest(raw)}
             if spec.get('kind') == 'powershell':
                 result['script_sha256'] = digest(pathlib.Path(spec['script']).read_bytes())
+                if args.pwsh is not None:
+                    result["pwsh_sha256"] = digest(pathlib.Path(argv[0]).read_bytes())
             print(json.dumps(result))
             return 0
         if not args.receipt or args.require_phase:
@@ -209,11 +223,11 @@ def main():
                 if args.expected_script_sha256 is not None:
                     if spec.get('kind') != 'powershell' or digest(pathlib.Path(spec['script']).read_bytes()) != args.expected_script_sha256:
                         raise ValueError('script-changed-before-execution')
-                result = execute(spec)
+                result = execute(spec, args.pwsh)
                 result['spec_sha256'] = digest(raw)
             except (ValueError, OSError, KeyError, TypeError) as error:
                 result = {'schema_version': 1, 'ok': False, 'status': 'invalid-input', 'error_type': type(error).__name__}
-                if str(error) in {'explicit-phase-required', 'invalid-execution-phase', 'phase-requires-powershell', 'phase-mode-mismatch'}:
+                if str(error) in PHASE_ERRORS:
                     result['error_code'] = str(error)
             result['started_at'] = started
             result['finished_at'] = datetime.datetime.now().astimezone().isoformat()
@@ -221,7 +235,10 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result['ok'] else 1
     except (OSError, ValueError) as error:
-        print(json.dumps({'ok': False, 'status': 'receipt-not-created', 'error_type': type(error).__name__}))
+        result = {'ok': False, 'status': 'receipt-not-created', 'error_type': type(error).__name__}
+        if str(error) in PHASE_ERRORS:
+            result['error_code'] = str(error)
+        print(json.dumps(result))
         return 2
 
 

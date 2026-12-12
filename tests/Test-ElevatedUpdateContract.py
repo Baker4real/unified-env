@@ -1,4 +1,5 @@
 """Pre-UAC public entry must reject incomplete phases without starting any child update."""
+import hashlib
 import json
 import pathlib
 import shutil
@@ -43,6 +44,19 @@ class ElevatedTests(unittest.TestCase):
         self.spec['equals'] = {'ok': True}
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout).get("reason"), "activation-status-and-target-version-required")
+        self.assertFalse(self.marker.exists())
+
+    def test_legacy_version_key_reports_safe_reason_without_running_child(self):
+        self.spec["equals"] = {"ok": True, "status": "updated", "new_version": "private-fixture"}
+        self.path.write_text(json.dumps(self.spec), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-B", str(STEP), "validate", "--spec", str(self.path),
+                                 "--require-phase"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 2)
+        rejection = json.loads(result.stdout)
+        self.assertEqual(rejection.get("error_code"), "activation-status-and-target-version-required")
+        self.assertFalse(rejection["ok"])
+        self.assertNotIn("private-fixture", result.stdout + result.stderr)
         self.assertFalse(self.marker.exists())
 
     def test_missing_script_argument_is_rejected_before_uac(self):
@@ -95,6 +109,16 @@ class ElevatedTests(unittest.TestCase):
         self.assertEqual(value['status'], 'validated-not-elevated')
         self.assertFalse(self.marker.exists())
         self.assertFalse((self.run/'receipt.json').exists())
+
+    def test_rollback_validation_identifies_the_launching_runtime(self):
+        self.spec["parameters"]["Mode"] = self.spec["phase"] = "Rollback"
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shell = pathlib.Path(shutil.which("pwsh"))
+        expected = hashlib.sha256(shell.read_bytes()).hexdigest()
+        self.assertEqual(json.loads(result.stdout).get("pwsh_sha256"), expected)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse((self.run / "receipt.json").exists())
 
 
 if __name__ == '__main__':

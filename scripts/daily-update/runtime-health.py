@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -14,6 +15,11 @@ import time
 ALIASES = {'python': ('python', 'python3', 'py'), 'node': ('node', 'npm', 'npx'),
            'git': ('git',), 'pwsh': ('pwsh',)}
 PROJECT = pathlib.Path(__file__).resolve().parents[2]
+MAGPIE_VERSION = r'\.'.join([r'(?:0|[1-9][0-9]{0,9})'] * 3)
+MAGPIE_ASSET = 'magpie-windows-amd64.exe'
+MAGPIE_CHECK = re.compile(
+    rf'\u2713 magpie (?P<current>{MAGPIE_VERSION}) is up to date on the (?P<channel>daily|every) '
+    rf'channel \((?P=channel) is (?P<target>{MAGPIE_VERSION})\)')
 
 
 def fresh_environment():
@@ -82,6 +88,100 @@ def normalize_expected_version(alias, expected):
 
 def version_matches(alias, output, expected):
     return observed_version(alias, output) == normalize_expected_version(alias, expected)
+
+
+def read_magpie_evidence(path):
+    def unique_object(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError('duplicate-evidence-field')
+        return value
+
+    def reject_constant(_):
+        raise ValueError('non-json-constant')
+
+    if (not path.is_absolute() or '..' in path.parts
+            or os.name == 'nt' and (path.drive.upper() != 'D:' or ':' in str(path)[2:])):
+        raise ValueError('invalid-evidence-path')
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        kind = stat.S_ISREG if part == path else stat.S_ISDIR
+        if not kind(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('nonordinary-evidence-path')
+    with path.open('rb') as stream:
+        raw = stream.read(65_537)
+    if len(raw) > 65_536:
+        raise ValueError('evidence-too-large')
+    try:
+        value = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_object, parse_constant=reject_constant)
+    except RecursionError as error:
+        raise ValueError('evidence-too-deep') from error
+    if not isinstance(value, dict):
+        raise ValueError('expected-evidence-object')
+    return value
+
+
+def check_magpie(evidence):
+    """Compare one offline observation with its own official release, never today's latest."""
+    result = {'schema_version': 1, 'ok': False, 'status': 'unknown'}
+    if not isinstance(evidence, dict):
+        return result
+    exits = (evidence.get('update_exit'), evidence.get('check_exit'))
+    if any(type(code) is int and code != 0 for code in exits):
+        return result | {'status': 'failed'}
+    if any(type(code) is not int for code in exits):
+        return result
+
+    try:
+        channel, official = evidence['channel'], evidence['official']
+        if channel not in ('daily', 'every') or official['channel'] != channel:
+            return result
+        target = official['version']
+        if not re.fullmatch(MAGPIE_VERSION, target):
+            return result
+        result.update(channel=channel, target_version=target)
+        check = MAGPIE_CHECK.fullmatch(evidence['check'])
+        if not check or check['channel'] != channel:
+            return result
+        result['recheck_target_version'] = check['target']
+        if check['target'] != target or check['current'] != target:
+            return result
+
+        timestamp = evidence['checked_at']
+        if not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:[0-5]\d)', timestamp):
+            return result
+        datetime.datetime.fromisoformat(timestamp)
+        if not all(re.fullmatch('magpie ' + MAGPIE_VERSION, evidence[k]) for k in ('old_version', 'version')):
+            return result
+        if not re.fullmatch(MAGPIE_VERSION, evidence['running_version']):
+            return result
+        asset = official['assets'][MAGPIE_ASSET]
+        for record in (asset, evidence):
+            if (type(record['size']) is not int or record['size'] <= 0
+                    or not re.fullmatch('[0-9a-fA-F]{64}', record['sha256'])):
+                return result
+    except (KeyError, TypeError, ValueError):
+        return result
+
+    def parts(version):
+        return tuple(map(int, version.split('.')))
+
+    before = parts(evidence['old_version'].removeprefix('magpie '))
+    running, expected = parts(evidence['running_version']), parts(target)
+    if evidence['version'] != 'magpie ' + target:
+        result['status'] = 'target-not-reached'
+    elif evidence['size'] != asset['size'] or evidence['sha256'].lower() != asset['sha256'].lower():
+        result['status'] = 'asset-mismatch'
+    elif before > expected or running > expected:
+        return result
+    elif running < expected:
+        result['status'] = 'pending-restart'
+    elif before == expected:
+        result['status'] = 'up-to-date'
+    else:
+        result['status'] = 'updated'
+    result['ok'] = result['status'] in ('up-to-date', 'updated')
+    return result
 
 
 def validate_mcp_rows(rows):
@@ -173,6 +273,8 @@ def main():
     shells.add_argument('--output', type=pathlib.Path)
     mcp = commands.add_parser('mcp', help='Require a fresh managed MCP smoke result, not only exit 0')
     mcp.add_argument('--out-dir', type=pathlib.Path, required=True)
+    magpie = commands.add_parser('magpie', help='Validate a Magpie channel observation offline')
+    magpie.add_argument('--evidence', type=pathlib.Path, required=True)
     args = parser.parse_args()
     try:
         if args.mode == 'shells':
@@ -180,6 +282,8 @@ def main():
             if args.output:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+        elif args.mode == 'magpie':
+            result = check_magpie(read_magpie_evidence(args.evidence))
         else:
             result = check_mcp(args.out_dir)
         print(json.dumps(result, ensure_ascii=False))

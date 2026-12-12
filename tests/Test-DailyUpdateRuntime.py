@@ -78,6 +78,102 @@ class RuntimeHealthTests(unittest.TestCase):
         self.assertEqual(result['status'], 'timeout')
 
 
+class MagpieHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.evidence = {
+            'checked_at': '2026-12-12T02:07:10+08:00', 'channel': 'daily',
+            'official': {'channel': 'daily', 'version': '0.1.6133', 'assets': {
+                'magpie-windows-amd64.exe': {'size': 123, 'sha256': 'a' * 64}}},
+            'old_version': 'magpie 0.1.6133', 'version': 'magpie 0.1.6133',
+            'running_version': '0.1.6133', 'size': 123, 'sha256': 'A' * 64,
+            'update_exit': 0, 'check_exit': 0,
+            'check': '\u2713 magpie 0.1.6133 is up to date on the daily channel (daily is 0.1.6133)',
+        }
+
+    def cli(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'evidence.json'
+            path.write_text(raw, encoding='utf-8')
+            child = subprocess.run([sys.executable, '-B', SPEC.origin, 'magpie', '--evidence', str(path)],
+                                   capture_output=True, text=True, timeout=10)
+        self.assertEqual(child.stderr, '')
+        return child.returncode, json.loads(child.stdout)
+
+    def test_daily_already_current_uses_that_checks_target(self):
+        code, result = self.cli(json.dumps(self.evidence))
+        self.assertEqual((code, result['ok'], result['status']), (0, True, 'up-to-date'))
+        self.assertEqual((result['channel'], result['target_version']), ('daily', '0.1.6133'))
+        self.assertNotIn('sha256', json.dumps(result))
+        self.assertNotIn('magpie 0.1.6133', json.dumps(result))
+
+    def test_invalid_or_ambiguous_documents_fail_without_echoing_input(self):
+        valid = json.dumps(self.evidence)
+        for raw in ('private-note', '{"update_exit":9,' + valid[1:], '{"x":NaN,' + valid[1:],
+                    ' ' * 65536 + valid, '[' * 2000 + ']' * 2000):
+            with self.subTest(length=len(raw)):
+                code, result = self.cli(raw)
+                self.assertEqual((code, result['ok'], result['status']), (2, False, 'invalid-input'))
+                self.assertNotIn('private-note', json.dumps(result))
+
+    def assert_status(self, status, **changes):
+        result = runtime.check_magpie(self.evidence | changes)
+        self.assertEqual(result['status'], status)
+        self.assertIs(result['ok'], status in ('up-to-date', 'updated'))
+
+    def test_both_exit_codes_must_be_observed_integers_and_zero(self):
+        legacy = {k: self.evidence[k] for k in ('old_version', 'version', 'update_exit', 'check')}
+        code, result = self.cli(json.dumps(legacy | {'ok': False, 'update_output': legacy['check']}))
+        self.assertEqual((code, result['ok'], result['status']), (1, False, 'unknown'))
+        for key in ('update_exit', 'check_exit'):
+            self.assertEqual(runtime.check_magpie({key: 17})['status'], 'failed')
+            self.assert_status('failed', **{key: 17})
+            self.assert_status('failed', check='', **{key: 17})
+            for value in (None, '0', False, 0.0):
+                self.assert_status('unknown', **{key: value})
+
+    def test_incomplete_or_invalid_facts_never_establish_success(self):
+        for key in self.evidence:
+            with self.subTest(key=key):
+                partial = self.evidence.copy()
+                del partial[key]
+                self.assertEqual(runtime.check_magpie(partial)['status'], 'unknown')
+                self.assert_status('unknown', **{key: None})
+        for key in self.evidence['official']:
+            self.assert_status('unknown', official=self.evidence['official'] | {key: None})
+        self.assert_status('unknown', checked_at='2026-12-12T02:07:10')
+        self.assert_status('unknown', checked_at='2026-12-12X02:07:10+08:00')
+        self.assert_status('unknown', size=True)
+        self.assert_status('unknown', sha256='not-a-hash')
+        self.assert_status('asset-mismatch', sha256='b' * 64)
+        self.assert_status('asset-mismatch', size=122)
+
+    def test_recheck_must_bind_both_versions_and_both_channel_names(self):
+        check = self.evidence['check']
+        every = self.evidence['official'] | {'channel': 'every'}
+        self.assert_status('up-to-date', channel='every', official=every, check=check.replace('daily', 'every'))
+        self.assert_status('unknown', official=every)
+        self.assert_status('unknown', channel='every')
+        for invalid in (check.replace('daily', 'every'), check.replace('daily is', 'every is'),
+                        check.replace('0.1.6133', '0x1x6133'), check.replace('6133', '61330', 1),
+                        check + '\n' + check, 'unreadable'):
+            with self.subTest(check=invalid):
+                self.assert_status('unknown', check=invalid)
+        changed = runtime.check_magpie(self.evidence | {'check': check.replace('is 0.1.6133', 'is 0.1.6250')})
+        self.assertEqual((changed['status'], changed['target_version'], changed['recheck_target_version']),
+                         ('unknown', '0.1.6133', '0.1.6250'))
+
+    def test_updated_requires_newer_disk_and_matching_process(self):
+        self.evidence = json.loads(json.dumps(self.evidence).replace('0.1.6133', '0.1.6241'))
+        self.evidence['old_version'] = 'magpie 0.1.999'
+        self.assert_status('updated')
+        self.assert_status('pending-restart', running_version='0.1.999')
+        self.assert_status('target-not-reached', version='magpie 0.1.62410')
+        self.assert_status('unknown', version='magpie 0.1.6241+libraryscope.1')
+        self.assert_status('unknown', version='magpie 0.1.6241\nmagpie 0.1.62410')
+        self.assert_status('unknown', running_version='0.1.62410')
+        self.assert_status('unknown', old_version='magpie 0.1.62410')
+
+
 class DailyUpdateLedgerExportTests(unittest.TestCase):
     def test_sweep_input_only_lists_adopted_source_refs(self):
         def entry(repo, skills, status='updated-with-local-overlay'):

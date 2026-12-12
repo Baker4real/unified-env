@@ -16,8 +16,15 @@ $process=$null
 try{
  if(-not [IO.Path]::IsPathFullyQualified($Spec) -or -not [IO.Path]::IsPathFullyQualified($Receipt)){throw 'absolute-spec-and-receipt-required'}
  # This validates JSON, paths, typed Mode/phase and business predicates before UAC.
- $raw=& $Python -B $step validate --spec $Spec --require-phase
- if($LASTEXITCODE -ne 0){throw 'pre-elevation-contract-rejected'}
+ $pwshHost=Join-Path $PSHOME 'pwsh.exe'
+ $raw=& $Python -B $step validate --spec $Spec --require-phase --pwsh $pwshHost
+ if($LASTEXITCODE -ne 0){
+  $rejection=@{ok=$false;status='rejected';error_code='pre-elevation-contract-rejected'}
+  $reason=(($raw|Out-String)|ConvertFrom-Json -ErrorAction SilentlyContinue).error_code
+  if($reason -is [string] -and $reason -cmatch '\A[a-z-]{1,64}\z'){$rejection.reason=$reason}
+  $rejection|ConvertTo-Json -Compress
+  exit 1
+ }
  $validated=($raw|Out-String)|ConvertFrom-Json
  if(-not $validated.ok -or $validated.phase -notin @('Prepare','Apply','Rollback')){throw 'pre-elevation-contract-rejected'}
  $specFile=Get-Item -LiteralPath $Spec
@@ -30,7 +37,7 @@ try{
  & $Python -B -c $probe $step $Spec $Receipt
  if($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $receiptPath)){throw 'receipt-path-not-new-in-current-run'}
  if($Mode -eq 'Validate'){
-  @{ok=$true;status='validated-not-elevated';phase=$validated.phase;spec_sha256=$validated.spec_sha256}|ConvertTo-Json -Compress
+  @{ok=$true;status='validated-not-elevated';phase=$validated.phase;spec_sha256=$validated.spec_sha256;pwsh_sha256=$validated.pwsh_sha256}|ConvertTo-Json -Compress
   return
  }
  if($Mode -eq 'Worker'){
@@ -38,7 +45,7 @@ try{
   if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'elevated-worker-required'}
   if(-not $ExpectedSpecSha256 -or $ExpectedSpecSha256 -cne $validated.spec_sha256){throw 'spec-changed-before-elevation'}
   if(-not $ExpectedScriptSha256 -or $ExpectedScriptSha256 -cne $validated.script_sha256){throw 'script-changed-before-elevation'}
-  & $Python -B $step run --spec $Spec --receipt $Receipt --expected-spec-sha256 $ExpectedSpecSha256 --expected-script-sha256 $ExpectedScriptSha256
+  & $Python -B $step run --spec $Spec --receipt $Receipt --expected-spec-sha256 $ExpectedSpecSha256 --expected-script-sha256 $ExpectedScriptSha256 --pwsh $pwshHost
   exit $LASTEXITCODE
  }
  if(-not $ConfirmApply){throw 'explicit-confirm-apply-required'}
@@ -55,7 +62,7 @@ try{
  $resultStream=[IO.File]::Open($resultPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
  $process=$null
  try{
-  $process=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Verb RunAs -WindowStyle Hidden -ArgumentList $args -WorkingDirectory (Get-Location).Path -PassThru
+  $process=Start-Process -FilePath $pwshHost -Verb RunAs -WindowStyle Hidden -ArgumentList $args -WorkingDirectory (Get-Location).Path -PassThru
   $launch.status='launched-not-yet-verified';$launch.pid=$process.Id;$launch.start_time=$process.StartTime.ToUniversalTime().ToString('o')
   $bytes=[Text.Encoding]::UTF8.GetBytes(($launch|ConvertTo-Json -Depth 5));$resultStream.Write($bytes,0,$bytes.Length);$resultStream.Flush($true)
  }finally{$resultStream.Dispose()}
