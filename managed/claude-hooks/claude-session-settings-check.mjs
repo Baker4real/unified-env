@@ -12,7 +12,8 @@
 // the package deleted it.
 // After a compaction (source "compact") the agent also gets a pointer to transcripts.py, the bounded way to read back
 // pre-compaction text from the transcript. When the transcript holds a Read of the PowerShell command guide, the
-// pointer adds that the global rule's read-once-per-session step is already met, so the agent skips a 9K reread.
+// pointer adds that the global rule's read-once-per-session step is already met, so the agent skips a 9K reread,
+// and repeats the three rules of the guide that a session most often breaks again once the guide is compacted away.
 // OK = print nothing and exit 0. Problem = print {"systemMessage":...,"hookSpecificOutput":{...}} and exit 0: the
 // user sees the warning and the agent gets the same text as context; the compaction pointer goes to the agent only.
 // SessionStart cannot block; an internal error prints nothing.
@@ -27,6 +28,11 @@ const UNIGETUI_DOC = 'D:\\Codex\\.codex\\docs\\agent-guidance\\host-runbook\\she
 const TRANSCRIPTS = 'C:\\Users\\WINDOWS\\.claude\\skills\\retro\\scripts\\transcripts.py'
 const PWSH_GUIDE = 'D:\\Codex\\.codex\\docs\\agent-guidance\\windows-pwsh-command-guidelines.md'
 const PWSH_GUIDE_NAME = 'windows-pwsh-command-guidelines.md'
+// A copy of three rules of that guide (its items on Bash-style quoting, .NET exceptions in loops and the closing
+// $LASTEXITCODE); when the guide rewords them, reword these.
+const PWSH_TRAPS = '压缩后最容易再犯的三条：引号和转义按 PowerShell 写，不按 Bash（双引号字符串里 \\" 不是转义，含双引号的正则用单引号包）；' +
+  "循环里调用可能抛异常的 .NET 方法（Substring、IndexOf 这类）先设 $ErrorActionPreference = 'Stop' 或包 try/catch，否则同一条异常逐行重复；" +
+  '探测命令以 $global:LASTEXITCODE = 0 收尾，不用 exit。'
 
 const PROBLEMS = {
   unparseable: '无法按 JSON 解析，没做下面两项检查；文件真坏了的话，Claude Code 会忽略其中全部设置（权限、hooks、env）。',
@@ -100,7 +106,7 @@ export function compactContext(transcriptPath, guideRead = false) {
   const transcript = transcriptPath || '<会话记录.jsonl>'
   return `上下文刚压缩过。要找回压缩前的原文（命令、报错、生成内容），先用 python ${TRANSCRIPTS} find <关键词> ${transcript} 拿行号，` +
     `再用 show ${transcript} <行号> --grep <正则> 只取那一条；Grep 直接扫 .jsonl 时一行就是整条消息，一次能带出上万字符。` +
-    (guideRead ? `\n本会话压缩前已用 Read 读过 ${PWSH_GUIDE}：全局规则只要求每个会话读一次，不必重读；要查某一条时用 rg -n 定位后只读那一段。` : '')
+    (guideRead ? `\n本会话压缩前已用 Read 读过 ${PWSH_GUIDE}：全局规则只要求每个会话读一次，不必重读；要查某一条时用 rg -n 定位后只读那一段。${PWSH_TRAPS}` : '')
 }
 
 // The hook output for the warnings (user and agent) and the agent-only context, or null when there is neither.
@@ -181,6 +187,8 @@ if (process.argv.includes('--self-test')) {
     [readPwshGuide(toolLine('D:/Codex/.codex/docs/agent-guidance/windows-pwsh-command-guidelines.md')), 'forward slashes count'],
     [!readPwshGuide([mention, toolLine('D:\\x\\windows-pwsh-command-guidelines.md'), toolLine(PWSH_GUIDE, 'Grep'), '{"broken": ' + PWSH_GUIDE_NAME].join('\n')), 'mentions, other copies, other tools and broken lines do not count'],
     [compactContext('t', true).includes('不必重读') && !compactContext('t').includes('不必重读'), 'the read note appears only after a Read of the guide'],
+    [compactContext('t', true).includes('$global:LASTEXITCODE = 0') && compactContext('t', true).includes('\\" 不是转义') &&
+      !compactContext('t').includes('LASTEXITCODE'), 'the three rules ride with the read note, verbatim, and only with it'],
     [evaluate(json({ permissions: { deny: ['Bash'] }, env: both }), 'x') === null, 'all keys set gives no message'],
     [/CLAUDE_CODE_USE_POWERSHELL_TOOL/.test(evaluate(leaky, 'x')), 'the message names the missing key'],
     [!evaluate(leaky, 'x').includes(marker), 'the message carries no env value'],

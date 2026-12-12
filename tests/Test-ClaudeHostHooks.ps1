@@ -355,13 +355,16 @@ try {
     Assert-True ($null -eq $compact.PSObject.Properties['systemMessage']) '压缩指针不得作为界面警告。'
     Assert-True ($compact.hookSpecificOutput.additionalContext.Contains('transcripts.py') -and $compact.hookSpecificOutput.additionalContext.Contains('D:\t\session.jsonl')) '压缩指针必须点名 transcripts.py 和本会话记录。'
     Assert-True (-not $compact.hookSpecificOutput.additionalContext.Contains('不必重读')) '读不到会话记录时不得说命令约束已读过。'
+    Assert-True (-not $compact.hookSpecificOutput.additionalContext.Contains('LASTEXITCODE')) '没读过命令约束时不附它的三条要点。'
     # 会话记录里压缩前有对命令约束的 Read 调用时，指针补一句已读过。
     $transcript = Join-Path $sessionDir 'session.jsonl'
     $guideRead = @{ type = 'assistant'; message = @{ content = @(@{ type = 'tool_use'; name = 'Read'; input = @{ file_path = 'D:\Codex\.codex\docs\agent-guidance\windows-pwsh-command-guidelines.md' } }) } } | ConvertTo-Json -Depth 6 -Compress
     [IO.File]::WriteAllText($transcript, "{`"type`":`"user`"}`n$guideRead`n", [Text.UTF8Encoding]::new($false))
     $compactRead = @{ hook_event_name = 'SessionStart'; source = 'compact'; transcript_path = $transcript } | ConvertTo-Json -Compress
     $result = Invoke-Guard $compactRead -ScriptPath $sessionHookPath -ConfigDir $sessionDir -LocalAppData $sessionDir
-    Assert-True (($result.stdout | ConvertFrom-Json).hookSpecificOutput.additionalContext.Contains('不必重读')) '压缩前读过命令约束时，指针必须说明不必重读。'
+    $readContext = ($result.stdout | ConvertFrom-Json).hookSpecificOutput.additionalContext
+    Assert-True $readContext.Contains('不必重读') '压缩前读过命令约束时，指针必须说明不必重读。'
+    Assert-True ($readContext.Contains('$global:LASTEXITCODE = 0') -and $readContext.Contains("`$ErrorActionPreference = 'Stop'")) '不必重读的说明后面要附压缩后最容易再犯的三条。'
 
     # UniGetUI 的 WinGetForceLocationOnUpdate 开关文件存在时警告。
     $flagDir = Join-Path $sessionDir 'UniGetUI\Configuration'
