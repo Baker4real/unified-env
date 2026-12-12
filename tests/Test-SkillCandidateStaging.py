@@ -85,6 +85,377 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.assertEqual(result['status'], status)
         return result
 
+    def test_bad_run_name_is_distinct_from_bad_git_metadata(self):
+        old, new = self.simple_update()
+        self.run = self.root / 'v2'
+        self.run.mkdir()
+        cfg = self.config(old, new)
+        for action in ('stage', 'verify'):
+            result = self.blocked(cfg, 'invalid-run-directory', action)
+            self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertFalse((self.run / 'skills').exists())
+        self.run = self.root / '20261119-120000-v2'
+        self.run.mkdir()
+        self.ready(self.config(old, new))
+
+    def mapped_owner(self, owner='gsap-core', sibling='gsap-react', target='references/react.md'):
+        self.local = self.active / owner
+        self.old_path = f'skills/{owner}'
+        self.upstream = self.repo / self.old_path
+        self.sibling = self.repo / 'skills' / sibling
+        self.target = target
+        self.mapping = dict(schema_version=1, owner=owner, entries=[
+            dict(name=sibling, upstream_path=f'skills/{sibling}', target=target)])
+        self.header = f'---\nname: {sibling}\nlicense: MIT\n---\n\n'.encode()
+        self.put(self.upstream, 'SKILL.md', b'# Owner\n')
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL)
+        self.put(self.sibling, 'LICENSE', b'unchanged license\n')
+        self.put(self.local, 'SKILL.md', b'# Owner\n')
+        self.put(self.local, 'SOURCE.md', SOURCE)
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        self.put(self.local, target, BASE_SKILL.replace(b'local: old', b'[Local link](../SKILL.md)'))
+        return self.commit()
+
+    def test_pstack_principle_only_layout_remains_usable_before_migration(self):
+        old = self.mapped_owner('poteto-mode', 'principle-example', 'references/principles/example.md')
+        self.put(self.local, 'playbooks/feature.md', b'Run /architect then /benchmark-checklist.\n')
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'# Sample', b'# Revised'))
+        staged = self.ready(self.config(old, self.commit(), name='poteto-mode'))
+        self.assertEqual(staged['changed_paths'], ['references/principles/example.md'])
+
+    def test_pstack_mixed_layout_and_history_accept_normal_prose(self):
+        self.mapped_owner('poteto-mode', 'principle-example', 'references/principles/example.md')
+        for sibling, target in (('architect', 'references/design-shapes.md'),
+                                ('benchmark-checklist', 'references/performance-evidence.md')):
+            source = 'skills/' + sibling
+            self.mapping['entries'].append(dict(name=sibling, upstream_path=source, target=target))
+            self.put(self.repo / source, 'SKILL.md', f'---\nname: {sibling}\n---\n\n'.encode() + BASE_SKILL)
+            self.put(self.local, target, BASE_SKILL)
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        self.put(self.local, 'playbooks/example.md', b'## Why\nAsk the architect why. See /architect-review and /why-not.\n')
+        old = self.commit()
+        for sibling, title in (('architect', 'Architect'), ('benchmark-checklist', 'Benchmark checklist')):
+            self.put(self.repo / 'skills' / sibling, 'SKILL.md', f'---\nname: {sibling}\n---\n\n# {title}\n'.encode())
+        cfg = self.config(old, self.commit(), name='poteto-mode')
+        self.assertEqual(self.ready(cfg)['changed_paths'], ['references/design-shapes.md', 'references/performance-evidence.md'])
+        self.ready(cfg, 'verified', 'verify')
+
+        old = self.mapped_owner('how', 'why', 'references/history.md')
+        self.put(self.local, 'playbooks/example.md', b'## Why\nExample: tell me why this works. See /how and /why-not.\n'
+                                                    b'How/why, [why](../playbooks/why.md), https://example.org/why.\n')
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'# Sample', b'# Why'))
+        cfg = self.config(old, self.commit(), name='how')
+        staged = self.ready(cfg)
+        self.assertEqual(staged['changed_paths'], ['references/history.md'])
+        self.assertTrue((Path(staged['candidate_path']) / self.target).read_bytes().startswith(b'# Why\n'))
+        self.ready(cfg, 'reused')
+
+    def test_pstack_history_does_not_mistake_questions_or_file_names_for_invocations(self):
+        old = self.mapped_owner('how', 'why', 'references/history.md')
+        self.put(self.local, 'playbooks/why.md', b'## Why skill names matter\nUse why to ask about intent.\n'
+                 b'Tell the architect why. Why did the call fail? Example: `why` is a question.\n'
+                 b'Run /how; read /why.md, docs/architect.md or ../why-not/SKILL.md.\n')
+        self.ready(self.config(old, old, name='how'))
+
+    def test_pstack_review_stops_stale_routes_across_the_two_owners(self):
+        old = self.mapped_owner('how', 'why', 'references/history.md')
+        cfg = self.config(old, old, name='how')
+        candidate = Path(self.ready(cfg)['candidate_path'])
+        review = self.run / 'review/how'
+        for path in ('SKILL.md', 'SOURCE.md', 'reference-map.json', self.target):
+            self.put(review, path, (candidate / path).read_bytes())
+        for route in (b'Run /why.', b'`/architect`', b'Run the **architect** skill.', b'The **why** skill.',
+                      b'Invoke `why`', b'Call architect.', b'2. `architect` for the shape.', b'Use /benchmark-checklist.',
+                      b'[History](../why/SKILL.md)', b'..\\architect\\SKILL.md', b'Skill(name="why")'):
+            with self.subTest(route=route):
+                self.put(review, 'playbooks/example.md', route)
+                result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)['status'], 'reference-route-review-required')
+
+    def test_pstack_extra_sources_cannot_swap_owners_or_paths(self):
+        old = self.mapped_owner('how', 'why', 'references/history.md')
+        cfg = self.config(old, old, name='how')
+        for name, target in (('architect', 'references/design-shapes.md'), ('why', 'references/other.md'),
+                             ('why-more', 'references/history.md')):
+            entry = dict(name=name, upstream_path='skills/' + name, target=target)
+            self.put(self.local, 'reference-map.json', json.dumps(self.mapping | dict(entries=[entry])).encode())
+            self.blocked(cfg, 'invalid-reference-map')
+
+    def test_only_sibling_changes_update_reference_and_preserve_local_link(self):
+        old = self.mapped_owner()
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'upstream: old', b'upstream: new'))
+        cfg = self.config(old, self.commit(), name='gsap-core')
+        staged = self.ready(cfg)
+        self.assertEqual(staged['changed_paths'], ['references/react.md'])
+        self.assertEqual((Path(staged['candidate_path']) / self.target).read_bytes(),
+                         b'# Sample\nupstream: new\none\ntwo\nthree\nfour\n[Local link](../SKILL.md)\n')
+        self.assertIn(b'upstream: old', (self.local / self.target).read_bytes())
+        self.ready(cfg, 'reused')
+        self.ready(cfg, 'verified', 'verify')
+
+    def test_exact_guide_mappings_merge_sibling_bodies_and_keep_local_resources(self):
+        for owner, name, target in (
+                ('improve-animations', 'find-animation-opportunities', 'references/opportunities/guide.md'),
+                ('transitions-dev', 'transitions-polish', 'references/polish/guide.md')):
+            with self.subTest(owner=owner):
+                self.mapped_owner(owner, name, target)
+                local_folder = Path('.') if owner == 'improve-animations' else Path('references/polish')
+                resources = ({'CHOREOGRAPH.md': b'Upstream shared note\n', 'CHOREOGRAPH-RECIPES.md': b'Recipes\n'}
+                             if owner == 'improve-animations' else
+                             {'_root.css': b':root {}\n', 'LICENSE.txt': b'License terms\n',
+                              '_refine-rules.md': b'Polish rules (transitions-polish) apply to tokens.\n'})
+                for path, content in resources.items():
+                    self.put(self.sibling, path, content)
+                    self.put(self.local, local_folder / path, content)
+                old = self.commit()
+                self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'# Sample', b'# Updated'))
+                cfg = self.config(old, self.commit(), name=owner)
+                staged = self.ready(cfg)
+                self.assertEqual(staged['changed_paths'], [target])
+                candidate = Path(staged['candidate_path'])
+                self.assertEqual((candidate / target).read_bytes(),
+                                 b'# Updated\nupstream: old\none\ntwo\nthree\nfour\n[Local link](../SKILL.md)\n')
+                for path, content in resources.items():
+                    self.assertEqual((candidate / local_folder / path).read_bytes(), content)
+                self.ready(cfg, 'verified', 'verify')
+
+    def test_exact_guide_rejects_unmapped_names_resource_changes_and_incomplete_review(self):
+        self.mapped_owner('transitions-dev', 'transitions-polish', 'references/polish/guide.md')
+        self.put(self.sibling, '_root.css', b'original')
+        self.put(self.local, 'references/polish/_root.css', b'local')
+        old = self.commit()
+        self.put(self.sibling, '_root.css', b'new')
+        changed = self.config(old, self.commit(), name='transitions-dev')
+        error = self.blocked(changed, 'reference-resources-changed')
+        self.assertEqual(error['path'], 'skills/transitions-polish/_root.css')
+        self.assertEqual((self.local / 'references/polish/_root.css').read_bytes(), b'local')
+
+        cfg = self.config(old, old, name='transitions-dev')
+        for sibling in ('transitions-polish-extra', 'find-animation-opportunities'):
+            entry = dict(name=sibling, target=self.target, upstream_path=f'skills/{sibling}')
+            self.put(self.local, 'reference-map.json', json.dumps(self.mapping | dict(entries=[entry])).encode())
+            self.blocked(cfg, 'invalid-reference-map')
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        staged = self.ready(cfg)
+        review = self.run / 'review/transitions-dev'
+        for path in ('SKILL.md', 'SOURCE.md', 'reference-map.json', self.target):
+            self.put(review, path, (Path(staged['candidate_path']) / path).read_bytes())
+        result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'reference-resource-drift')
+
+    def test_polish_label_does_not_suppress_an_actual_legacy_invocation(self):
+        old = self.mapped_owner('transitions-dev', 'transitions-polish', 'references/polish/guide.md')
+        path = 'references/polish/_refine-rules.md'
+        self.put(self.local, path, b'Polish rules (transitions-polish)\nRun /transitions-polish.\n')
+        err = self.blocked(self.config(old, old, name='transitions-dev'), 'reference-route-review-required')
+        self.assertEqual(err['path'], path)
+
+    def test_exact_reference_names_replay_headed_and_plain_bodies(self):
+        for owner, sibling, target in (
+                ('animate', 'animation-vocabulary', 'references/vocabulary.md'),
+                ('sharpen', 'reframe', 'references/terminology.md'),
+                ('create-verification-skill', 'maintain-verification-skill', 'references/maintenance.md')):
+            with self.subTest(owner=owner):
+                self.mapped_owner(owner, sibling, target)
+                header = f'---\nname: {sibling}\ndescription: "Local"\n'.encode()
+                if owner != 'animate':
+                    header += b'disable-model-invocation: true\n'
+                header += b'---\n\n'
+                body = BASE_SKILL.removeprefix(b'# Sample\n') if owner == 'sharpen' else BASE_SKILL
+                self.put(self.sibling, 'SKILL.md', header + body)
+                self.put(self.local, target, body.replace(b'local: old', b'local: link'))
+                old = self.commit()
+                self.put(self.sibling, 'SKILL.md', header + body.replace(b'upstream: old', b'upstream: new'))
+                cfg = self.config(old, self.commit(), name=owner)
+                staged = self.ready(cfg)
+                result = (Path(staged['candidate_path']) / target).read_bytes()
+                self.assertTrue(result.startswith(b'upstream: new' if owner == 'sharpen' else b'# Sample\nupstream: new'))
+                self.assertTrue(result.endswith(b'local: link\n'))
+                self.ready(cfg, 'verified', 'verify')
+
+    def vibe_owner(self):
+        self.local = self.active / 'vibe-idea'
+        self.old_path = 'plugins/qima/skills/vibe-idea'
+        self.upstream = self.repo / self.old_path
+        self.put(self.upstream, 'SKILL.md', BASE_SKILL)
+        self.put(self.local, 'SKILL.md', b'---\nname: vibe-idea\ndisable-model-invocation: true\n---\nRouter\n' + BASE_SKILL)
+        self.put(self.local, 'SOURCE.md', SOURCE)
+        for root in (self.upstream, self.local):
+            self.put(root, 'references/idea.md', b'Idea checklist\n')
+        self.mapping = dict(schema_version=1, owner='vibe-idea', entries=[])
+        for slug in ('interaction', 'architecture', 'design', 'prototype', 'implement'):
+            name = f'vibe-{slug}'
+            source = f'plugins/qima/skills/{name}'
+            stage = f'stages/{slug}'
+            target = f'{stage}/guide.md'
+            self.mapping['entries'].append(dict(name=name, upstream_path=source, target=target))
+            header = f'---\nname: {name}\ndescription: >-\n  Stage text\n  continues\n---\n\n'.encode()
+            self.put(self.repo / source, 'SKILL.md', header + BASE_SKILL.replace(b'# Sample', b'# ' + name.encode()))
+            self.put(self.local, target, BASE_SKILL.replace(b'# Sample', b'# Local heading'))
+            self.put(self.repo / source, 'references/nested/note.md', b'Run /vibe-design\n')
+            self.put(self.local / stage, 'references/nested/note.md', b'See [Design](../../../design/guide.md)\n')
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        return self.commit()
+
+    def test_vibe_preserves_router_and_reference_links_when_one_stage_changes(self):
+        old = self.vibe_owner()
+        prototype = self.upstream.parent / 'vibe-prototype'
+        self.put(prototype, 'SKILL.md', (prototype / 'SKILL.md').read_bytes().replace(b'local: old', b'new step'))
+        cfg = self.config(old, self.commit(), name='vibe-idea')
+        result = self.ready(cfg)
+        self.assertEqual(result['changed_paths'], ['stages/prototype/guide.md'])
+        candidate = Path(result['candidate_path'])
+        self.assertEqual((candidate / 'stages/prototype/guide.md').read_bytes(),
+                         b'# Local heading\nupstream: old\none\ntwo\nthree\nfour\nnew step\n')
+        self.assertEqual((candidate / 'SKILL.md').read_bytes(), (self.local / 'SKILL.md').read_bytes())
+        self.assertEqual((candidate / 'references/idea.md').read_bytes(), b'Idea checklist\n')
+        self.assertEqual((candidate / 'stages/design/references/nested/note.md').read_bytes(),
+                         b'See [Design](../../../design/guide.md)\n')
+        self.ready(cfg, 'reused')
+        self.ready(cfg, 'verified', 'verify')
+
+    def test_vibe_stages_cannot_silently_fall_back_when_map_is_lost(self):
+        old = self.vibe_owner()
+        (self.local / 'reference-map.json').unlink()
+        cfg = self.config(old, old, name='vibe-idea')
+        self.blocked(cfg, 'missing-reference-map')
+        self.assertFalse((self.run / 'skills').exists())
+
+    def test_vibe_requires_exact_plugin_tree_and_all_stage_entries(self):
+        old = self.vibe_owner()
+        self.put(self.repo, 'skills/vibe-idea/SKILL.md', b'# Wrong short path\n')
+        new = self.commit()
+        self.blocked(self.config(old=new, new=new, name='vibe-idea', upstream_path='skills/vibe-idea'),
+                     'invalid-reference-map')
+        cfg = self.config(old, new, name='vibe-idea')
+        first, *rest = self.mapping['entries']
+        for entries in (rest, [first, first, *rest], [dict(first, upstream_path='skills/vibe-interaction'), *rest],
+                        [dict(first, target='stages/design/guide.md'), *rest],
+                        [dict(first, name='vibe-unknown'), *rest]):
+            self.put(self.local, 'reference-map.json', json.dumps(self.mapping | dict(entries=entries)).encode())
+            self.blocked(cfg, 'invalid-reference-map')
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        self.put(self.upstream, 'references/next.md', b'Run /vibe-interaction.\n')
+        self.blocked(self.config(old, self.commit(), name='vibe-idea'), 'reference-route-review-required')
+        self.assertFalse((self.run / 'skills/staging/vibe-idea/receipt.json').exists())
+
+    def test_vibe_resource_changes_and_missing_local_overlays_block(self):
+        old = self.vibe_owner()
+        filename = 'plugins/qima/skills/vibe-design/references/extra.md'
+        self.put(self.repo, filename, b'new file')
+        error = self.blocked(self.config(old, self.commit(), name='vibe-idea'), 'reference-resources-changed')
+        self.assertEqual(error['path'], filename)
+        cfg = self.config(old, old, name='vibe-idea')
+        missing = 'stages/prototype/references/nested/note.md'
+        (self.local / missing).unlink()
+        error = self.blocked(cfg, 'missing-reference-resource')
+        self.assertEqual(error['path'], missing)
+        self.put(self.local, missing, b'Local link overlay\n')
+        staged = self.ready(cfg)
+        self.assertEqual(staged['changed_path_count'], 0)
+        candidate = Path(staged['candidate_path'])
+        review = self.run / 'review/vibe-idea'
+        for item in candidate.rglob('*'):
+            if item.is_file() and item.relative_to(candidate).as_posix() != missing:
+                self.put(review, item.relative_to(candidate), item.read_bytes())
+        result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'reference-resource-drift')
+
+    def test_mapped_reference_rejects_stale_route_but_not_history_or_new_names(self):
+        old = self.mapped_owner()
+        self.put(self.local, 'SOURCE.md', SOURCE + b'Previous source: skills/gsap-react\n')
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'one\n', b'use **gsap-react**\n'))
+        bad = self.config(old, self.commit(), name='gsap-core')
+        error = self.blocked(bad, 'reference-route-review-required')
+        self.assertEqual(error['path'], self.target)
+        self.put(self.sibling, 'SKILL.md', self.header.replace(b'MIT', b'ISC') + BASE_SKILL)
+        self.put(self.repo, 'skills/gsap-react-extra/SKILL.md', b'# New independent skill\n')
+        self.put(self.upstream, 'SKILL.md', b'# Owner\nSee gsap-react-extra.\n')
+        new = self.commit()
+        staged = self.ready(self.config(old, new, name='gsap-core'))
+        self.assertEqual(staged['changed_paths'], ['SKILL.md'])
+        extra = self.config(None, new, mode='install', name='gsap-react-extra', upstream_path='skills/gsap-react-extra')
+        self.ready(extra)
+
+    def test_mapped_reference_review_and_reuse_require_projection_and_complete_targets(self):
+        old = self.mapped_owner('poteto-mode', 'principle-test', 'references/principles/test.md')
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'# Sample', b'# New title'))
+        cfg = self.config(old, self.commit(), name='poteto-mode')
+        staged = self.ready(cfg)
+        candidate = Path(staged['candidate_path'])
+        self.assertTrue((candidate / self.target).read_bytes().startswith(b'# New title\n'))
+        review = self.run / 'review/poteto-mode'
+        for path in ('SKILL.md', 'SOURCE.md', 'reference-map.json'):
+            self.put(review, path, (candidate / path).read_bytes())
+
+        def verify_review(status):
+            result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+            self.assertEqual(result.returncode, 0 if status == 'reviewed' else 2, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)['status'], status)
+
+        verify_review('missing-reference-target')
+        self.put(review, self.target, (candidate / self.target).read_bytes())
+        self.put(review, 'playbooks/call.md', b'Run /principle-test.\n')
+        verify_review('reference-route-review-required')
+        self.put(review, 'playbooks/call.md', b'Read [Test](../references/principles/test.md).\n')
+        verify_review('reviewed')
+        self.put(review, 'reference-map.json', b'{}')
+        verify_review('reference-map-drift')
+        receipt = Path(staged['receipt_path'])
+        record = json.loads(receipt.read_bytes())
+        del record['binding']['reference_projection_sha256']
+        receipt.write_text(json.dumps(record), encoding='utf-8')
+        self.blocked(cfg, 'receipt-input-drift', 'verify')
+        self.blocked(cfg, 'receipt-input-drift')
+
+    def test_mapped_reference_conflict_missing_rename_and_resource_changes_block(self):
+        old = self.mapped_owner()
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL.replace(b'local: old', b'local: changed'))
+        cfg = self.config(old, self.commit(), name='gsap-core')
+        self.assertEqual(self.blocked(cfg, 'text-merge-conflict')['path'], self.target)
+        for content, status in ((BASE_SKILL, 'invalid-reference-source'),
+                                (self.header.replace(b'gsap-react', b'gsap-other') + BASE_SKILL,
+                                 'invalid-reference-identity')):
+            self.put(self.sibling, 'SKILL.md', content)
+            self.blocked(self.config(old, self.commit(), name='gsap-core'), status)
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL)
+        self.put(self.sibling, 'assets/new.txt', b'new resource')
+        self.blocked(self.config(old, self.commit(), name='gsap-core'), 'reference-resources-changed')
+        self.sibling.rename(self.repo / 'skills/gsap-renamed')
+        self.blocked(self.config(old, self.commit(), name='gsap-core'), 'missing-reference-source')
+        self.assertFalse((self.run / 'skills/staging/gsap-core/receipt.json').exists())
+
+    def test_mapped_reference_requires_precise_local_map_and_existing_target(self):
+        old = self.mapped_owner()
+        cfg = self.config(old, old, name='gsap-core')
+        entry = self.mapping['entries'][0]
+        for override in (dict(schema_version=True), dict(extra=True), dict(owner='poteto-mode'),
+                         dict(entries=[]), dict(entries=[entry, entry]),
+                         dict(entries=[dict(entry, upstream_path='skills/gsap-other')]),
+                         dict(entries=[dict(entry, target='references/../SKILL.md')]),
+                         dict(entries=[dict(entry, name='gsap-core')])):
+            with self.subTest(override=override):
+                self.put(self.local, 'reference-map.json', json.dumps(self.mapping | override).encode())
+                self.blocked(cfg, 'invalid-reference-map')
+        self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
+        self.put(self.local, self.target, b'\xef\xbb\xbf')
+        self.blocked(cfg, 'missing-reference-target')
+        self.put(self.local, self.target, b'')
+        self.blocked(cfg, 'missing-reference-target')
+        (self.local / self.target).unlink()
+        self.blocked(cfg, 'missing-reference-target')
+        self.assertFalse((self.run / 'skills').exists())
+
+    def test_reference_resource_mode_change_is_not_zero_payload(self):
+        old = self.mapped_owner()
+        self.git('update-index', '--chmod=+x', 'skills/gsap-react/LICENSE')
+        tree = self.git('write-tree').decode().strip()
+        new = self.git('commit-tree', tree, '-m', 'Mode-only change').decode().strip()
+        self.blocked(self.config(old, new, name='gsap-core'), 'reference-resources-changed')
+
     def test_update_merges_the_literal_subtree_and_preserves_active_overlay_bytes(self):
         self.put(self.upstream, 'SKILL.md', BASE_SKILL)
         self.put(self.upstream, 'resources/retired.txt', b'retired\n')

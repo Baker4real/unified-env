@@ -279,16 +279,40 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 ## 逐项暂存技能候选
 
-使用已有本地仓库和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`；多技能大仓拉取前先查 `gh api repos/<owner>/<repo>/compare/<old>...<new> --jq '[.files[].filename]'`，`upstream_path` 下零变更时直接跳过拉取；需要拉取时优先在空目录 `git init` + `git config core.autocrlf false` + `git fetch --depth 1 <repoUrl> <oldRefOrCommit> <newRefOrCommit>` 只取两个目标提交，避免全历史 `git clone` 在大包上卡死）。为一个技能在当次证据目录保存配置。
+**分发主本与离线副本**：每轮日更开始和结束、以及每次整组更新前后，都从项目根运行 `python -B -I scripts/daily-update/check-skill-mirrors.py --root D:/agents/skills-manager/skills`。四组分发主本分别为 `animate/CHOREOGRAPH.md`、`animate/CHOREOGRAPH-RECIPES.md`、`to-spec/scripts/glossary_hits.py`、`to-spec/scripts/pending_hits.py`。其余副本供离线使用。检查退出非零时停止对应组，核清差异后按受管流程将副本与主本对齐，再执行同一检查；通过后才继续该组或记为完成。
+
+使用已有本地仓库和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`）。多技能大仓可先查 `gh api repos/<owner>/<repo>/compare/<old>...<new>`。仅当差异完整、覆盖改名前后路径且已证明实装基线、`upstream_path`、全部映射目录及共用依赖均无变化时，才跳过拉取。否则优先在空目录 `git init` + `git config core.autocrlf false` + `git fetch --depth 1 <repoUrl> <oldRefOrCommit> <newRefOrCommit>` 只取两个目标提交。
+
+**同源按需参考**：核对下列 owner 时，先读该 owner 根的 `reference-map.json`，与来源账本及实装文件对账。同一来源组的 `resource_paths` 保留各 owner 映射资源和内联来源的并集，单项更新不能覆盖其他项。稳定目录补缺只将同源且名称和路径精确匹配的映射项视作 owner 已覆盖，不作为独立技能补装；未映射的新增项仍单独评估。预期映射缺失或覆盖不全时先阻塞该组，不把缺口当成新装。即使只有兄弟目录变化，也以 owner 的原路径及实装基线执行 `update`。
+
+映射示例：`{"schema_version":1,"owner":"gsap-core","entries":[{"name":"gsap-react","upstream_path":"skills/gsap-react","target":"references/react.md"}]}`。`poteto-mode` 的 `skills/principle-<slug>` 对应 `references/principles/<slug>.md`。
+
+- `poteto-mode` 在原有原则映射外，将 `skills/architect` 映射到 `references/design-shapes.md`，将 `skills/benchmark-checklist` 映射到 `references/performance-evidence.md`。`how` 将 `skills/why` 映射到 `references/history.md`。检查两个 owner 的正文和 playbook 是否重新调用旧命令，区分英文标题、普通问句和实际调用。
+- `improve-animations` 只映射 `skills/find-animation-opportunities` 到 `references/opportunities/guide.md`，复用 owner 根的 `CHOREOGRAPH.md` 和 `CHOREOGRAPH-RECIPES.md`。
+- `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。
+- `animate`、`sharpen`、`create-verification-skill` 分别将 `skills/animation-vocabulary`、`skills/reframe`、`skills/maintain-verification-skill` 映射到 `references/vocabulary.md`、`references/terminology.md`、`references/maintenance.md`。
+- `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留手动路由和第一阶段正文，第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
+
+暂存器对两个提交核对兄弟 `SKILL.md` 的名称，去掉开头的 frontmatter 和空行，正文连同标题按目标路径三方合并，保留本地相对链接。兄弟资源不自动覆盖；缺文件、改名、资源变更（`reference-resources-changed` 附变化路径）、合并冲突或 Markdown 出现旧路由（`reference-route-review-required`）时停止，复核原始差异和调用关系。`verify` 和复用都会重新核对映射，旧收据不匹配时换新运行目录，不覆盖原收据。
+
+**内联与转发**：`skills/productivity/grill-me` 并入 `grilling`，`skills/in-your-own-words` 并入 `interrogate`，两者都不使用 `reference-map.json`。每轮按各来源组的 `resource_paths` 和退役记录精确核对这两个上游目录，从实装基线查完整差异。变化时在对应 owner 的审阅副本中人工合并短规则，冲突或缺证据时阻塞，不独立补装。
+
+**跨源按需参考**：每轮单独读取 `impeccable/reference/opendesign/source.json`，用其中记录的 `nexu-io/open-design` 正式 tag 和精确 commit 作为实装基线，核对最新正式 tag 对应的提交和 `skills/frontend-design` 全目录差异。退役的是独立命令；即使原来源组只有这一项、未进入 sweep 或 `impeccable` 本身未更新，也要查新，不独立补装。无变化沿用；有变化在 `impeccable` 独立审阅副本内合并参考和许可，经受管更新验收。两条上游基线分别维护，不将 OpenDesign 的提交写成 `impeccable` 的来源检查点。缺少证据、差异不完整或合并冲突时阻塞并报告，不推进基线。
+
+为一个技能在当次证据目录保存配置。`invalid-run-directory` 表示证据目录名不符合时间戳约定。复验用新的 `<yyyyMMdd-HHmmss>-v2` 目录，不用单独的 `v2`，也不覆盖旧收据。
 
 ~~~json
-{"run_directory":"D:/agents/run-evidence/daily-codex-ecosystem-update/<ts>","repository":"D:/path/to/upstream-clone","active_root":"D:/agents/skills-manager/skills","name":"<skill>","mode":"update","upstream_path":"skills/<skill>","old_commit":"<精确旧提交>","new_commit":"<精确新提交>"}
+{"run_directory":"D:/agents/run-evidence/daily-codex-ecosystem-update/<yyyyMMdd-HHmmss>","repository":"D:/path/to/upstream-clone","active_root":"D:/agents/skills-manager/skills","name":"<skill>","mode":"update","upstream_path":"skills/<skill>","old_commit":"<精确旧提交>","new_commit":"<精确新提交>"}
 ~~~
 
 ~~~powershell
 python -B scripts/daily-update/stage-skill-candidates.py stage --config <当次单技能配置>
 python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一配置>
 ~~~
+
+**更新候选早检**：在安装预演之前，运行 `python -B -I scripts/daily-update/check-skill-preflight.py --candidate <单项候选目录> --active-root D:/agents/skills-manager/skills`。它复用本机可信检查器，只读检查历史来源、行尾和入口中的资源引用。项目交付物标为 `<project-root>/...`。受管预演一次只暂存一个技能：跨技能资料先验证并分发提供方，再预演引用方，不能依赖暂存树里的兄弟目录。检查失败先看返回的定位和修复建议；通过也不能跳过受管预演、安装与交付验收。
+
+**核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`。使用真实绝对目录。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
 
 新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到 `text-merge-conflict`（未写 `receipt.json`）且本地 overlay 可安全三方消解时，在独立审阅副本 `<当次目录>/skills/review/<skill>` 完成合并，经 `install_skill_guarded.py --candidate <审阅副本> --candidate-integrity-only` 生成指纹后直接走 `--dry-run` 与正式激活；无法安全合并或哈希漂移时记录对应阻塞。
 

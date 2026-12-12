@@ -33,6 +33,22 @@ MAX_TREE = 128 * 1024 * 1024
 MAX_SAMPLE_PATH_BYTES = 256
 SOURCE = 'SOURCE.md'
 SKILL = 'SKILL.md'
+REFERENCE_MAP = 'reference-map.json'
+VIBE_ROOT = 'plugins/qima/skills'
+VIBE_STAGES = ('interaction', 'architecture', 'design', 'prototype', 'implement')
+POTETO_EXTRAS = {'architect': 'references/design-shapes.md',
+                 'benchmark-checklist': 'references/performance-evidence.md'}
+REFERENCE_OWNERS = {
+    'gsap-core': (r'gsap-([a-z0-9]+(?:-[a-z0-9]+)*)', 'references/{}.md'),
+    'poteto-mode': (r'principle-([a-z0-9]+(?:-[a-z0-9]+)*)', 'references/principles/{}.md'),
+    'how': ('why', 'references/history.md'),
+    'improve-animations': ('find-animation-opportunities', 'references/opportunities/guide.md'),
+    'transitions-dev': ('transitions-polish', 'references/polish/guide.md'),
+    'animate': ('animation-vocabulary', 'references/vocabulary.md'),
+    'sharpen': ('reframe', 'references/terminology.md'),
+    'create-verification-skill': ('maintain-verification-skill', 'references/maintenance.md'),
+    'vibe-idea': ('vibe-(' + '|'.join(VIBE_STAGES) + ')', 'stages/{}/guide.md'),
+}
 DIRECTORY = object()
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]')
@@ -148,7 +164,12 @@ def config_context(config_path):
     if not config_path.is_relative_to(run) or not run.is_relative_to(EVIDENCE_ROOT):
         raise StageError('outside-current-run')
     checked_path(run)
-    writer = RunEvidence(run)
+    try:
+        writer = RunEvidence(run)
+    except ValueError as exc:
+        if str(exc) in ('invalid-run-directory', 'run-directory-not-found', 'reparse-evidence'):
+            raise StageError(str(exc)) from exc
+        raise
     state_root = writer.root / 'skills' / 'staging'
     if any(overlaps(state_root, root) for root in (repo, active)):
         raise StageError('staging-overlaps-input')
@@ -241,10 +262,10 @@ class Git:
             raise StageError('upstream-path-is-not-tree')
         return tree
 
-    def read_tree(self, tree):
+    def read_tree(self, tree, *paths, modes=None):
         payload, files, objects = {}, {}, {}
         total_size = 0
-        raw = self.run('ls-tree', '-r', '-t', '-z', '-l', tree)
+        raw = self.run('ls-tree', '-r', '-t', '-z', '-l', tree, '--', *paths)
         if raw and (not raw.endswith(b'\0') or raw.count(b'\0') > MAX_ENTRIES):
             raise StageError('git-tree-listing-limit')
         for entry in raw.split(b'\0')[:-1]:
@@ -257,6 +278,8 @@ class Git:
             if mode == '040000' and kind == 'tree':
                 payload[path] = DIRECTORY
             elif mode in ('100644', '100755') and kind == 'blob' and size.isdecimal():
+                if modes is not None:
+                    modes[path] = mode
                 size = int(size)
                 total_size += size
                 if size > MAX_FILE or total_size > MAX_TREE:
@@ -393,6 +416,159 @@ def seal(payload):
     return {'tree_sha256': h.hexdigest(), 'file_count': files, 'directory_count': directories}
 
 
+def mapped_references(config, active):
+    owner = config['name']
+    if config['mode'] != 'update' or not active:
+        return {}
+    if REFERENCE_MAP not in active:
+        if owner == 'vibe-idea' and 'stages' in active:
+            raise StageError('missing-reference-map')
+        return {}
+    raw = active[REFERENCE_MAP]
+    root = VIBE_ROOT if owner == 'vibe-idea' else 'skills'
+    if (owner not in REFERENCE_OWNERS or config['upstream_path'] != f'{root}/{owner}'
+            or not isinstance(raw, bytes) or len(raw) > MAX_JSON):
+        raise StageError('invalid-reference-map')
+    try:
+        mapping = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise StageError('invalid-reference-map') from exc
+    if (not isinstance(mapping, dict) or set(mapping) != {'schema_version', 'owner', 'entries'}
+            or type(mapping['schema_version']) is not int or mapping['schema_version'] != 1
+            or mapping['owner'] != owner or not isinstance(mapping['entries'], list) or not mapping['entries']):
+        raise StageError('invalid-reference-map')
+    pattern, target_path = REFERENCE_OWNERS[owner]
+    targets = {}
+    for item in mapping['entries']:
+        if not isinstance(item, dict) or set(item) != {'name', 'upstream_path', 'target'}:
+            raise StageError('invalid-reference-map')
+        name = item['name']
+        if not isinstance(name, str) or not NAME.fullmatch(name) or name == owner:
+            raise StageError('invalid-reference-map')
+        if owner == 'poteto-mode' and name in POTETO_EXTRAS:
+            target = POTETO_EXTRAS[name]
+        elif match := re.fullmatch(pattern, name):
+            target = target_path.format(*match.groups())
+        else:
+            raise StageError('invalid-reference-map')
+        source = f'{root}/{name}'
+        check_relative(target)
+        if source in targets or item['upstream_path'] != source or item['target'] != target:
+            raise StageError('invalid-reference-map')
+        require_reference(active, target)
+        targets[source] = target
+    if owner == 'vibe-idea' and len(targets) != len(VIBE_STAGES):
+        raise StageError('invalid-reference-map')
+    return targets
+
+
+def require_reference(payload, target):
+    raw = payload.get(target)
+    text = raw.decode('utf-8-sig').strip() if isinstance(raw, bytes) else ''
+    if not text:
+        raise StageError('missing-reference-target', path=target)
+    if '\x00' in text or text.partition('\n')[0].strip() == '---':
+        raise StageError('invalid-reference-target', path=target)
+
+
+def retired_routes(targets):
+    names = {path.rsplit('/', 1)[1] for path in targets}
+    patterns = []
+    # The two pstack owners call one another's skills. Ordinary questions and headings are not routes.
+    if names.intersection({'why', *POTETO_EXTRAS}):
+        names.difference_update(('why', 'architect'))
+        names.add('benchmark-checklist')
+        word = rb'(?:why|architect)(?![a-z0-9_-]|\.[a-z0-9])'
+        marked = rb'[`*"\x27]+'
+        patterns.extend((
+            rb'(?<![a-z0-9_./-])/' + word,
+            rb'(?<![a-z0-9_-])' + word + rb'[/\\]SKILL\.md\b',
+            rb'\bskill\s*\(\s*(?:(?:name|skill)\s*=\s*)?["\x27]?' + word,
+            rb'(?:\bthe[ \t]+|[`*]+)' + word + rb'[`*]*[ \t]+(?:skill|command)\b',
+            rb'\b(?:invoke|run|call|load|route to|route through|skill[:=]?)[ \t]+(?:the[ \t]+)?[`*"\x27]*' + word,
+            rb'\buse[ \t]+(?:the[ \t]+)?' + marked + word,
+            rb'\buse[ \t]+' + word + rb'(?=[.,;:]|\s+(?:first|skill|command)\b|\Z)',
+            '(?:调用|执行|加载|转到|路由到|→|->)'.encode() + rb'[ \t`*]*' + word,
+            rb'(?:`architect`|\*\*architect\*\*)(?=[ \t]+(?:first|for|unless|or)\b)',
+        ))
+    if names:
+        literals = b'|'.join(name.encode('ascii') for name in sorted(names))
+        patterns.append(rb'(?<![a-z0-9_-])(?:' + literals + rb')(?![a-z0-9_-])')
+    return re.compile(b'|'.join(patterns), re.I)
+
+
+def check_references(payload, active, targets):
+    if not targets:
+        return
+    if payload.get(REFERENCE_MAP) != active[REFERENCE_MAP]:
+        raise StageError('reference-map-drift')
+    for target in targets.values():
+        require_reference(payload, target)
+    protected = set()
+    if 'skills/transitions-polish' in targets:
+        protected.update(f'references/polish/{name}' for name in ('_root.css', '_refine-rules.md', 'LICENSE.txt'))
+    if any(source.startswith(VIBE_ROOT + '/') for source in targets):
+        prefixes = tuple(f'stages/{slug}/references/' for slug in VIBE_STAGES)
+        protected.update(path for path in active.keys() | payload.keys() if path.startswith(prefixes))
+    for path in sorted(protected):
+        if active.get(path) != payload.get(path):
+            raise StageError('reference-resource-drift', path=sample_path(path))
+    route = retired_routes(targets)
+    for path, raw in payload.items():
+        if path == SOURCE or not path.lower().endswith('.md') or not isinstance(raw, bytes):
+            continue
+        # The original Refine resource starts with a label, not an invocation.
+        if path == 'references/polish/_refine-rules.md' and raw == active.get(path):
+            raw = raw.removeprefix(b'Polish rules (transitions-polish)')
+        if route.search(raw):
+            raise StageError('reference-route-review-required', path=sample_path(path))
+
+
+def reference_body(raw, source):
+    match = re.match(rb'(?:\xef\xbb\xbf)?---[ \t]*\r?\n(.*?)^---[ \t]*\r?\n(?:[ \t]*\r?\n)*', raw, re.S | re.M)
+    if not match or b'\x00' in raw or not raw[match.end():].strip():
+        raise StageError('invalid-reference-source', path=source)
+    names = re.findall(rb'^name[ \t]*:[ \t]*([^\r\n]*)', match[1], re.M)
+    name = source.rsplit('/', 1)[1].encode('ascii')
+    if len(names) != 1 or names[0].strip() not in (name, b'"' + name + b'"', b"'" + name + b"'"):
+        raise StageError('invalid-reference-identity', path=source)
+    raw.decode('utf-8')
+    return raw[match.end():]
+
+
+def project_references(git, binding, targets, before, incoming, active):
+    # Only the mapped siblings participate. Feed their bodies into the owner's normal three-way merge.
+    resources = []
+    for key, payload in (('old_commit', before), ('new_commit', incoming)):
+        modes = {}
+        siblings = git.read_tree(binding[key], *targets, modes=modes)
+        if REFERENCE_MAP in payload:
+            raise StageError('reference-target-collision', path=REFERENCE_MAP)
+        for source, target in targets.items():
+            path = f'{source}/{SKILL}'
+            if target in payload:
+                raise StageError('reference-target-collision', path=target)
+            if not isinstance(siblings.get(path), bytes):
+                raise StageError('missing-reference-source', path=path)
+            payload[target] = reference_body(siblings.pop(path), source)
+        resources.append({path: (mode, siblings.get(path)) for path, mode in modes.items()})
+    old, new = resources
+    for path in sorted(old.keys() | new.keys()):
+        if old.get(path) != new.get(path):
+            raise StageError('reference-resources-changed', path=sample_path(path))
+    if binding['name'] == 'vibe-idea':
+        # The files may contain local link rewrites. Require coverage, not upstream byte equality.
+        for source, target in targets.items():
+            for path in old:
+                if not path.startswith(source + '/references/'):
+                    continue
+                local = target.rsplit('/', 1)[0] + path[len(source):]
+                if not isinstance(active.get(local), bytes):
+                    raise StageError('missing-reference-resource', path=sample_path(local))
+    # Reject legacy receipts that bound only the owner trees even when both commits match.
+    binding['reference_projection_sha256'] = seal({target: incoming[target] for target in targets.values()})['tree_sha256']
+
+
 def replay_overlay(git, attempt, before, active, incoming):
     result = {}
     size = 0
@@ -506,6 +682,10 @@ def stage_or_verify(action, config_path, reviewed_path=None):
     receipt_exists = ordinary_stat(receipt) is not None
     active = read_disk_tree(active_path, active=True)
     active_seal = seal(active)
+    targets = mapped_references(config, active)
+    incoming = git.read_tree(new_tree)
+    if targets:
+        project_references(git, binding, targets, before, incoming, active)
 
     def verify(status):
         record = read_json(receipt)
@@ -531,7 +711,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
         expected_record = receipt_record(binding, number, active_seal, candidate_seal)
         if json.dumps(record, sort_keys=True) != json.dumps(expected_record, sort_keys=True):
             raise StageError('invalid-receipt')
-        incoming = git.read_tree(new_tree)
+        check_references(payload, active, targets)
         unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
         validate_line_endings(payload, incoming, active, unchanged)
         if reviewed is None:
@@ -540,6 +720,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
         require_file(review_payload, SKILL, 'invalid-reviewed-candidate')
         if review_payload.get(SOURCE) != payload.get(SOURCE):
             raise StageError('candidate-provenance-drift')
+        check_references(review_payload, active, targets)
         validate_line_endings(review_payload, incoming, payload, unchanged)
         result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload, seal(review_payload))
         result['skill_md_sha256'] = hashlib.sha256(review_payload[SKILL]).hexdigest()
@@ -550,7 +731,6 @@ def stage_or_verify(action, config_path, reviewed_path=None):
     if action == 'verify':
         raise StageError('receipt-not-found')
 
-    incoming = git.read_tree(new_tree)
     require_file(incoming, SKILL, 'upstream-skill-missing')
     if config['mode'] == 'update':
         require_file(active, SKILL, 'active-skill-missing')
@@ -563,6 +743,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
     candidate = evidence_path(writer, attempt.relative_to(writer.root) / 'candidate')
     payload = replay_overlay(git, attempt, before, active, incoming) if old_tree is not None else incoming
     require_file(payload, SKILL, 'candidate-skill-missing')
+    check_references(payload, active, targets)
     unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
     validate_line_endings(payload, incoming, active, unchanged)
     candidate_seal = seal(payload)
