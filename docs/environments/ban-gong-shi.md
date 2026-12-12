@@ -172,15 +172,28 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 
 ### 模型勾选与验收
 
-1. 在办公室设备运行 `& 'D:/Apps/Magpie/magpie.exe' provider models ai | Out-String`，直接读取幻灵AI的已勾选项和 `not shown` 项。需要确认网关已刷新时，只核对 `127.0.0.1:3425/v1/models` 中目标模型的 ID。
-2. 在办公室 DSH 打开 **设置 → 模型**，编辑 **Magpie · Responses**（`magpie-responses`）。在 **自定义设置 → 模型目录 → 获取可用模型** 勾选所需模型，点 **更新列表**后保存。探测列表未返回的旧条目会保留，需要替换掉的旧条目在同一目录逐项移除。两项已在目录中时可直接验收。
-3. 在同一个运行中的 DSH 实例打开空白会话，核对输入框旁模型选择器里的两个条目。验收新会话默认值时，确认 DSH 分配了新的会话 ID，再读取模型和推理档位。点击「新建会话」可能复用现有空白会话，遇到这种情况在回执中注明。只完成配置回读或 Magpie 网关检查时，记录实际核验范围。
+2026-12-12，办公室 desktop 的默认模型是 `magpie-responses` 下的 `ai/gpt-6.3-astra`，推理档位 `high`。[两次回读之一](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/retro-first.out.txt>)与[第二次回读](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/retro-second.out.txt>)覆盖配置和本机网关，未新建会话或发起推理。
+
+**只读核对**：从仓库根经已部署的 `Invoke-RemoteStep.ps1 -Target office` 调用[探针](../../managed/host-diagnostics/Get-OfficeDshModel.ps1)，每次指定不同的 D 盘证据路径。探针读取 desktop 配置和 `127.0.0.1:3425/v1/models` 的 `ai/` 组。下例的设备、模型和档位按本次任务核实后传入，`$dir` 为当次新建的证据目录。
+
+```powershell
+$samples = foreach ($i in 1, 2) {
+    $run = & 'D:/Codex/.codex/scripts/Invoke-RemoteStep.ps1' -Target office -IncludeOutput `
+        -ScriptPath './managed/host-diagnostics/Get-OfficeDshModel.ps1' -OutputPath "$dir/read-$i.out.txt" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $run.status -ne 'ok' -or $run.outputTruncated) { throw '回读不完整' }
+    $run.output | ConvertFrom-Json
+}
+& ./managed/host-diagnostics/Confirm-OfficeDshModel.ps1 -Snapshots $samples `
+    -ExpectedComputer $computer -ExpectedModel $model -ExpectedEffort $effort
+```
+
+**获准变更时**：`magpie provider models ai` 会向供应商重新取列表，不能当作只读基线。只需增选时用 `magpie provider models ai +<模型短名>`，裸 ID 列表会替换选择。用 `magpie provider models --help | Select-String 'provider models <id>' -Context 0,2` 核对本机语法。刷新后重新读网关与 desktop，比较增减项。出现空组、旧项消失或哈希漂移时停下核对，不按旧快照覆盖；恢复旧默认前也要先确认它仍可用。
+
+**目录与默认值分别核对**：若网关已有目标而 DSH 未同步，在 **设置 → 模型 → Magpie · Responses → 自定义设置 → 模型目录 → 获取可用模型** 勾选、更新并保存。随后单独核对默认模型和推理档位。[目录已同步但默认仍旧的示例](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/post-add.out.txt>)。修改后用两份新回执交给[核验器](../../managed/host-diagnostics/Confirm-OfficeDshModel.ps1)。`profile-and-gateway` 只证明配置和网关。验收新会话须在同一实例确认分配了新 DSH 会话 ID，再读模型和档位；复用空白会话要注明。真实推理另需请求成功的证据。
 
 需要查 DSH 文档时，先读办公室安装包里 `@deepseek-ai/dsh/package.json` 的版本，再用 ASAR 只读检索列出该包的 `docs/user/guide`，从实际条目读取供应商章节。参见 [ASAR 只读检索](../env-governance/gui-session.md#asar-只读检索)。
 
-2026-11-19 在办公室核对，幻灵AI的已勾选项和 Magpie 网关均为 GPT-6.2 Astra、GPT-6.2 Sol。 [Magpie 回读](<D:/agents/run-evidence/replicator/office-magpie-models-20261119T112211+0800/retro-provider-readback.out.txt>)
-
-同日通过办公室正在运行的 DSH 实测，点击新建会话后复用空白会话，显示默认 GPT-6.2 Astra、推理档位 High。模型选择器的 **Magpie · Responses** 分组显示 GPT-6.2 Astra 和 GPT-6.2 Sol，两项均可选。 [DSH 窗口回读](<D:/agents/run-evidence/replicator/office-dsh-live-20261119/uia-verify-final.out.txt>)
+历史对照：2026-11-19 [Magpie 回读](<D:/agents/run-evidence/replicator/office-magpie-models-20261119T112211+0800/retro-provider-readback.out.txt>)列出两个 6.2 模型；[DSH 窗口回读](<D:/agents/run-evidence/replicator/office-dsh-live-20261119/uia-verify-final.out.txt>)复用了空白会话。2026-12-12 [刷新后的供应商结果](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/add.out.txt>)未再列出这两项。
 
 ## 远端操作边界
 
