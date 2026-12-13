@@ -24,7 +24,10 @@ async function probe() {
   const app = await load('@deepseek-ai/dsh-app-boot');
   const dir = join(home, 'profiles', profile);
   const loaded = app.loadProfileDirectory('dsh', dir, anchor);
-  const patches = app.readProfilePatches('dsh', { name: profile, dir, installAnchor: anchor, home, overlays: [] }, loaded);
+  // Desktop SDKs use either overlays or overlayPaths for command-line patches.
+  const patches = app.readProfilePatches('dsh', {
+    name: profile, dir, installAnchor: anchor, home, overlays: [], overlayPaths: [],
+  }, loaded);
   const entries = app.composeEntries([patches]);
   const rows = entries.filter(row => row.name === '@deepseek-ai/dsh-agent-preset' && row.config?.id === preset);
   requireCondition(rows.length === 1 && [undefined, false].includes(rows[0].disabled), 'preset-unavailable');

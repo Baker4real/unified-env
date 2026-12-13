@@ -125,7 +125,6 @@ def runtime_recipe(component, expected):
 KNOWN_AGY_SIDECAR = 'codex-ecosystem-update'
 RETIRED_DSH_SCHEDULE = 'schedule-2a8292b0-5876-4d7c-a20a-080f98e18eab'
 ACTIVE_DSH_SCHEDULE = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
-KNOWN_ZCODE_AUTOMATION = 'automation-9928c708-a9cf-40ae-8424-3bb403285586'
 KNOWN_CURSOR_TASK = 'Cursor Daily Codex Ecosystem Update'
 DAILY_UPDATE_SCOPE_RE = re.compile(
     r'daily-update-prompt\.md|daily-codex-ecosystem-update|隔天更新|更新 Codex 生态组件|更新全部\s*Skills\s*及相关组件', re.I)
@@ -142,7 +141,7 @@ def is_update_executor(entry):
 
 
 def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_path,
-                           codex_db_path, codex_toml_path, zcode_db_path, cursor_task_state):
+                           codex_db_path, codex_toml_path, cursor_task_state):
     sidecars_dir = pathlib.Path(sidecars_dir)
     sc_file = sidecars_dir / KNOWN_AGY_SIDECAR / 'sidecar.json'
     sc_exists = sc_file.is_file()
@@ -217,27 +216,11 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
         codex_toml_status = str(toml_doc.get('status', 'UNKNOWN'))
     codex_ok = codex_live_status in {'PAUSED', 'ABSENT'} and codex_toml_status in {'PAUSED', 'ABSENT'} and codex_other_enabled == 0
 
-    zcode_known = 0
-    zcode_total = 0
-    if pathlib.Path(zcode_db_path).is_file():
-        zcon = sqlite3.connect(f'file:{pathlib.Path(zcode_db_path).as_posix()}?mode=ro', uri=True)
-        try:
-            ztables = {r[0] for r in zcon.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            if 'automations' in ztables:
-                zcols = [r[1] for r in zcon.execute('PRAGMA table_info(automations)').fetchall()]
-                zcode_total = int(zcon.execute('SELECT COUNT(*) FROM automations').fetchone()[0])
-                zid_col = 'automation_id' if 'automation_id' in zcols else ('id' if 'id' in zcols else None)
-                if zid_col:
-                    zcode_known = int(zcon.execute(f'SELECT COUNT(*) FROM automations WHERE {zid_col} = ?', (KNOWN_ZCODE_AUTOMATION,)).fetchone()[0])
-        finally:
-            zcon.close()
-    zcode_ok = zcode_known == 0 and zcode_total == 0
-
     norm_cursor = str(cursor_task_state or 'UNKNOWN').strip()
     windows_enabled = 0 if norm_cursor in {'Disabled', 'ABSENT'} else 1
     windows_ok = windows_enabled == 0
 
-    overall_ok = agy_ok and dsh_ok and codex_ok and zcode_ok and windows_ok
+    overall_ok = agy_ok and dsh_ok and codex_ok and windows_ok
     return dict(
         ok=overall_ok,
         status='unique-executor' if overall_ok else 'duplicate-daily-update',
@@ -247,7 +230,6 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
                  executor_id=ACTIVE_DSH_SCHEDULE, executor_active=executor_active,
                  active_same_scope_count=dsh_same_scope_active, unverified_count=dsh_unknown),
         codex_desktop=dict(live_status=codex_live_status, toml_status=codex_toml_status, other_enabled=codex_other_enabled),
-        zcode=dict(known_task_count=zcode_known, total=zcode_total),
         windows=dict(known_task=KNOWN_CURSOR_TASK, known_state=norm_cursor, matching_enabled=windows_enabled),
         omitted_count=0,
     )
@@ -257,7 +239,6 @@ def live_execution_gate():
     home = pathlib.Path(os.environ.get('USERPROFILE') or pathlib.Path.home())
     dsh_home = pathlib.Path(os.environ.get('DSH_HOME') or (home / '.dsh'))
     codex_home = pathlib.Path(os.environ.get('CODEX_HOME') or 'D:/Codex/.codex')
-    zcode_db = pathlib.Path(os.environ.get('ZCODE_STORE_PATH') or 'D:/zcode/.zcode/v2/tasks-index.sqlite')
     schtasks = shutil.which('schtasks', path=os.environ.get('PATH'))
     cursor_state = 'UNKNOWN'
     if schtasks:
@@ -275,7 +256,6 @@ def live_execution_gate():
         dsh_schedule_path=dsh_home / 'storages/schedule.json',
         codex_db_path=codex_home / 'sqlite/codex.db',
         codex_toml_path=codex_home / 'automations/codex/automation.toml',
-        zcode_db_path=zcode_db,
         cursor_task_state=cursor_state,
     )
 

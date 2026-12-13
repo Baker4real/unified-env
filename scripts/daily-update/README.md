@@ -228,7 +228,7 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 - DSH `schedule.json` 中 `ACTIVE_DSH_SCHEDULE` 是唯一活动的同类任务，每次新建会话并引用受管提示词；`RETIRED_DSH_SCHEDULE` 已删除。两项 ID 定义在 `preflight-summary.py`，重建调度时须核实新 ID 并同步检查和测试。
 - Antigravity 的 `codex-ecosystem-update` 定义保留，`~/.gemini/config/config.json` 中该项 `enabled` 明确为 `false`，无其他已启用的同类 sidecar。
-- Codex 数据库与 TOML 为 `PAUSED` 或已移除，ZCode `automations` 为空，Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled` 或已移除。
+- Codex 数据库与 TOML 为 `PAUSED` 或已移除，Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled` 或已移除。
 
 切换或改名时先用 `schedule_view` 回读 ID、完整引导、时区、下次触发时间与目标会话，再核对原任务开关和原调度进程。`execution-gate` 校验本地配置，不证明后台进程已退出或定时更新已跑完。同类任务状态无法判定时检查 `antigravity.unknown_same_scope` 与 `dsh.unverified_count`；未知不能按停用处理。新会话的起始目录可以与业务目录不同，引导必须先切换目录再加载本项目规则。变更调度使用宿主工具，不直接写运行中的调度存储。
 
@@ -331,7 +331,7 @@ python -B scripts/daily-update/shared-skill-delivery.py register --run-directory
 python -B scripts/daily-update/shared-skill-delivery.py deliver --run-directory <当次目录> --receipt delivery/<skill>-hosts.json --transaction-manifest <同一manifest> --name <skill> --preset cordis --cwd <使用工作区> --model-invocable no --user-invocable yes --like <同一技能>
 ~~~
 
-示例采用手动调用。按该候选的已审阅策略填写两项调用标志。用户指定宿主时，用 `--agents 'dsh,<宿主列表>'` 代替 `--like`（PowerShell 逗号列表须加单引号）。本机受管入口支持 `dsh`、`claude`、`claude-desktop`、`codex`、`kimi` 和 `antigravity`。`register` 首轮登记 `dsh`，`deliver` 在分发前再实测正文加载和调用策略，`verify` 只读核验已经分发的同一载荷。在失败收据中查看阶段和原因；只有排除需人工核查的写入后再重试。
+示例采用手动调用。按该候选的已审阅策略填写两项调用标志。用户指定宿主时，用 `--agents 'dsh,<宿主列表>'` 代替 `--like`（PowerShell 逗号列表须加单引号）。本机受管入口支持 `dsh`、`claude`、`claude-desktop`、`codex` 和 `antigravity`。`--like` 引用的勾选范围含退役项时停止分发，先核实当前登记。`register` 首轮登记 `dsh`，`deliver` 在分发前再实测正文加载和调用策略，`verify` 只读核验已经分发的同一载荷。在失败收据中查看阶段和原因，只有排除需人工核查的写入后再重试。
 
 验收探针用已安装的 Harness SDK，在隔离作用域核验 Desktop 预设的技能发现与正文加载；非 Harness 宿主调用时自动回退默认 `DSH_HOME`/`desktop` 预设并从本机安装登记解析运行时，显式环境变量优先。Magpie 分发同时核对勾选、应用记录、宿主链接或副本，以及实际写入收据 `magpie_write_audits`。
 
@@ -364,26 +364,11 @@ python -B scripts/daily-update/shared-skill-delivery.py scoped-mcp --run-directo
 
 手工调用限定范围的批量分发也用同一审计，例如 MCP 动作的目标 ID 为 `antigravity`。
 
-1. 操作前执行 `python -B scripts/daily-update/shared-skill-delivery.py audit-before --kind mcp --agents 'antigravity'`，确认 `preflight-ready`，将 JSON 保存在当次 D 盘证据目录。审计单个技能时仍须显式传 `--agents`：`--kind skill --name <技能名> --agents 'dsh,claude,claude-desktop,codex,kimi,antigravity'`（单次输出约 5 KB 全宿主指纹；同轮核对多个技能时落盘或经管道只投影 `ok`/`status` 与目标 `*.skill` 指纹）。
+1. 操作前执行 `python -B scripts/daily-update/shared-skill-delivery.py audit-before --kind mcp --agents 'antigravity'`，确认 `preflight-ready`，将 JSON 保存在当次 D 盘证据目录。审计单个技能时仍须显式传 `--agents`，如 `--kind skill --name <技能名> --agents 'dsh,claude,claude-desktop,codex,antigravity'`。同轮核对多个技能时落盘或经管道只投影 `ok`/`status` 与目标 `*.skill` 指纹。
 2. 仅执行已经授权的分发。将上一步 JSON 放入 `before`，把本次动作回执投影到 `result`：`changed` 只保留已登记宿主 ID（未映射用 `null`），`problems` 每项只保留 `{ "agent": "<ID>" }`（未知用空字符串），可另附 `backup_reported` 布尔。不保存原始配置、问题消息、备份路径或认证头。没有动作回执时填 `result: null`。
 3. 将 `{ "before": …, "result": … }` 从 stdin 传入 `python -B scripts/daily-update/shared-skill-delivery.py audit-after`。`observed-within-scope` 表示回执与已覆盖文件的指纹相符；`review-required` 或非零退出表示不能确认。两个审计入口只读本机文件，不执行 Magpie 同步。
 
-审计覆盖六个受管 Windows 宿主的已登记 MCP 配置、Claude Desktop 已发现的 Cowork manifest、Library 状态及指定技能的部署位置。`antigravity` 的 MCP 和技能路径也供 `agy` CLI 使用；仅勾选桌面版不构成配置隔离。比较基于文件身份和内容哈希，不归因到具体 JSON 字段，也不覆盖其他项目、未登记宿主、其他技能、备份、异步后续同步、并发或改后恢复的写入。
-
-## Kimi 独立回滚事务
-
-正常 Kimi 更新使用 `kimi-runtime-transaction.py`，不再临时编写升级 wrapper 或依赖安装器的 `.bak`。配置为 UTF-8 JSON：
-
-~~~json
-{"run_directory":"D:/agents/run-evidence/daily-codex-ecosystem-update/<yyyyMMdd-HHmmss>","executable":"C:/Users/WINDOWS/.kimi-code/bin/kimi.exe","current_version":"<当前精确稳定版>","target_version":"<目标精确稳定版>"}
-~~~
-
-~~~powershell
-python scripts/daily-update/kimi-runtime-transaction.py plan --config <当次配置.json>
-python scripts/daily-update/kimi-runtime-transaction.py apply --config <同一配置.json>
-~~~
-
-plan 先校验当前版本，将旧二进制独立保存在当次 D 盘 run 的 `kimi-transaction/old-kimi.exe`，前后 hash 一致后从固定官方 HTTPS 地址直连保存 installer；不执行安装。apply 复验配置、备份、installer 和 live hash，发布 create-only intent，在子进程内将 `.NET` `HttpClient.DefaultProxy` 置为空 `WebProxy` 强制直连（防止删除 `HTTPS_PROXY` 后回退到 Windows `WinInet` 系统代理导致大包中断），再原样执行经 SHA-256 校验的官方安装器（精确允许 code.kimi.com 到 cdn.kimi.com 的官方脚本跳转，保留官方发布物 checksum 检查，设置 KIMI_NO_MODIFY_PATH=1、KIMI_VERSION=目标版本、KIMI_INSTALL_DIR=经核验的 bin 父目录）。收据额外记录脱敏的 `installer_stdout_bytes`/`installer_stderr_bytes`/SHA-256、封闭枚举阶段 `installer_last_stage` 与错误码/异常类名 `installer_error_code`（不含原始输出、URL 或路径）。成功要求 installation_ok、health_ok、rollback_available 全为 true；已退出但失败的安装恢复原二进制并复验版本/hash。超时或无法证明 installer 终态时返回 manual-review，不能与尚在运行的安装器竞速回滚或重启一次安装。收据拒绝覆盖；失败保留 apply-error，不能用后续成功覆盖。此备份合同不适用于用户明确要求退役删除的 payload。回归：`tests/Test-KimiRuntimeTransaction.py`。
+审计覆盖上述受管 Windows 宿主的已登记 MCP 配置、Claude Desktop 已发现的 Cowork manifest、Library 状态及指定技能的部署位置。`antigravity` 的 MCP 和技能路径也供 `agy` CLI 使用，仅勾选桌面版不构成配置隔离。比较基于文件身份和内容哈希，不归因到具体 JSON 字段，也不覆盖其他项目、未登记宿主、其他技能、备份、异步后续同步、并发或改后恢复的写入。
 
 ## 退役与批量清理路由
 

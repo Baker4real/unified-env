@@ -18,6 +18,32 @@ delivery = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(delivery)
 
 
+class DesktopProbeTests(unittest.TestCase):
+    def test_both_desktop_patch_formats_reach_preset_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            boot = root / 'dsh-app-boot/lib/index.js'
+            boot.parent.mkdir(parents=True)
+            boot.write_text('''
+                exports.loadProfileDirectory = () => ({});
+                exports.readProfilePatches = (_, options) => {
+                    const paths = options[process.env.PATCH_OPTION];
+                    if (!Array.isArray(paths) || paths.length) throw Error('invalid-patch-paths');
+                    return [];
+                };
+                exports.composeEntries = () => [];
+            ''', encoding='utf-8')
+            for key in ('overlays', 'overlayPaths'):
+                with self.subTest(key=key):
+                    env = dict(os.environ, DSH_PROFILE='desktop', DSH_HOME=str(root),
+                               DSH_INSTALL_DIR=str(root / 'desktop'), PATCH_OPTION=key)
+                    result = subprocess.run(['node', str(SCRIPTS / 'probe-dsh-skill.mjs'),
+                                             'missing', str(root), 'fixture'], env=env,
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'ok': False, 'reason': 'preset-unavailable'})
+
+
 class GuardedSkillTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -159,6 +185,20 @@ class SharedSkillDeliveryTests(unittest.TestCase):
 
 
 class AntigravityTargetTests(unittest.TestCase):
+    def test_current_targets_are_accepted_and_retired_selections_fail_closed(self):
+        active = ['dsh', 'claude', 'claude-desktop', 'codex', 'antigravity']
+        sibling = {'name': 'sibling', 'agents': active}
+        magpie = SimpleNamespace(read=lambda: {'skills': [sibling]}, entry=delivery.Magpie().entry)
+        reference = SimpleNamespace(agents=None, like='sibling')
+        self.assertEqual(delivery.enabled_agents(reference, magpie), tuple(sorted(active)))
+        for retired in ('kimi', 'kimi-code', 'kimi-desktop', 'grok', 'zcode'):
+            sibling['agents'] = [*active, retired]
+            explicit = SimpleNamespace(agents=','.join(sibling['agents']))
+            for selection in (reference, explicit):
+                with self.subTest(agent=retired, selection=selection), self.assertRaisesRegex(
+                        delivery.DeliveryError, 'unsupported-distribution-targets'):
+                    delivery.enabled_agents(selection, magpie)
+
     def test_reuse_antigravity_distribution_and_resolve_config_path(self):
         state = {'skills': [{'name': 'sibling', 'agents': ['claude', 'antigravity']}]}
         magpie = SimpleNamespace(read=lambda: state, entry=delivery.Magpie().entry)
@@ -225,8 +265,7 @@ class MagpieReadbackTests(unittest.TestCase):
     def profile_environment(self, root):
         return patch.dict(os.environ, USERPROFILE=str(root), APPDATA=str(root / 'roaming'),
                           LOCALAPPDATA=str(root / 'local'), DSH_HOME=str(root / 'dsh'),
-                          CODEX_HOME=str(root / 'codex'), CLAUDE_CONFIG_DIR='', KIMI_CODE_HOME='',
-                          KIMI_SHARE_DIR='')
+                          CODEX_HOME=str(root / 'codex'), CLAUDE_CONFIG_DIR='')
 
     def test_official_binary_is_rejected_before_starting_library_writer(self):
         with self.scratch() as scratch:

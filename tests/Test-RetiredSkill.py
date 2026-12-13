@@ -32,7 +32,7 @@ class RetiredSkillTests(unittest.TestCase):
         return result
 
     def test_before_reports_only_registered_agents(self):
-        agents = ['dsh', 'codex', 'claude', 'kimi', 'antigravity']
+        agents = ['dsh', 'codex', 'claude', 'antigravity']
         rows = [dict(name='other', agents=['claude-desktop']), dict(name=NAME, agents=agents)]
         self.library.write_text(json.dumps(dict(skills=rows, unrelated='private-fixture')), encoding='utf-8')
         self.assertEqual(self.check('--before')['agents'], sorted(agents))
@@ -67,7 +67,8 @@ class RetiredSkillTests(unittest.TestCase):
 
     def test_before_rejects_ambiguous_or_unknown_agents(self):
         row = dict(name=NAME, agents=['dsh'])
-        for rows in ([row, row], [dict(row, agents=['dsh', 'dsh'])], [dict(row, agents=['private-fixture'])]):
+        for rows in ([row, row], [dict(row, agents=['dsh', 'dsh'])], [dict(row, agents=['private-fixture'])],
+                     [dict(row, agents=['dsh', 'kimi'])]):
             with self.subTest(rows=rows):
                 self.library.write_text(json.dumps(dict(skills=rows)), encoding='utf-8')
                 self.check('--before', ok=False)

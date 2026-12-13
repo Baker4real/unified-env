@@ -83,14 +83,10 @@ intent: 记录家里设备的受控环境事实与差异
   `D:\agents\projects\统一环境\managed\cursor-hooks\`。事件映射以
   `D:\Codex\.codex\docs\agent-guidance\host-runbook.md` 的 Cursor Host Hooks
   为准；不要把 Cursor 注册写进 Codex `hooks.json` 或 Cursor `settings.json`。
-- 本机 Grok 用户级 hooks 现役文件为
-  `%USERPROFILE%\.grok\hooks\host-lifecycle.json`，源在
-  `D:\agents\projects\统一环境\managed\grok-hooks\`。事件映射以 host-runbook
-  的 Grok Host Hooks 为准；不要把 Grok 注册写进 Codex `hooks.json`。
+- 本机退役 Grok、ZCode、Kimi Code 和独立的 Kimi 桌面版。部署、验收和更新时不再安装这四项或重建其配置与钩子。
 - 2026-08-26 本机 live 已从 Grok `SessionStart` 和 Cursor `workspaceOpen`
   拿掉 `serena-dashboard`；Grok live 也没有 `codex-state-preflight`。
-  `managed/grok-hooks/host-lifecycle.json` 与 live 一致，命令路径为
-  `D:\agents\projects\统一环境`。权威是 live 文件与 host-runbook。
+  当时的 Grok 注册与受管源一致，命令路径为 `D:\agents\projects\统一环境`。
 - 2026-11-07 按用户要求卸载了 WSL（连同 `Ubuntu`、`docker-desktop` 两个发行版）和
   Docker Desktop，`D:\WSL` 已删除，D-Radar 随之退役。`Microsoft-Windows-Subsystem-Linux`
   与 `VirtualMachinePlatform` 两个功能已关闭，重启后生效。记录与重启后的验收项见
@@ -178,7 +174,7 @@ intent: 记录家里设备的受控环境事实与差异
 - 2026-11-09 执行面裁决前的阻塞证据：`D:\agents\run-evidence\daily-codex-ecosystem-update\20261109-211825\RESULT.md`；旧 Codex 接管迁移证据：`D:\agents\run-evidence\daily-update-scheduler-migration\20261011-codex-takeover\verification.json`。
 - 调度、证据入口和授权边界以 `D:\Codex\.codex\docs\agent-guidance\host-runbook.md` 的「Daily Codex Ecosystem Update」为准。
 - 结果固定入口：`D:\agents\run-evidence\daily-codex-ecosystem-update\LATEST.md`。
-- PATH 上的 `agent` 是 Grok CLI，禁止当执行器调用。
+- 不调用 PATH 上的 `agent` 作为更新执行器。
 
 ## GitHub CLI
 

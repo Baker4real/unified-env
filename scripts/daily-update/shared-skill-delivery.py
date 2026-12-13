@@ -23,7 +23,7 @@ ACTIVE = Path('D:/agents/skills-manager/skills')
 EVIDENCE = Path('D:/agents/run-evidence')
 MAGPIE_SCOPE_EXE = Path('D:/Codex/tools/magpie-scoped-library/magpie-scoped-library.exe')
 MAGPIE_STATE = Path('D:/Codex/.config/magpie/library.json')
-SUPPORTED_AGENTS = frozenset(('dsh', 'claude', 'claude-desktop', 'codex', 'kimi', 'antigravity'))
+SUPPORTED_AGENTS = frozenset(('dsh', 'claude', 'claude-desktop', 'codex', 'antigravity'))
 MAGPIE_MARKER = '.magpie-library'
 
 
@@ -307,7 +307,6 @@ def consumer_paths(agent, name):
         'dsh': Path(os.environ.get('DSH_HOME') or home / '.dsh'),
         'claude': Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude'),
         'codex': Path('D:/Codex/.codex'),
-        'kimi': Path(os.environ.get('KIMI_CODE_HOME') or home / '.kimi-code'),
         'antigravity': home / '.gemini/config',
     }
     if agent != 'claude-desktop':
@@ -458,9 +457,6 @@ def audit_artifacts(state, kind, name):
     dsh = Path(os.environ.get('DSH_HOME') or home / '.dsh')
     claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude')
     codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
-    kimi_code, kimi_legacy = home / '.kimi-code', home / '.kimi'
-    kimi = Path(os.environ.get('KIMI_CODE_HOME') or (kimi_code if kimi_code.is_dir() else
-                os.environ.get('KIMI_SHARE_DIR') or (kimi_legacy if kimi_legacy.is_dir() else kimi_code)))
     antigravity = home / '.gemini/config'
     junctions = {
         Path('D:/Codex/.codex/skills'): ACTIVE,
@@ -472,7 +468,6 @@ def audit_artifacts(state, kind, name):
         'antigravity.mcp': [antigravity / 'mcp_config.json'],
         'claude.mcp': [(claude if os.environ.get('CLAUDE_CONFIG_DIR') else home) / '.claude.json'],
         'codex.mcp': [codex / 'config.toml'],
-        'kimi.mcp': [kimi / 'mcp.json'],
     }
     unavailable = set()
     try:
@@ -512,7 +507,7 @@ def audit_artifacts(state, kind, name):
     if kind == 'skill':
         artifacts.update({f'{host}.skill': [base / 'skills' / name] for host, base in {
             'library': state.parent / 'library', 'antigravity': antigravity, 'claude': claude,
-            'codex': codex, 'dsh': dsh, 'kimi': kimi,
+            'codex': codex, 'dsh': dsh,
         }.items()})
         artifacts['claude-desktop.skill'] = [p / 'skills' / name for p in desktop_accounts]
     return artifacts, junctions, unavailable

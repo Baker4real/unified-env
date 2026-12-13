@@ -160,12 +160,8 @@ class PreflightSummaryTests(unittest.TestCase):
             con.commit()
             con.close()
 
-            zcode_db = root / 'zcode/tasks-index.sqlite'
-            zcode_db.parent.mkdir(parents=True)
-            zcon = sqlite3.connect(zcode_db)
-            zcon.execute('CREATE TABLE automations (automation_id TEXT PRIMARY KEY, title TEXT, status TEXT)')
-            zcon.commit()
-            zcon.close()
+            retired_store = root / 'retired.sqlite'
+            retired_store.write_bytes(b'stale data from a retired host')
 
             bin_dir = root / 'bin'
             bin_dir.mkdir()
@@ -189,7 +185,7 @@ class PreflightSummaryTests(unittest.TestCase):
                 USERPROFILE=str(home),
                 DSH_HOME=str(home / '.dsh'),
                 CODEX_HOME=str(codex_home),
-                ZCODE_STORE_PATH=str(zcode_db),
+                ZCODE_STORE_PATH=str(retired_store),
                 PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             )
             self.assertEqual(pathlib.Path(summary.shutil.which('schtasks', path=env['PATH'])).resolve(), shim.resolve())
@@ -205,20 +201,27 @@ class PreflightSummaryTests(unittest.TestCase):
             self.assertTrue(report['ok'])
             self.assertEqual(report['status'], 'unique-executor')
             self.assertEqual(report['antigravity']['duplicate_enabled'], [])
+            self.assertNotIn('zcode', report)
 
             self.assertIs(report['antigravity']['enabled'], False)
             self.assertEqual(report['dsh']['active_same_scope_count'], 1)
             self.assertEqual(report['dsh']['executor_id'], task_id)
 
-            def assert_blocked():
+            def assert_blocked(cursor_state='Disabled'):
                 result = summary.execution_gate_summary(
                     home / '.gemini/config/sidecars', cfg_path, dsh_sched,
                     codex_home / 'sqlite/codex.db', codex_home / 'automations/codex/automation.toml',
-                    zcode_db, 'Disabled',
+                    cursor_state,
                 )
                 self.assertFalse(result['ok'])
                 self.assertEqual(result['status'], 'duplicate-daily-update')
 
+            assert_blocked('Ready')
+            assert_blocked('UNKNOWN')
+            toml = codex_home / 'automations/codex/automation.toml'
+            toml.write_text('id = "codex"\nstatus = "ACTIVE"\n', encoding='utf-8')
+            assert_blocked()
+            toml.write_text('id = "codex"\nstatus = "PAUSED"\n', encoding='utf-8')
             for case, tasks in {
                 'missing': {},
                 'paused': {task_id: dict(active, status='paused')},

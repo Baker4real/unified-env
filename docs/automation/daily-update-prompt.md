@@ -5,7 +5,7 @@
 
 执行前硬门槛：
 - 本机仅由 DeepSeek Harness 定时执行。先在项目根运行 `python -B scripts/daily-update/preflight-summary.py execution-gate`。仅在退出码为 0、`ok=true` 且 `status="unique-executor"` 时继续。检查失败、无法确认唯一性或发现同类更新仍在运行时立即停止，记录 blocked/duplicate-daily-update 和具体原因，不更新任何组件，不重新创建或启用旧任务。检查范围见 `scripts/daily-update/README.md`「有界导航、唯一执行面、工作树与代理摘要」。
-- PATH 上的 agent 是 Grok CLI（C:\Users\WINDOWS\.grok\bin\agent.exe），禁止调用。
+- 家里已退役 Grok、ZCode、Kimi Code 和 Kimi 桌面版。跳过这些宿主及其专属组件的盘点、更新和分发，关闭其历史待办。发现残留仅报告，禁止调用 PATH 上的 `agent`，不重装、恢复或重新链接。此限制仅适用于家里，办公室仍按该机实装和原有授权范围执行。
 - 不要弹出本机 GUI 窗口做自动化。必须 GUI / Microsoft Store 人工核对的项只报告，不改 WinHTTP、InstallService 或 Windows Update 配置。
 - 不得输出凭据、令牌、.env、provider URL 或其他敏感配置值。
 - 开工先解析常驻代理 `$PROXY`：取 `netstat -ano` 中 LISTENING 的本地代理端口，并与 `git config --global http.proxy`、用户级 HTTPS_PROXY 对照（三面一致才用）；后文所有 `-x`/HTTPS_PROXY 一律用 `$PROXY`。三面不一致时记录现场并按 live LISTENING 端口执行。（截至 2026-10-07 实测三面一致为 verge-mihomo 本地端口 17897；仅作注释，命令中不写死。）
@@ -27,7 +27,7 @@
 
 每轮必查范围（按当次安装事实生成，不固定数量）：
 - 共享和本地 Skill：核对 `D:\agents\skills-manager\skills` 实体目录、`SKILL.md`、`SOURCE.md`、统一账本的 `sources` 和 `unresolved`、本机 catalog 以及 Magpie 技能登记。按 README 的 `magpie-library-state` 示例验证 `library.status`，将 `active_skill_count` 与 `system_skill_count` 分列，核对隐藏的 `.system` 和各类登记差异。当前会话菜单不是全量清单。按来源和路径去重，保留每个使用宿主及其版本、链接或副本映射。源不明、未登记、缺文件及本地保留项都要有结论。
-- 各宿主独有、内置及插件随附 Skill：按 `host-runbook/skills.md` 和现场安装、预设、插件清单核对 DeepSeek Harness、Codex、Claude Code / Desktop、Antigravity、Kimi、Grok、ZCode 等本机实际宿主。包含直读目录、非 Magpie 来源及当前未加载的已安装项；只按原归属更新，不改变原启停、勾选或调用策略。排除退役项、备份、暂存、历史版本和只有市场条目而未安装的项。
+- 各宿主独有、内置及插件随附 Skill：按 `host-runbook/skills.md` 和现场安装、预设、插件清单核对各设备现役宿主。家里核对 DeepSeek Harness、Codex、Claude Code / Desktop 和 Antigravity。包含直读目录、非 Magpie 来源及当前未加载的已安装项。只按原归属更新，不改变原启停、勾选或调用策略。排除退役项、备份、暂存、历史版本和只有市场条目而未安装的项。
 - 相关组件：从每个 Skill 的说明、入口脚本、依赖清单和实际安装记录追到配套工具、引擎、CLI、插件、MCP 服务及运行时。保留原有显式维护项；例如核对 Magpie、Agent Reach、Serena、CodeGraph、impeccable 引擎、ub-mode 的 crapper、dryer、mutator、uml-viewer，以及实际使用的 Python、uv、Node.js、npm/npx 等。即使 Skill 版本未变，也要独立查新。共享组件按实际安装实例更新一次，逐个验证受影响的调用方。保留版本约束、本地补丁和回滚点；不批量升级无关软件、项目私有依赖或临时下载工具。新增安装限第 4 条已有来源新增的正式稳定 Skill。
 - 在当次目录登记完整范围与逐项结果，按 README「当日成功结果发布」绑定 `scope-manifest.json`、检查点及证据。逐类记录名称、来源、所属宿主、当前及目标版本或提交、结论、验证或阻塞原因。结束前重新盘点，对照起始清单、本轮新增和实际结果，检查漏项及重复。发现宿主无法枚举、必查项无结论或缺少证据，标记未完成并列出缺口，不缩减范围发布成功。
 
@@ -67,11 +67,9 @@ DSH 插件独立更新（每轮必查，家里和办公室分别执行）：
 
 9. Sub2API、Docker Desktop 与 WSL 已于 2026-11-07 按用户要求退役卸载（记录见 D:\agents\run-evidence\wsl-docker-retire\20261107\RESULT.md），不再盘点、更新或重新安装；顺带发现残留（容器、计划任务、provider 配置等）时只在报告里列出，不修复。上次报告里与它们有关的悬置项按「已退役」关闭，不再进入「需要用户裁决」。
 
-10. 本机三个编码 CLI（Claude Code、Kimi Code、Grok CLI）是显式日更候选，与上文组件相互独立：任一项失败或阻塞只记录该项，不阻塞其他组件。
+10. 本机 Claude Code 是显式日更候选。失败或阻塞只记录该项，继续检查其他组件。
    - Claude Code（受管安装：实体 D:\claude\claude.exe，入口 D:\Codex\tools\bin\claude.cmd 与同名无扩展名 sh wrapper）。当前版 `claude --version`；最新指针 `curl -fsS -x $PROXY https://downloads.claude.ai/claude-code-releases/latest`（该域名当前直连亦可达，代理不通时以 `curl --noproxy "*"` 真直连兜底）。Claude Code 跟踪 latest 公开发布线（非预发布；`stable` 指针更旧，不使用），这是第 2 条"最新稳定版"规则的显式例外。禁止用 `claude update`（历史实测其自带 HTTP 客户端过本机代理易挂，且它只写自己的默认 home 不落受管路径）。指针版本高于已装时按 host-runbook 的 Claude Code 段 manifest 流程执行：取 https://downloads.claude.ai/claude-code-releases/<新版本>/manifest.json；经 `$PROXY` 下载 https://downloads.claude.ai/claude-code-releases/<新版本>/win32-x64/claude.exe 到 D:\Codex\.codex\tmp\claude-upgrade-<新版本>\（约 220MB 且易断，用 curl -C - 断点续传循环）；文件大小与 SHA-256 必须等于 manifest 的 win32-x64 值；Get-AuthenticodeSignature 必须 Valid 且签名方 Anthropic, PBC；暂存件 --version/--help 通过后才激活：现役 D:\claude\claude.exe 归档改名为 D:\claude\claude-code-<旧版本>-win32-x64.exe（回滚候选），暂存件移入 D:\claude\claude.exe；从全新 PowerShell 7 与全新 CMD 各验证 claude --version/--help；证据 summary 写入 D:\agents\run-evidence\claude-code\upgrade-<新版本>-<yyyyMMdd>\summary.md，在同一 PowerShell 7 会话内直调 `& 'D:/Codex/.codex/scripts/Invoke-ManagedRecycle.ps1'`（`-Mode Plan -TargetPath <暂存目录> -Purpose ... -Authorization ...` → `-Mode Apply -PlanPath $plan.planPath -ApprovedPlanSha256 $plan.planSha256 -EvidenceRoot $plan.evidenceRoot -ConfirmRecycle`，合同见 `host-runbook/managed-recycle.md`，禁用 `Remove-Item`）回收空暂存目录。任一校验失败则中止激活、保留现役版本并记录。运行中的 claude 会话不阻塞 rename 激活（旧会话留在旧 inode）。
-   - Kimi Code（C:\Users\WINDOWS\.kimi-code\bin\kimi.exe）。`kimi --version` 取当前版；`kimi update` 在原生安装下只做检查提示。官方仓库为 `MoonshotAI/kimi-code`（非旧名 `kimi-cli`），其 `releases/latest` 可能指向 Kimi Desktop，必须改从 `https://api.github.com/repos/MoonshotAI/kimi-code/releases?per_page=50` 选择首个 `draft=false`、`prerelease=false` 且 tag 精确匹配 `@moonshot-ai/kimi-code@<x.y.z>` 的 CLI 发布，禁止把 `kimi-code-desktop@*` 当作 CLI 版本。确认更高官方稳定版后，使用 scripts/daily-update/kimi-runtime-transaction.py 的 plan/apply 和同一当次配置，合同见 README「Kimi 独立回滚事务」。安装前必须在当次 D 盘 run 独立保存并核验旧二进制，不依赖安装器的 kimi.exe.bak 或日志声称。固定官方 installer 直连获取，仍执行其官方 checksum 校验并设置 KIMI_NO_MODIFY_PATH=1。installation_ok、health_ok、rollback_available 全通过才记成功；失败/超时按事务收据恢复或人工复核，不重新发明临时 wrapper。
-   - Grok CLI（C:\Users\WINDOWS\.grok\bin\grok.exe）。只读检查 `grok update --check --json`（channel 必须为 stable）；updateAvailable 为 true 时执行 `grok update`（默认 stable 通道，禁止 --alpha）；下载失败带 HTTPS_PROXY=$PROXY 重试一次；完成后验证 grok --version。同目录 agent.exe 仍属禁止调用的执行器，与本项更新无关。
-   - 三个 CLI 的结果纳入第 8 条最终汇报和 RESULT.md/LATEST.md：旧版本→新版本、已最新/跳过原因、验证与证据路径。
+   - 按第 8 条在最终汇报和 RESULT.md/LATEST.md 中记录 Claude Code 的旧版本→新版本、已最新或跳过原因、验证与证据路径。
 
 11. Windows 终端（Microsoft.WindowsTerminal，本机 terminal）是显式日更候选。
    - 当前版：pwsh `Get-AppxPackage Microsoft.WindowsTerminal | Select-Object -ExpandProperty Version`（等价 `winget list --id Microsoft.WindowsTerminal`）。
@@ -80,7 +78,7 @@ DSH 插件独立更新（每轮必查，家里和办公室分别执行）：
    - 结果同样纳入第 8 条汇报与 RESULT.md/LATEST.md。
 
 12. 本机 PowerShell 7（受管版本目录布局，事实见 D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md）是显式日更候选。
-   - 版本事实源是受管版本目录与引用面，不是 winget/MSI/Store：现役 D:\Codex\tools\PowerShell\<版本>\pwsh.exe，旧版本目录保留为回滚候选；C:\Program Files\PowerShell\7 是指向该树的兼容 junction（Kimi Computer Use 硬编码该路径，不得移除）；User PATH 含版本目录；部分计划任务的 action 直写版本路径（以复扫结果为准）。2026-09-04 清障后基线：ARP（含 WOW6432Node 视图）、winget 已装清单、AppX/Store 均无任何 PowerShell 7 登记。若盘点时再次出现 ARP/winget/AppX 的 PowerShell 7 条目，即为环境漂移：只记录并报告具体键或包路径，不据此升级，不自动清理注册表，等用户处置。
+   - 按受管版本目录与引用面核对版本。现役入口为 D:\Codex\tools\PowerShell\<版本>\pwsh.exe，旧版本目录保留为回滚候选。保留指向该树的兼容 junction `C:\Program Files\PowerShell\7`。User PATH 含版本目录，部分计划任务的 action 直写版本路径（以复扫结果为准）。2026-09-04 清障后，ARP（含 WOW6432Node 视图）、winget 已装清单、AppX/Store 均无任何 PowerShell 7 登记。若盘点时再次出现 ARP/winget/AppX 的 PowerShell 7 条目，即为环境漂移。只记录并报告具体键或包路径，不据此升级，不自动清理注册表，等用户处置。
    - 当前版：在全新进程中 Get-Command pwsh.exe 解析实际路径并读 $PSVersionTable.PSVersion；同时核对 junction 目标与 User PATH 版本目录条目仍指向同一版本树。
    - 最新版：gh api repos/PowerShell/PowerShell/releases/latest（tag 形如 v7.6.x，必须 prerelease=false，排除 preview）；gh/直连失败时经 `$PROXY` 代理重试一次。仅当“受管当前版本 < GitHub 最新稳定版”才升级。
    - 升级走受管 zip 流程（持续授权；禁止 winget upgrade --id Microsoft.PowerShell 或 MSI 就地升级——MSI 默认路径会穿透并破坏 junction 与受管布局）：下载官方资产 PowerShell-<新版本>-win-x64.zip 与同 release 的 hashes.sha256，按其 SHA-256 校验 zip；解压到 D:\Codex\tools\PowerShell\<新版本>\；新目录 pwsh.exe 的 Get-AuthenticodeSignature 必须 Valid 且签名方 Microsoft，-NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 必须输出新版本。
