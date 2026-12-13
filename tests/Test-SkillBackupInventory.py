@@ -44,6 +44,31 @@ class InventoryTests(unittest.TestCase):
         (folder / 'SOURCE.md').write_text(f'Skill: `{name}`\n', encoding='utf-8')
         return folder
 
+    def test_first_install_has_no_backup_only_with_bound_success_evidence(self):
+        root = self.transaction(1)
+        root.mkdir(parents=True)
+        self.source.write_text(self.record(root), encoding='utf-8')
+        path = root / 'backups/active-skills/demo'
+        record = dict(name='demo', active=str(self.active / 'demo'), backup=str(path),
+                      had_existing=False, backup_moved=False, backup_seal=None, activated=True)
+        tx = dict(schema_version=1, status='succeeded', transaction_id='1'.zfill(32),
+                  target_scope='active', active_root=str(self.active), targets=['demo'],
+                  decision={'decision': 'install'}, directory_records=[record])
+        manifest = root / 'manifest.json'
+        self.check(complete=False)
+        for bad in [dict(tx, status='failed'), dict(tx, transaction_id='2' * 32),
+                    dict(tx, decision={'decision': 'update'}), dict(tx, directory_records=[]),
+                    dict(tx, directory_records=[dict(record, had_existing=True)]),
+                    dict(tx, directory_records=[dict(record, backup=str(root))])]:
+            manifest.write_text(json.dumps(bad), encoding='utf-8')
+            self.check(complete=False)
+        manifest.write_text(json.dumps(tx), encoding='utf-8')
+        report = self.check()
+        self.assertEqual(report['total'], 0)
+        self.assertEqual(report['no_backup'], [{'name': 'demo', 'transaction': str(root)}])
+        path.mkdir(parents=True)
+        self.assertEqual(self.check(complete=False)['issues'][0]['reason'], 'skill-missing')
+
     def test_only_referenced_transactions_once_and_no_writes(self):
         first = self.transaction(1)
         second = self.evidence / 'daily-update/run/transactions' / self.transaction(2).name

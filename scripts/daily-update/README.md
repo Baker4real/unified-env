@@ -285,17 +285,24 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 **同源按需参考**：核对下列 owner 时，先读该 owner 根的 `reference-map.json`，与来源账本及实装文件对账。同一来源组的 `resource_paths` 保留各 owner 映射资源和内联来源的并集，单项更新不能覆盖其他项。稳定目录补缺只将同源且名称和路径精确匹配的映射项视作 owner 已覆盖，不作为独立技能补装；未映射的新增项仍单独评估。预期映射缺失或覆盖不全时先阻塞该组，不把缺口当成新装。即使只有兄弟目录变化，也以 owner 的原路径及实装基线执行 `update`。
 
-映射示例：`{"schema_version":1,"owner":"gsap-core","entries":[{"name":"gsap-react","upstream_path":"skills/gsap-react","target":"references/react.md"}]}`。`poteto-mode` 的 `skills/principle-<slug>` 对应 `references/principles/<slug>.md`。
+映射示例见 `{"schema_version":1,"owner":"gsap-core","entries":[{"name":"gsap-react","upstream_path":"skills/gsap-react","target":"references/react.md"}]}`。
 
-- `poteto-mode` 在原有原则映射外，将 `skills/architect` 映射到 `references/design-shapes.md`，将 `skills/benchmark-checklist` 映射到 `references/performance-evidence.md`。`how` 将 `skills/why` 映射到 `references/history.md`。检查两个 owner 的正文和 playbook 是否重新调用旧命令，区分英文标题、普通问句和实际调用。
 - `improve-animations` 只映射 `skills/find-animation-opportunities` 到 `references/opportunities/guide.md`，复用 owner 根的 `CHOREOGRAPH.md` 和 `CHOREOGRAPH-RECIPES.md`。
 - `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。
-- `animate`、`sharpen`、`create-verification-skill` 分别将 `skills/animation-vocabulary`、`skills/reframe`、`skills/maintain-verification-skill` 映射到 `references/vocabulary.md`、`references/terminology.md`、`references/maintenance.md`。
+- `animate` 将 `skills/animation-vocabulary` 映射到 `references/vocabulary.md`。
 - `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留手动路由和第一阶段正文，第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
 
 暂存器对两个提交核对兄弟 `SKILL.md` 的名称，去掉开头的 frontmatter 和空行，正文连同标题按目标路径三方合并，保留本地相对链接。兄弟资源不自动覆盖；缺文件、改名、资源变更（`reference-resources-changed` 附变化路径）、合并冲突或 Markdown 出现旧路由（`reference-route-review-required`）时停止，复核原始差异和调用关系。`verify` 和复用都会重新核对映射，旧收据不匹配时换新运行目录，不覆盖原收据。
 
-**内联与转发**：`skills/productivity/grill-me` 并入 `grilling`，`skills/in-your-own-words` 并入 `interrogate`，两者都不使用 `reference-map.json`。每轮按各来源组的 `resource_paths` 和退役记录精确核对这两个上游目录，从实装基线查完整差异。变化时在对应 owner 的审阅副本中人工合并短规则，冲突或缺证据时阻塞，不独立补装。
+**内联与转发**。`skills/productivity/grill-me` 并入 `grilling`。每轮按来源组 `resource_paths` 和退役记录核对原目录，在审阅副本中合并有用差异，保留单一入口。
+
+**Matt 工程方法的跨源更新**。每轮另读共享根的 `ask-matt/pstack-overlays.json`。从 `reviewed_commit` 比较 `backnotprop/pstack` 稳定目录，按 `upstream_directories` 精确定位受影响的本地技能。即使 Matt 版本未动也要检查。核对 pstack 组 `resource_paths`、两层退役记录和实际存续目录。过去的存续方已退役时，历史哈希仅说明当次事务。按这个映射审阅当前去向，避免恢复旧命令，未列入的新目录照常评估。
+
+设置、验收和进度回顾都按跨源映射追踪。核对 `setup-matt-pocock-skills` 的角色键和预算兼容性、`retro` 的创建与维护两份指南及示例和许可、`wayfinder` 的只读回顾。验收维护的上游目录与创建目录分别查新。三个入口保持手动调用。
+
+`skills/unslop` 的精简规则由 `writing-for-agents` 维护。更新时保留规则编号，检查 `technical-writing` 能直接读取同一份指南。先分发指南，再将调用方指向共享根内的现役文件，保证逐个暂存时也能解析引用。
+
+方法有变化时，在存续技能的完整审阅副本里按用途合并，保留授权边界、触发方式和各自上游身份，逐项受管更新并核验。反向更新 Matt 时重放这些本地规则。只有全部差异已核实、存续方已验收后，才可通过 `ask-matt` 的受管更新推进映射中的独立基线。缺映射、证据不全或冲突时保留原基线，报告缺口。两套来源各自保留提交记录。
 
 **跨源按需参考**：每轮单独读取 `impeccable/reference/opendesign/source.json`，用其中记录的 `nexu-io/open-design` 正式 tag 和精确 commit 作为实装基线，核对最新正式 tag 对应的提交和 `skills/frontend-design` 全目录差异。退役的是独立命令；即使原来源组只有这一项、未进入 sweep 或 `impeccable` 本身未更新，也要查新，不独立补装。无变化沿用；有变化在 `impeccable` 独立审阅副本内合并参考和许可，经受管更新验收。两条上游基线分别维护，不将 OpenDesign 的提交写成 `impeccable` 的来源检查点。缺少证据、差异不完整或合并冲突时阻塞并报告，不推进基线。
 
@@ -315,6 +322,23 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 **核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`。遇 `desktop-path-reparse`，核实链接指向后传绝对实体目录。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
 
 **盘点退役备份**：在旧入口还存在时运行 `python -B -I scripts/daily-update/inventory-skill-backups.py --name <技能名>`，从来源记录定位安装事务。缺少记录的历史事务用 `--transaction <绝对事务目录>`，通用名候选或快照用 `--snapshot <直接包含 SKILL.md 的绝对目录>` 补充。目标必须在证据根下，其他已核实的根单独用 `--evidence-root` 指定。`--limit` 只限制展示，`complete=false` 表示仍有未核实项。结果只覆盖声明的范围，不替代对临时区、压缩包和其他备份根的核对，也不授权删除。
+
+只有来源绑定的单项首次安装已成功、事务明确记录没有旧版本和备份、对应目录确实不存在时，盘点才将它列入 `no_backup`。更新丢失备份、目录残缺或缺少证明均须查明原因。盘点始终只读。
+
+**核对 DSH 斜杠菜单**。在目标 Desktop 预设的终端里，沿用分发验收时的预设和项目绝对目录。下面的命令在当前 PowerShell 进程中临时启用 Electron 的 Node 模式。将示例中的名字换成本批实际清单，两组分别用英文逗号连接。
+
+```powershell
+$previousMode = $env:ELECTRON_RUN_AS_NODE
+try {
+    $env:ELECTRON_RUN_AS_NODE = '1'
+    & $env:DSH_NODE_EXECUTABLE --expose-internals scripts/daily-update/probe-dsh-skill.mjs cordis $PWD.Path --check-menu --retired 'unslop,ketchup' --active 'writing-for-agents,wayfinder'
+    if ($LASTEXITCODE -ne 0) { throw '检查退役项、接管项和技能发现状态' }
+} finally {
+    $env:ELECTRON_RUN_AS_NODE = $previousMode
+}
+```
+
+检查覆盖当前项目下所有发现来源中的旧名。接管者必须来自用户 DSH 目录且允许用户调用，手动技能同样适用。缺项看 `missing`，残留看 `unexpected`。发现不完整时停止验收。结果验证重新加载的菜单数据源。若已打开的页面仍显示旧名，另查会话缓存和其他命令提供方。
 
 新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到 `text-merge-conflict`（未写 `receipt.json`）且本地 overlay 可安全三方消解时，在独立审阅副本 `<当次目录>/skills/review/<skill>` 完成合并，经 `install_skill_guarded.py --candidate <审阅副本> --candidate-integrity-only` 生成指纹后直接走 `--dry-run` 与正式激活；无法安全合并或哈希漂移时记录对应阻塞。
 

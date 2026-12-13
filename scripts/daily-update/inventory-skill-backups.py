@@ -82,6 +82,42 @@ def transactions(source, name, evidence, issues):
         issues.append(dict(name=name, record=index, reason=reason))
 
 
+def unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError('duplicate-key')
+    return dict(pairs)
+
+
+def first_install(root, name, active):
+    """A missing directory is expected only for a proven initial install."""
+    path = root / 'backups/active-skills' / name
+    try:
+        path.lstat()
+        return False  # An empty or damaged backup still needs investigation.
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        tx = json.loads(text(root / 'manifest.json'), object_pairs_hook=unique_fields)
+        if not isinstance(tx, dict) or not isinstance(tx.get('decision'), dict):
+            return False
+        records = tx.get('directory_records')
+        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+            return False
+        row = records[0]
+        return (tx.get('schema_version') == 1 and tx.get('status') == 'succeeded'
+                and tx.get('transaction_id') == root.name.rsplit('-', 1)[1]
+                and tx['decision'].get('decision') == 'install' and tx.get('targets') == [name]
+                and tx.get('target_scope') == 'active' and tx.get('active_root') == str(active)
+                and row.get('name') == name and row.get('active') == str(active / name)
+                and row.get('backup') == str(path) and row.get('activated') is True
+                and row.get('had_existing') is False and row.get('backup_moved') is False
+                and 'backup_seal' in row and row['backup_seal'] is None)
+    except (InstallError, OSError, ValueError, RecursionError):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--name', action='append', required=True)
@@ -101,7 +137,7 @@ def main():
 
     matches, issues = [], []
     names = list(dict.fromkeys(args.name))
-    targets, extra = {}, []
+    targets, extra, recorded_roots, no_backup = {}, [], {}, []
     for kind, roots in [('snapshot', args.snapshot), ('transaction', args.transaction)]:
         for i, root in enumerate(roots, 1):
             if not scoped(root, args.evidence_root):
@@ -112,7 +148,9 @@ def main():
                 extra.append(root)
     for name in names:
         source = read_source(args.active_root / name, issues)
-        recorded = transactions(source, name, args.evidence_root, issues) if source is not None else []
+        recorded = list(transactions(source, name, args.evidence_root, issues)) if source is not None else []
+        for root in recorded:
+            recorded_roots[root / 'backups/active-skills' / name] = root
         for root in [*extra, *recorded]:
             targets[root / 'backups/active-skills' / name] = [name]
 
@@ -120,6 +158,10 @@ def main():
         try:
             name = skill_name(path)
         except FileNotFoundError:
+            root = recorded_roots.get(path)
+            if root and path not in args.snapshot and first_install(root, expected[0], args.active_root):
+                no_backup.append(dict(name=expected[0], transaction=str(root)))
+                continue
             issues.append(dict(path=str(path), reason='skill-missing'))
             continue
         except (OSError, InstallError, ValueError, TypeError, RecursionError, OverflowError, yaml.YAMLError):
@@ -137,7 +179,7 @@ def main():
             issues.append(dict(path=str(path), reason=status))
         matches.append(dict(path=str(path), name=name, source=status))
     report = dict(complete=not issues, deletion_authorized=False, total=len(matches), issue_count=len(issues))
-    for key, rows in [('matches', matches), ('issues', issues)]:
+    for key, rows in [('matches', matches), ('issues', issues), ('no_backup', no_backup)]:
         report[key] = rows[:args.limit]
         report[key + '_omitted'] = len(rows) - len(report[key])
     print(json.dumps(report, separators=(',', ':')))

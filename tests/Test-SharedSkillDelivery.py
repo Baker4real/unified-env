@@ -19,6 +19,51 @@ SPEC.loader.exec_module(delivery)
 
 
 class DesktopProbeTests(unittest.TestCase):
+    def test_menu_requires_absent_retirements_and_visible_survivors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            modules = {
+                'dsh-app-boot': '''
+                    exports.loadProfileDirectory = () => ({});
+                    exports.readProfilePatches = () => [];
+                    exports.composeEntries = () => [{name:'@deepseek-ai/dsh-agent-preset',
+                        config:{id:'demo', plugins:[{name:'@deepseek-ai/dsh-skill-filesystem'}]}}];
+                ''',
+                'cordis': '''
+                    exports.Context = class {
+                        fiber = {dispose(){}};
+                        plugin(){}
+                        get(){ return {snapshot:()=>JSON.parse(process.env.TEST_SNAPSHOT)}; }
+                    };
+                ''',
+                'dsh-scope': 'exports.createScope = ctx => ({ctx, dispose(){}});',
+                'dsh-skill': 'exports.isUserInvocable = s => s.invocation.userInvocable;',
+                'dsh-skill-filesystem': '',
+            }
+            for module, source in modules.items():
+                entry = root / module / 'lib/index.js'
+                entry.parent.mkdir(parents=True)
+                entry.write_text(source, encoding='utf-8')
+            current = dict(name='current', source='user-dsh', invocation=dict(userInvocable=True, modelInvocable=False))
+            old = dict(current, name='former', source='project')
+            for skills, complete, expected in [([current], True, True), ([current, old], True, False),
+                                              ([current], False, False), ([], True, False),
+                                              ([dict(current, invocation={'userInvocable': False})], True, False),
+                                              ([dict(current, source='project')], True, False)]:
+                with self.subTest(skills=skills, complete=complete):
+                    env = dict(os.environ, DSH_PROFILE='desktop', DSH_HOME=str(root),
+                               DSH_INSTALL_DIR=str(root / 'desktop'),
+                               TEST_SNAPSHOT=json.dumps(dict(complete=complete, skills=skills)))
+                    result = subprocess.run(['node', str(SCRIPTS / 'probe-dsh-skill.mjs'),
+                                             'demo', str(root), '--check-menu', '--retired', 'former,older',
+                                             '--active', 'current'], capture_output=True, env=env, timeout=15)
+                    self.assertEqual(result.returncode, 0 if expected else 1, result.stdout or result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertIs(report['ok'], expected)
+                    if complete:
+                        self.assertEqual(report['unexpected'], ['former'] if old in skills else [])
+                        self.assertEqual(report['missing'], [] if current in skills else ['current'])
+
     def test_both_desktop_patch_formats_reach_preset_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp).resolve()

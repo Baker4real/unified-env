@@ -9,10 +9,25 @@ import { pathToFileURL } from 'node:url';
 const PRESET_SKILL_ROOT = "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')";
 const packageName = '@deepseek-ai/dsh-skill-filesystem';
 const { DSH_INSTALL_DIR: install, DSH_HOME: home, DSH_PROFILE: profile } = process.env;
-const [preset, cwd, name] = process.argv.slice(2);
+const [preset, cwd, name, ...args] = process.argv.slice(2);
 
 function requireCondition(condition, code) {
   if (!condition) throw new Error(code);
+}
+
+function checkMenu(skills, isUserInvocable) {
+  requireCondition(args.length === 4 && args[0] === '--retired' && args[2] === '--active', 'invalid-menu-arguments');
+  const retired = args[1].split(',');
+  const active = args[3].split(',');
+  const all = [...retired, ...active];
+  requireCondition(all.every(id => /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) && new Set(all).size === all.length,
+    'invalid-menu-names');
+  // Check all discovery sources, including project overrides. A manual skill need not be model-invocable.
+  const discovered = new Set(skills.map(skill => skill.name));
+  const visible = new Set(skills.filter(skill => skill.source === 'user-dsh' && isUserInvocable(skill)).map(skill => skill.name));
+  const unexpected = retired.filter(id => discovered.has(id));
+  const missing = active.filter(id => !visible.has(id));
+  return { ok: !unexpected.length && !missing.length, preset, retired, active, unexpected, missing };
 }
 
 async function probe() {
@@ -44,7 +59,7 @@ async function probe() {
 
   const { Context } = await load('@deepseek-ai/cordis');
   const { createScope } = await load('@deepseek-ai/dsh-scope');
-  const { SkillRegistry } = await load('@deepseek-ai/dsh-skill');
+  const { SkillRegistry, isUserInvocable } = await load('@deepseek-ai/dsh-skill');
   const filesystem = await load(packageName);
   const ctx = new Context();
   try {
@@ -57,6 +72,7 @@ async function probe() {
       const options = { cwd, scope: key, signal: AbortSignal.timeout(25000) };
       const snapshot = await registry.snapshot(options);
       requireCondition(snapshot.complete === true, 'incomplete-discovery');
+      if (name === '--check-menu') return checkMenu(snapshot.skills, isUserInvocable);
       const entry = snapshot.skills.find(skill => skill.name === name);
       requireCondition(entry?.source === 'user-dsh' && entry.path, 'skill-not-discovered-from-user-dsh');
       const definition = await registry.get(name, options);
@@ -77,6 +93,7 @@ async function probe() {
 try {
   const result = await probe();
   process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (!result.ok) process.exitCode = 1;
 } catch (error) {
   const known = /^[a-z]+(?:-[a-z]+)+$/u.test(error?.message ?? '');
   process.stdout.write(`${JSON.stringify({ ok: false, reason: known ? error.message : 'dsh-runtime-probe-failed' })}\n`);
