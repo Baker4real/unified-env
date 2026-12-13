@@ -3,8 +3,8 @@
 .SYNOPSIS
 Move one file or directory tree to its volume's Recycle Bin, or empty one volume's Recycle Bin when explicitly permitted, against an exact SHA-256-pinned manifest.
 .DESCRIPTION
-Check runs the preflight below read-only, needs no purpose or authorization and writes no evidence, so an
-agent can tell whether a target is recyclable before asking the user. Plan scans the target and writes
+Check runs the preflight below read-only, needs no purpose or authorization and writes no evidence. On success
+it returns the same manifestSha256 as Plan for an unchanged manifest. Plan scans the target and writes
 <EvidenceRoot>/<run>/plan.json with the relative path and size of every entry, the bin facts, the purpose
 and the user's authorization. Apply consumes that plan by SHA-256 within 30 minutes, reruns every preflight
 check, rescans the target, recycles it with SHFileOperationW (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING, no UI)
@@ -1163,6 +1163,7 @@ namespace ManagedRecycle
     if ($Mode -eq 'Check') {
         $checked = Invoke-Preflight $TargetPath $evidenceFull $AllowInternalHardLinks.IsPresent $AllowExternalHardLinks.IsPresent $GitLossAuthorization
         $result.status = 'checked'
+        $result.manifestSha256 = Get-ManifestSha256 $checked.scan
         $result.topLevel = @(Get-TopLevel $checked.scan)
         Complete
     }

@@ -20,6 +20,42 @@ if (bad.length > 0) {
 }
 ' || exit
 
+# 本机布局为 <根>/projects/<仓库> 和 <根>/knowledge-base/wiki。
+# 关闭改名检测，让旧路径按删除处理。无知识库或无删除时不加载 Python。
+if [ -d ../../knowledge-base/wiki ] && ! git diff --cached --quiet --no-renames --diff-filter=D --; then
+  python -B -I -X utf8 - <<'PY' || exit
+import re
+import subprocess
+from pathlib import Path
+
+import yaml
+
+raw = subprocess.check_output(['git', 'diff', '--cached', '--no-renames', '--diff-filter=D', '--name-only', '-z', '--'])
+removed = {Path(name).resolve(): name for name in raw.decode().split('\0') if name}
+wiki = Path('../../knowledge-base/wiki')
+hits = []
+for page in wiki.rglob('*.md'):
+    if page.name.startswith('README'):
+        continue
+    header = re.match(r'^---\n(.*?)^---(?:\n|$)', page.read_text(encoding='utf-8-sig'), re.S | re.M)
+    if not header:
+        continue
+    try:
+        fields = yaml.safe_load(header[1])
+    except yaml.YAMLError:
+        raise SystemExit(f'无法核对知识库来源，请检查 {page.relative_to(wiki.parent).as_posix()} 的 YAML。')
+    sources = fields.get('sources', []) if isinstance(fields, dict) else []
+    for source in sources:
+        if not isinstance(source, str) or re.match(r'https?://', source, re.I):
+            continue
+        name = removed.get((page.parent / source).resolve())
+        if name:
+            hits.append(f'{name} <- {page.relative_to(wiki.parent).as_posix()}')
+if hits:
+    raise SystemExit('kb-cited 先把知识库 sources 更新到新路径或历史快照，再提交删除或改名。\n' + '\n'.join(hits))
+PY
+fi
+
 # 只提醒、不拦：本仓库 AGENTS.md 是项目入口，不是全局规则的副本。
 if git diff --cached --name-only --diff-filter=ACMR | grep -qxF AGENTS.md; then
   echo '检测到本仓库 AGENTS.md 变更。D:\Codex\.codex\AGENTS.md 是生成的加载文件，不由本仓库项目入口覆盖：共同规则编辑 D:\Codex\.codex\AGENTS.shared.md，宿主差异编辑对应 AGENTS.<host>.md 或 agents-sync/config.json；已授权的全局规则源改完后运行 D:\Codex\.codex\scripts\Manual-Sync-AgentsMd.ps1 -Mode Apply，再用 -Mode Check 核验。'

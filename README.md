@@ -118,6 +118,7 @@ node .\tests\Test-GitHubDefaultBranchSkillOverlay.cjs
 - 不在 dirty repo 中更新依赖、锁文件或环境目录。
 - 输出和证据必须留在 D 盘允许路径。
 - 本仓库在 GitHub 上公开：`.githooks/pre-commit` 在提交前扫描暂存改动里的 Tailscale/RFC 1918 地址和个人邮箱，命中即拒绝提交（规则与 `managed/claude-hooks/claude-public-push-guard.mjs` 同源）；新克隆先运行 `git config core.hooksPath .githooks`。
+- 本机有共享知识库时，提交前还会检查暂存删除或改名的旧路径。若知识页的 `sources` 仍在引用，先将来源更新为新路径或经核验的历史快照。
 - 推送更新 main 时，`.githooks/pre-push` 用 gh 查 main 上最近一次跑完的 CI，没通过就在推送输出里提醒并给出 run 链接（gh 不可用、未登录或 10 秒内没返回时说明没查到，只提醒不拦）；随后在本仓存在 `modules/manifest.json` 与 `.github/workflows/ci.yml` 时静默快检 `Validate-ModuleBoundaries.cjs --rev HEAD`，并在触及 CI 分片或模块清单文件时自动运行 `tests/Test-CiFixtureShards.py`，未通过则拒绝推送。
 
 ## Git 分支策略

@@ -34,7 +34,7 @@ function Set-StagedFile([string]$Repo, [string]$Name, [string]$Text) {
     Assert-True ($LASTEXITCODE -eq 0) "git add $Name 失败。"
 }
 
-$repo = Join-Path $FixtureRoot 'pre-commit-privacy-repo'
+$repo = Join-Path $FixtureRoot 'projects/pre-commit-privacy-repo'
 if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) {
     [void][IO.Directory]::CreateDirectory($repo)
     git -C $repo init -q -b main
@@ -84,5 +84,45 @@ git -C $repo reset -q
 Remove-Item -LiteralPath (Join-Path $repo 'NativeProbe.cs') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $repo 'hosts.md') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $repo 'AGENTS.md') -Force -ErrorAction SilentlyContinue
+
+# 与本机布局一致。仅从暂存区移除，验证工作树仍有原件也不能掩盖引用断裂。
+$wiki = Join-Path $FixtureRoot 'knowledge-base/wiki/topics'
+$page = Join-Path $wiki 'citation.md'
+$source = '知识源 样例.py'
+try {
+    Set-StagedFile $repo $source "# retired script`n"
+    $seed = Invoke-Commit $repo ''
+    Assert-True ($seed.exitCode -eq 0) "建立来源夹具失败 $($seed.output)"
+    $before = git -C $repo rev-parse HEAD
+    [void][IO.Directory]::CreateDirectory($wiki)
+    $relative = "../../../projects/pre-commit-privacy-repo/$source"
+    [IO.File]::WriteAllText($page, "---`nsources: [`"$relative`"]`n---`n", $utf8)
+    git -C $repo rm -q --cached -- $source
+    Assert-True ($LASTEXITCODE -eq 0) '暂存删除失败。'
+    $blocked = Invoke-Commit $repo ''
+    Assert-True ($blocked.exitCode -ne 0 -and $blocked.output.Contains('kb-cited') -and $blocked.output.Contains($source) -and $blocked.output.Contains('wiki/topics/citation.md')) "知识库仍引用旧路径时必须拒绝并指出文件和页面 $($blocked.output)"
+    Assert-True ((git -C $repo rev-parse HEAD) -eq $before) '被引用的删除不能落地。'
+
+    # 同一份删除在 sources 已改指快照后放行。正文中的历史示例、网页和无关缺项都不算引用。
+    [IO.File]::WriteAllText((Join-Path $wiki 'snapshot.txt'), "# retired script`n", $utf8)
+    [IO.File]::WriteAllText($page, "---`nsources: [snapshot.txt, unrelated-missing.py, https://example.org/old.py]`n---`nsources: [`"$relative`"]`n", $utf8)
+    $allowed = Invoke-Commit $repo ''
+    Assert-True ($allowed.exitCode -eq 0) "已修正来源的删除应放行 $($allowed.output)"
+    git -C $repo reset -q --soft $before
+
+    # 暂存区中删除旧路径并新增内容相同的新路径，Git 默认视为改名。
+    Set-StagedFile $repo 'replacement.py' "# retired script`n"
+    Assert-True ((git -C $repo diff --cached --name-status -M) -match '^R100') '改名夹具未触发 Git 改名检测。'
+    $absolute = Join-Path $repo $source
+    [IO.File]::WriteAllText($page, "---`nsources:`n  - '$absolute'`n---`n", $utf8)
+    $rename = Invoke-Commit $repo ''
+    Assert-True ($rename.exitCode -ne 0 -and $rename.output.Contains('kb-cited')) "改名前的绝对路径仍被块列表引用，必须拒绝 $($rename.output)"
+} finally {
+    git -C $repo reset -q --soft $base
+    git -C $repo reset -q
+    foreach ($name in @($source, 'replacement.py')) {
+        Remove-Item -LiteralPath (Join-Path $repo $name) -Force -ErrorAction SilentlyContinue
+    }
+}
 
 'pre-commit privacy hook: all checks passed'

@@ -208,6 +208,7 @@ try {
         $null = New-Item -ItemType HardLink -Path (Join-Path $tree 'sub\a-twin.txt') -Target (Join-Path $tree 'a.txt')
         $refused = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
         Assert-Refused $refused 'tree-not-recyclable'
+        if ($refused.json.ContainsKey('manifestSha256')) { throw 'A refused Check returned a manifest hash.' }
         if (@($refused.json.problems) -notcontains 'hard-link: a.txt (2 links)') { throw 'Without the switch the hard link was not reported.' }
         $response = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree, '-AllowInternalHardLinks')
         if ($response.exitCode -ne 0 -or $response.json.status -ne 'checked' -or $response.stderr) { throw "Check failed: $($response.stdout)" }
@@ -662,7 +663,7 @@ try {
         }
     }
 
-    Assert-Case 'check reports a recyclable tree and writes no evidence' {
+    Assert-Case 'check writes no evidence and returns the plan manifest hash until the tree changes' {
         $tree = New-Tree 'tree-check'
         $before = @(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count
         if ($resetBinSettings -and (Test-BinSettings)) {
@@ -676,8 +677,18 @@ try {
         $binSettingsCheck.afterCheck = Test-BinSettings
         if ($response.exitCode -ne 0 -or $response.json.status -ne 'checked' -or $response.stderr) { throw "Check failed: $($response.stdout)" }
         if ($response.json.fileCount -ne 2 -or $response.json.directoryCount -ne 2 -or $response.json.totalBytes -ne 1029) { throw 'Check totals changed.' }
-        if (@($response.json.topLevel).Count -ne 3 -or $response.json.ContainsKey('planPath')) { throw 'Check did not report the top level, or reported a plan.' }
+        if (@($response.json.topLevel).Count -ne 3 -or $response.json.ContainsKey('planPath') -or $response.json.ContainsKey('planSha256')) { throw 'Check did not report the top level, or reported a plan.' }
         if (@(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count -ne $before) { throw 'Check wrote evidence.' }
+        $hash = $response.json.manifestSha256
+        if ($hash -cnotmatch '^[0-9A-F]{64}$') { throw 'Check did not return a valid manifestSha256.' }
+        $planned = Invoke-Plan $tree
+        if ($planned.exitCode -ne 0 -or $planned.json.manifestSha256 -cne $hash) { throw 'Check and Plan returned different manifest hashes for the same tree.' }
+
+        [IO.File]::AppendAllText((Join-Path $tree 'a.txt'), '!', $utf8)
+        $changed = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
+        if ($changed.exitCode -ne 0 -or $changed.json.manifestSha256 -cnotmatch '^[0-9A-F]{64}$' -or $changed.json.manifestSha256 -ceq $hash) {
+            throw 'Check did not return a new manifest hash after a file size changed.'
+        }
     }
 
     Assert-Case 'plan writes the exact manifest pinned by the plan hash' {
