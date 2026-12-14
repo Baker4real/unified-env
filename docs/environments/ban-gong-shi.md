@@ -201,6 +201,8 @@ $samples = foreach ($i in 1, 2) {
 
 **目录与默认值分别核对**：若网关已有目标而 DSH 未同步，在 **设置 → 模型 → Magpie · Responses → 自定义设置 → 模型目录 → 获取可用模型** 勾选、更新并保存。随后单独核对默认模型和推理档位。[目录已同步但默认仍旧的示例](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/post-add.out.txt>)。修改后用两份新回执交给[核验器](../../managed/host-diagnostics/Confirm-OfficeDshModel.ps1)。`profile-and-gateway` 只证明配置和网关。验收新会话须在同一实例确认分配了新 DSH 会话 ID，再读模型和档位；复用空白会话要注明。真实推理另需请求成功的证据。
 
+**报 403 `set not to be served` 时**：先查报错里的模型绑在哪个会话。默认模型只作用于新会话，每个会话按自己日志里最后一条 `model/selection` 请求模型，没有这条就沿用建会话时的默认值。供应商已不再列出的模型，不按报错提示回 Magpie 重新勾选。处置时让用户在该会话的模型选择器改选。用户授权代改时，先停 DSH 并备份，再在会话日志末尾追加一条 `model/selection`（`seq` 接续），把 `storages/session_projcache/sessions/<会话 ID>.json` 移入证据目录，最后按 `ssh-mesh.md` 的交互式计划任务拉起 DSH。改了默认值的 DSH 要重启，运行中是否热加载未验证。[2026-12-14 处置记录](<D:/agents/run-evidence/replicator/office-dsh-default-model-20261214/RESULT.md>)。
+
 需要查 DSH 文档时，先读办公室安装包里 `@deepseek-ai/dsh/package.json` 的版本，再用 ASAR 只读检索列出该包的 `docs/user/guide`，从实际条目读取供应商章节。参见 [ASAR 只读检索](../env-governance/gui-session.md#asar-只读检索)。
 
 历史对照：2026-11-19 [Magpie 回读](<D:/agents/run-evidence/replicator/office-magpie-models-20261119T112211+0800/retro-provider-readback.out.txt>)列出两个 6.2 模型；[DSH 窗口回读](<D:/agents/run-evidence/replicator/office-dsh-live-20261119/uia-verify-final.out.txt>)复用了空白会话。2026-12-12 [刷新后的供应商结果](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/add.out.txt>)未再列出这两项。
