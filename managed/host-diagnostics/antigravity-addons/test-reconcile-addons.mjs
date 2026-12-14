@@ -379,6 +379,15 @@ async function runUnitTests() {
   const tmpRoot = await createTestRoot('unit');
   try {
     // Unit 1: packAsarWithOverlay preserves untouched bytes & updates offsets cleanly
+    const build = (updatedAt, version = '1', code = 'unchanged') => buildSyntheticAsar({
+      'dist/meter-manifest.json': JSON.stringify({ version, updatedAt }),
+      'dist/main.js': code,
+    });
+    const first = build('2026-01-01T00:00:00.000Z');
+    const next = '2026-01-02T00:00:00.000Z';
+    verifyTitleOnlyRebuild(first, build(next));
+    assert.throws(() => verifyTitleOnlyRebuild(first, build(next, '2')), /meter-manifest/);
+    assert.throws(() => verifyTitleOnlyRebuild(first, build(next, '1', 'changed')), /main\.js/);
     const baseAsar = buildSyntheticAsar({
       'package.json': '{"name":"antigravity","version":"2.99.0"}',
       'dist/alpha.js': 'console.log("alpha-orig");\n',
@@ -836,7 +845,16 @@ async function verifyLanguageLoader(tmpRoot, syntheticWslJs) {
   await fsp.mkdir(lib, { recursive: true });
   await fsp.writeFile(path.join(lib, 'runtime-bundle.mjs'), `export const readEmbeddedWindowsUi = () => ({ source: 'embedded', buffer: Buffer.alloc(500000) });`);
   await fsp.writeFile(path.join(lib, 'translator.mjs'), 'export const loadDomTranslations = () => ({});');
-  await fsp.writeFile(path.join(lib, 'localize-progress.mjs'), `export const createLocalizedBundleWithProgress = () => ({ buffer: Buffer.from('/* localized */') });`);
+  const titleUi = (modern) => `
+    function Tq(a){var b=a?.annotations?.title?.trim();return a?.annotations?.coordinator?b||"Coordinator":b||a?.summary?.trim()||void 0}
+    globalThis.__AGY_ZHCN_TRANSLATE_CHAPTER__ = title => title === 'Fixing UI bugs' ? '修复界面问题' : title;
+    function mount(b,f){(0,${modern ? 'F' : 'E'}.useEffect)(()=>route({subscribeToRoute:m=>a.subscribe("onResolved",m),${modern ? 'subscribeToReach:l,' : ''}getCascadeIdParam:c,getBattleIdParam:d,dispatch:b.dispatch,deps:{updateConversationAnnotations:f,recordError:g,getStartingConversationIds:()=>ids(b.getState())${modern ? ',isConversationOffline:k' : ''}}}),[b,f])}
+    globalThis.__AGY_ZHCN_BIND_TITLE_WATCHER__ = function(store, update) {
+      store.subscribe(() => show(globalThis.__AGY_ZHCN_TRANSLATE_CHAPTER__(store.getState().summary)));
+    };
+  `;
+  const setUi = source => fsp.writeFile(path.join(lib, 'localize-progress.mjs'),
+    `export const createLocalizedBundleWithProgress = () => ({ buffer: Buffer.from(${JSON.stringify(source)}) });`);
   const vendorPatch = `
     const state = "D:/Codex/tools/antigravity-addons/state/language";
     const defaults = { onlineTranslate: false, titleWriteBack: false };
@@ -847,14 +865,39 @@ ${oldScheme}
   await setPatch(vendorPatch);
   const cli = (...args) => runCli([...args, ...lang.commonArgs], langCli);
   for (const [version, origin] of [['2.40.0', httpOrigin], ['2.39.0', httpsOrigin]]) {
+    await setUi(titleUi(version === '2.40.0'));
     await fsp.writeFile(lang.asarPath, languageAsar('"use strict";', origin, version));
     const built = cli('reconcile', '--apply');
     assert.equal(built.layers.language.status, 'applied', built.layers.language.reason);
+    assert.deepEqual(built.layers.language.titleHooks, { selector: true, watcher: true });
     const generated = unpackAsarMember(await fsp.readFile(lang.asarPath), 'dist/customScheme.js').toString('utf8');
     verifyLanguageRedirect(generated);
     assert.equal(cli('status').status, 'up-to-date');
     const uiPath = path.join(lang.stateRoot, `language-${version}`, 'agy_zhcn_ui_main.js');
     const localized = await fsp.readFile(uiPath);
+    const displayed = [];
+    const effects = { useEffect: run => run() };
+    let route;
+    const ui = vm.createContext({
+      F: effects, E: effects, c: null, d: null, g: null, k: null, l: null,
+      route: config => { route = config; }, show: text => displayed.push(text),
+    });
+    vm.runInContext(localized.toString('utf8'), ui);
+    const summary = Object.freeze({ summary: 'Fixing UI bugs' });
+    assert.equal(ui.Tq(summary), '修复界面问题');
+    assert.equal(ui.Tq({ annotations: { title: ' Fixing UI bugs ' }, summary: 'ignored' }), '修复界面问题');
+    assert.equal(ui.Tq({ annotations: { title: '已有标题' }, summary: 'Fixing UI bugs' }), '已有标题');
+    assert.equal(ui.Tq({ annotations: { coordinator: {} }, summary: 'Fixing UI bugs' }), 'Coordinator');
+    assert.equal(ui.Tq({ summary: '   ' }), undefined);
+    assert.equal(ui.Tq({ summary: 'Unlisted title' }), 'Unlisted title');
+    assert.equal(summary.summary, 'Fixing UI bugs');
+    const listeners = [];
+    const store = { subscribe: fn => listeners.push(fn), getState: () => summary, dispatch: assert.fail };
+    ui.mount(store, assert.fail);
+    assert.equal(route.dispatch, store.dispatch);
+    assert.equal(route.deps.updateConversationAnnotations, assert.fail);
+    for (const notify of listeners) notify();
+    assert.deepEqual(displayed, ['修复界面问题'], 'New conversation title should refresh once');
     await fsp.writeFile(uiPath, Buffer.alloc(localized.length));
     const damaged = cli('status');
     assert.equal(damaged.langUiExists, true);
@@ -863,6 +906,14 @@ ${oldScheme}
     await fsp.writeFile(uiPath, localized);
     assert.equal(cli('status').status, 'up-to-date');
   }
+  // An unknown selector must not break the rest of the localized UI or bind blindly.
+  const drift = titleUi(true).replace('?.coordinator?', '?.differentFlag?');
+  await setUi(drift);
+  await fsp.writeFile(lang.asarPath, languageAsar('"use strict";', httpOrigin, '2.41.0'));
+  const drifted = cli('reconcile', '--apply');
+  assert.equal(drifted.layers.language.status, 'applied');
+  assert.deepEqual(drifted.layers.language.titleHooks, { selector: false, watcher: false });
+  assert.equal(await fsp.readFile(path.join(lang.stateRoot, 'language-2.41.0/agy_zhcn_ui_main.js'), 'utf8'), drift);
   const oldAsar = languageAsar(oldScheme, httpOrigin);
   await fsp.writeFile(lang.asarPath, oldAsar);
   assert.equal(cli('reconcile', '--apply').status, 'refused-already-patched');
@@ -1013,6 +1064,96 @@ async function prepareE2eReconciler(root) {
   return reconciler;
 }
 
+// The translated UI lives outside app.asar. A title-only rebuild may refresh
+// the meter timestamp, but must preserve all other archive contents.
+function verifyTitleOnlyRebuild(before, after) {
+  const manifest = 'dist/meter-manifest.json';
+  if (before.equals(after)) return;
+  const old = unpackAsarMember(before, manifest)?.toString('utf8');
+  const next = unpackAsarMember(after, manifest)?.toString('utf8');
+  assert.ok(old && next, `Missing ${manifest}`);
+  const stamp = /("updatedAt"\s*:\s*")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"/g;
+  assert.equal(old.match(stamp)?.length, 1, manifest);
+  assert.equal(next.match(stamp)?.length, 1, manifest);
+  assert.ok(old.replace(stamp, '') === next.replace(stamp, ''), `Unexpected ${manifest} change`);
+  const expected = replaceMemberInAsar(before, manifest, () => next);
+  if (expected.equals(after)) return;
+  const left = walkAsar(unpackAsar(expected).header);
+  const right = walkAsar(unpackAsar(after).header);
+  const changed = [...new Set([...left.keys(), ...right.keys()])].filter(name =>
+    JSON.stringify(left.get(name)) !== JSON.stringify(right.get(name)));
+  assert.fail(`Unexpected ASAR change: ${changed.slice(0, 5).join(', ') || 'archive bytes'}`);
+}
+
+function verifyOfflineTitleRefresh(bundle) {
+  const timers = [];
+  const ui = vm.createContext({
+    document: { readyState: 'loading', addEventListener() {} },
+    setTimeout: fn => timers.push(fn),
+  });
+  const overlay = bundle.lastIndexOf(';(() => {');
+  assert.ok(overlay > 0);
+  vm.runInContext(bundle.slice(overlay), ui, { timeout: 2000 });
+  // Run the generated selector and binding, using no application or private data.
+  const host = bundle.slice(0, overlay);
+  const selectors = [...host.matchAll(/function ([\w$]+)\([\w$]+\)\{var [\w$]+=[\w$]+\?\.annotations\?\.title\?\.trim\(\);return [\w$]+\?\.annotations\?\.coordinator\?[^\n]{1,120}function displayTitle\(title\) \{[\s\S]{1,600}?\?\.summary\?\.trim\(\)\|\|void 0\)\}/g)];
+  assert.equal(selectors.length, 1, 'Expected one translated conversation selector');
+  const select = vm.runInContext(`(${selectors[0][0]})`, ui, { timeout: 1000 });
+  for (const [raw, expected] of [['Fixing UI bugs', '修复界面问题'], ['Updating settings', '更新设置'],
+    ['Reviewing code', '审查代码'], ['已有标题', '已有标题'], ['Unlisted title', 'Unlisted title']]) {
+    assert.equal(select({ summary: raw }), expected);
+    assert.equal(select({ annotations: { title: raw }, summary: 'ignored' }), expected);
+  }
+  assert.equal(select({ annotations: { coordinator: {} } }), 'Coordinator');
+  const bindings = [...host.matchAll(/dispatch:(\(globalThis\.__AGY_ZHCN_BIND_TITLE_WATCHER__\?\.\(([\w$]+),([\w$]+)\),\2\.dispatch\)),deps:\{updateConversationAnnotations:\3,/g)];
+  assert.equal(bindings.length, 1, 'Expected one conversation watcher binding');
+  const [, expression, storeName, updateName] = bindings[0];
+  const bind = vm.runInContext(`(${storeName},${updateName})=>${expression}`, ui, { timeout: 1000 });
+  const summaries = {};
+  const listeners = [];
+  const store = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    subscribe: fn => listeners.push(fn), dispatch: assert.fail,
+  };
+  assert.equal(bind(store, assert.fail), store.dispatch);
+  bind(store, assert.fail);
+  assert.equal(listeners.length, 1);
+  summaries.one = Object.freeze({ summary: 'Fixing UI bugs' });
+  listeners[0]();
+  timers.shift()(); // Store debounce
+  assert.equal(ui.__AGY_ZHCN_TRANSLATE_VALUE__(summaries.one.summary), '修复界面问题');
+  assert.equal(timers.length, 1, 'New title must refresh the document');
+  timers.shift()();
+  listeners[0]();
+  timers.shift()();
+  assert.equal(timers.length, 0, 'Unchanged title must not refresh the document');
+}
+
+function checkInstalledTitles() {
+  const status = runCli(['status'], path.join(VENDOR_ROOT, 'reconcile-addons.mjs'));
+  const pending = status.status === 'pending-ready';
+  assert.ok(pending || status.status === 'up-to-date', status.languageIssue || status.status);
+  const state = path.join(VENDOR_ROOT, 'state');
+  const record = JSON.parse(fs.readFileSync(path.join(state, pending ? 'pending-apply.json' : 'active-build.json'), 'utf8'));
+  assert.equal(record.version, status.version);
+  assert.match(record.version, /^\d+\.\d+\.\d+$/);
+  const dir = path.join(state, `language-${record.version}`);
+  const bundle = fs.readFileSync(path.join(dir, 'agy_zhcn_ui_main.js'));
+  assert.equal(sha256(bundle), record.layers.language.uiSha256);
+  const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  assert.equal(settings.onlineTranslate, false);
+  assert.equal(settings.titleWriteBack, false);
+  verifyOfflineTitleRefresh(bundle.toString('utf8'));
+  if (pending) {
+    const current = fs.readFileSync('D:/Apps/Google.Antigravity/resources/app.asar');
+    const candidate = fs.readFileSync(path.join(state, 'pending-app.asar'));
+    assert.equal(sha256(current), record.replaceTargetSha256);
+    assert.equal(sha256(candidate), record.combinedSha256);
+    verifyTitleOnlyRebuild(current, candidate);
+  }
+  console.log(JSON.stringify({ version: status.version, status: status.status, offlineTitles: 'passed', comparedArchives: pending }));
+}
+
 async function runE2eTests() {
   assert.equal(process.platform, 'win32', 'The offline update rehearsal uses a Windows file share lock');
   const baseline = JSON.parse(await fsp.readFile(path.join(OFFICIAL_DIR, 'official-baseline.json'), 'utf8'));
@@ -1052,6 +1193,7 @@ async function runE2eTests() {
     const langSettings = JSON.parse(fs.readFileSync(path.join(f1.stateRoot, 'language-2.34.0/settings.json'), 'utf8'));
     assert.equal(langSettings.onlineTranslate, false);
     assert.equal(langSettings.titleWriteBack, false);
+    verifyOfflineTitleRefresh(await fsp.readFile(langUi, 'utf8'));
 
     const ctxModules = JSON.parse(fs.readFileSync(path.join(f1.stateRoot, 'context/modules.json'), 'utf8'));
     assert.equal(ctxModules.modules.meter.enabled, true);
@@ -1165,6 +1307,7 @@ async function runE2eTests() {
 
 async function main() {
   const args = new Set(process.argv.slice(2));
+  if (args.has('--check-titles')) return checkInstalledTitles();
   const unitOnly = args.has('--unit');
   const e2eOnly = args.has('--e2e');
   if (!e2eOnly) await runUnitTests();

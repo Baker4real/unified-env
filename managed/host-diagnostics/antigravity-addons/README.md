@@ -68,6 +68,20 @@ pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCust
 
 恢复前确认 `updateTarget.ready`、同版本官方备份及哈希，保留现有组合包与状态。普通 `Apply` 保留已跟踪的降级包，避免在旧补丁上重复叠加。经授权部署修复后，运行上方 `Rebuild -StageOnly`，检查 `appliedLayers` 和 `skippedLayers`，确认其他层不丢失。用户保存工作并正常退出后从原快捷方式启动，再复查磁盘和窗口。只有在接受撤下全部叠加层时才使用 `Rollback`。
 
+## 菜单是中文，会话标题仍是英文
+
+在仓库根目录检查本机受管安装。检查只用虚构标题，不启动窗口、不访问会话、不调用翻译服务。
+
+```powershell
+node ./managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs --check-titles
+```
+
+`offlineTitles=passed` 表示已按构建记录校验中文包，并在离线环境执行了标题选择器、监听绑定和刷新去重。`pending-ready` 检查待生效包，`up-to-date` 检查磁盘上的现役包。窗口是否已切换需在用户正常退出并通过受管启动器重开后确认。用 `Fixing UI bugs` 检查能否显示「修复界面问题」。已有中文、协调器默认名和词典规则未覆盖的标题保留原文。
+
+若这项检查失败，先核实对应版本的 `settings.json`。离线验收要求 `onlineTranslate`、`titleWriteBack` 均为 `false`。后者控制持久化改名，显示译文无需开启它。再查 `layers.language.titleHooks`，`selector` 对应标题提取，`watcher` 对应新会话更新。旧记录缺字段时以实际包的检查为准。升级改变代码结构后，在 `patchConversationTitles` 和 `verifyLanguageLoader` 中同步适配，不直接改生成包。
+
+仅重建标题时，中文包在归档外。若有待生效包，检查还会比对两份归档，仅允许 `dist/meter-manifest.json` 的 `updatedAt` 和随之重算的完整性信息变化。出现其他差异时按构建记录核对改动范围。包含其他插件更新的构建请另行验收。
+
 ## 更新目标与离线验收
 
 `Status` 的 `updateTarget` 按 `Registry32`、`Registry64` 分别读取 HKCU 的 NSIS 产品 `InstallLocation` 和卸载登记。已验证的 2.34.0 每用户安装器在更新器未传入 `/D` 时采用产品键。`product-location-mismatch` 指向需要核对的产品键和实际目录，`uninstall-path-mismatch` 指向卸载目录或卸载程序路径。`machineRegistrationPresent` 提示存在同产品的机器级登记。`deployment` 给出受管磁盘路径和文件缺失、不可读或重解析点原因。

@@ -350,6 +350,42 @@ function languageLoaderIssue(scheme, constants, allowLegacy = false) {
   return null;
 }
 
+// desktop-zhcn 3.0.8 only recognizes the selector before coordinator conversations.
+function patchConversationTitles(buffer) {
+  const source = buffer.toString('utf8');
+  const titleHooks = { selector: false, watcher: false };
+  const selector = /(function [\w$]+\(([\w$]+)\)\{var ([\w$]+)=\2\?\.annotations\?\.title\?\.trim\(\);return \2\?\.annotations\?\.coordinator\?\3\|\|"Coordinator":)(\3\|\|\2\?\.summary\?\.trim\(\)\|\|void 0)\}/g;
+  if (source.match(selector)?.length !== 1 || !source.includes('__AGY_ZHCN_TRANSLATE_CHAPTER__ =')) {
+    return { uiBuffer: buffer, titleHooks };
+  }
+  // Only wrap the ordinary conversation branch. Keep the host's precedence and defaults.
+  function displayTitle(title) {
+    if (!title || /[\u4e00-\u9fff]/.test(title)) return title;
+    const zh = globalThis.__AGY_ZHCN_TRANSLATE_CHAPTER__?.(title);
+    return typeof zh === 'string' && /[\u4e00-\u9fff]/.test(zh) ? zh : title;
+  }
+  const patched = source.replace(selector, `$1(${displayTitle})($4)}`);
+  titleHooks.selector = true;
+  // Bind inside the existing effect. React aliases and the optional reach/offline
+  // fields vary across builds. Verify that dispatch and getState use the same store.
+  const route = /getCascadeIdParam:[\w$]+,getBattleIdParam:[\w$]+,dispatch:([\w$]+)\.dispatch,deps:\{updateConversationAnnotations:([\w$]+),recordError:[\w$]+,getStartingConversationIds:\(\)=>[\w$]+\(\1\.getState\(\)\)/g;
+  if (patched.match(route)?.length !== 1 || !patched.includes('__AGY_ZHCN_BIND_TITLE_WATCHER__ =') ||
+      patched.includes('__AGY_ZHCN_BIND_TITLE_WATCHER__?.(')) {
+    return { uiBuffer: Buffer.from(patched), titleHooks };
+  }
+  // In display-only mode the store keeps the original title. Caching the Chinese
+  // result as the input would schedule another DOM walk on every store change.
+  const cache = '__processedConvTitleMap.set(cascadeId, zhTitle);';
+  const deduped = countOccurrences(patched, cache) === 1
+    ? patched.replace(cache, `if (__zhcnSettings?.titleWriteBack === true) ${cache}`)
+    : patched;
+  const bound = deduped.replace(route, (match, store, update) =>
+    match.replace(`dispatch:${store}.dispatch`, () =>
+      `dispatch:(globalThis.__AGY_ZHCN_BIND_TITLE_WATCHER__?.(${store},${update}),${store}.dispatch)`));
+  titleHooks.watcher = true;
+  return { uiBuffer: Buffer.from(bound), titleHooks };
+}
+
 async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, origLoadingOverlay, constants, stateRoot, postQuitHookPath, stageDir }) {
   const fromLib = (name) => import(pathToFileURL(path.join(ZHCN_LIB_DIR, name)).href);
   const prevPack = process.env.AGY_LANGUAGE_PACK;
@@ -371,8 +407,9 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
     if (!localized || !localized.buffer || localized.buffer.equals(embedded.buffer)) {
       return { status: 'skipped', reason: 'Localization produced no changes against embedded UI bundle' };
     }
+    const { uiBuffer, titleHooks } = patchConversationTitles(localized.buffer);
     const uiStagePath = path.join(stageDir, 'agy_zhcn_ui_main.js');
-    await fsp.writeFile(uiStagePath, localized.buffer);
+    await fsp.writeFile(uiStagePath, uiBuffer);
     const uiCheck = spawnSync(process.execPath, ['--check', uiStagePath], { encoding: 'utf8', timeout: 30000 });
     if (uiCheck.status !== 0) {
       throw new Error(`Localized UI bundle syntax check failed: ${(uiCheck.stderr || '').trim()}`);
@@ -419,8 +456,9 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       version: '3.0.8',
       customScheme: patchedScheme,
       loadingOverlay: patchedOverlay,
-      uiBuffer: localized.buffer,
-      uiSha256: sha256(localized.buffer),
+      uiBuffer,
+      titleHooks,
+      uiSha256: sha256(uiBuffer),
       embeddedUiSha256: sha256(embedded.buffer),
       stateDir: versionStateDir,
     };
@@ -1971,6 +2009,7 @@ async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntri
           status: 'applied',
           version: langResult.version,
           stateDir: langResult.stateDir,
+          titleHooks: langResult.titleHooks,
           uiSha256: langResult.uiSha256,
           embeddedUiSha256: langResult.embeddedUiSha256,
         };
