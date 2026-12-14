@@ -28,6 +28,7 @@ intent: 记录家里设备的受控环境事实与差异
 - 正式命令与文件传输走 OpenSSH/SCP over Tailscale；UU 只用于 bootstrap、诊断和受限救援。
 - 2026-08-31 本机 `bak\` 下没有 `Upgrade.exe` / `aria2c.exe`，2026-10-28 安装根下已没有 `bak\`。应用内更新从 `bin` 启动下载器。自习室的 `bak` 回退约束见 `docs/environments/zi-xi-shi.md`，不要套到本机。
 - 远程开机（WOL）边界（2026-11-24 核验）：网线必须接主板板载 PCIe 2.5G 口（`Realtek Gaming 2.5GbE Family Controller`，`RTL8125`），不能接外接 USB 2.5G 网卡（`RTL8156BG REV_3104` 驱动 `RTL8156Xx64.ndi.NT` 显式移除 `*WakeOnMagicPacket`，UU 远程会假通过「关机网络唤醒」而卡在「魔术封包唤醒」，且 USB 网卡不支持台式机 S5 关机唤醒）。板载网卡已启用 `S5WakeOnLan`、`*WakeOnMagicPacket`、`MSPower_DeviceWakeEnable` 与 `MSNdis_DeviceWakeOnMagicPacketOnly`（`wake_armed` 已在列），且已抓包证实主路由内置 UU 合作接口（`:16363/router`）与红米无线中继 `relayd -B` 可将子网广播魔术包送达物理 `lan2` 口；证据见 `D:\agents\run-evidence\wol-enable-20261124\summary.json`。华硕主板 BIOS `APM Configuration` 的 `Power On By PCI-E = Enabled` / `ErP Ready = Disabled` 及真实 S5 断电唤醒仍待重启后实测。
+- 2026-12-14 防绕路与推流调优：Windows 防火墙新增 8 条 `Codex-UU-*` 规则（放行 `GameViewer.exe` / `GameViewerServer.exe` 全配置入站 TCP/UDP，并双向阻止其访问 Tailscale 网段 `100.64.0.0/10` 与 `fd7a:115c:a1e0::/48` 防借道海外 DERP）；对自习室的 `config\server\aeawutfrjia4s5i6.ini` 关闭 4K `super_screen`（`open=0`，回退至原生 `2560×1600`）；Clash Verge 同步 7 条 UU 远程直连规则（`20261214T091025Z-script`）。验收与回滚：`D:\agents\run-evidence\uu-remote-network-fix-20261214\RESULT.md`。
 
 ## Tailscale 与家庭 mesh
 

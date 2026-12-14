@@ -30,7 +30,7 @@ intent: 记录办公室设备的受控环境事实与差异
 
 2026-10-10 经受管 office helper 的只读 SSH 探针实测（证据 `D:\agents\run-evidence\office-display-probe\20261010-130705\result.json`，探针发起于家里）：
 
-- 物理显示：NVIDIA GeForce GT 1030，当前模式 1920×1080 @ 60 Hz；另有 ToDesk、GameViewer 两个虚拟显示适配器，均无活动模式。
+- 物理显示：NVIDIA GeForce GT 1030（GP108 架构无 NVENC 硬件编码器），搭配 `Intel Core i5-12400F`（无核显），整机无硬件视频编码能力；2026-12-14 核验 `GameViewer\config\streamer\` 仅含 `decoder_codec_capability_cache.json`，作 UU 远程被控端时纯 CPU 软编（作控端支持 4K 硬解）。当前模式 1920×1080 @ 60 Hz；另有 ToDesk、GameViewer 两个虚拟显示适配器，均无活动模式。
 - 缩放：交互用户 `AppliedDPI` 为 96（100%），`Win8DpiScaling` 为 0，无按显示器的缩放覆盖。
 - 推算可用工作区高度约 1032–1040 DIP（扣除任务栏）。界面尺寸类决策以此为办公室基准；显示器或缩放变更后须重新探测。
 
@@ -72,7 +72,8 @@ CC Switch、v2rayN 和 UU 的托盘进程依赖管理员交互登录；服务在
 - 对部分境外目标按 IP 在 TLS 阶段重置：TCP 能握手，随后连接被杀。2026-08-22 01:23 直连 `controlplane.tailscale.com` 仍是此模式。
 - 同一出口对机场订阅 IP 的封锁会变。2026-08-21 晚 `blogzone.me` 直连 TLS 被杀，2026-08-22 01:23 直连 HTTP 200。把直连偶然通畅写成已经解封，或因此改回直连节点，都会误判。
 - 网卡 IPv4 DNS 已固定为 `223.5.5.5`（阿里）与 `1.12.12.12`（腾讯 DNSPod），并已注册启用 Windows 11 原生 DoH（`AutoUpgrade=True, AllowFallbackToUdp=True`）；`C:\Windows\System32\drivers\etc\hosts` 已补齐 `NETWORK SERVICE` 与 `LOCAL SERVICE` 显式只读权限。
-- Windows 防火墙 `Domain`、`Private`、`Public` 三层均已启用（默认入站 `Block`），入站放行受管规则：`Codex-OpenSSH-Tailscale-In-TCP`（仅 `100.64.0.0/10` -> TCP 22）、`Codex-Tailscale-ICMPv4-In`（仅 `100.64.0.0/10` ICMPv4）、`Tailscale-Process`（`tailscaled.exe` UDP 直连打洞）及 `Codex-KMFtp-Copier-In-TCP`（仅本机打印队列读取的 `<复印机端口 IP>` -> `KMFtp.exe` TCP）；`C:\ProgramData\ssh\sshd_config` 已设置 `PasswordAuthentication no`。`NcdAutoSetup\Private\AutoSetup` 已设为 `0` 以抑制办公网 WSD 打印机自动泛滥安装。
+- Windows 防火墙 `Domain`、`Private`、`Public` 三层均已启用（默认入站 `Block`），入站放行受管规则：`Codex-OpenSSH-Tailscale-In-TCP`（仅 `100.64.0.0/10` -> TCP 22）、`Codex-Tailscale-ICMPv4-In`（仅 `100.64.0.0/10` ICMPv4）、`Tailscale-Process`（`tailscaled.exe` UDP 直连打洞）、`Codex-KMFtp-Copier-In-TCP`（仅本机打印队列读取的 `<复印机端口 IP>` -> `KMFtp.exe` TCP），以及 2026-12-14 新增的 8 条 `Codex-UU-*` 规则（放行 `GameViewer.exe`/`GameViewerServer.exe` 全配置入站 TCP/UDP，并双向阻止其访问 Tailscale `100.64.0.0/10` 与 `fd7a:115c:a1e0::/48` 防借道 `Tailscale-In` 走海外 DERP；证据 `D:\agents\run-evidence\uu-remote-network-fix-20261214\RESULT.md`）；`C:\ProgramData\ssh\sshd_config` 已设置 `PasswordAuthentication no`。`NcdAutoSetup\Private\AutoSetup` 已设为 `0` 以抑制办公网 WSD 打印机自动泛滥安装。
+- 2026-12-14 09:30–10:30 高峰采样已完成（`status=complete`, 12/12 窗）：`09:54` 网关峰值 `241 ms`、`09:59` 网关与公共 DNS 同步丢包 `16.7%`（10/12）、`10:24` 出口丢包 `16.7%`、全窗 TCP 重传 `39/2416`（`1.61%`），`10:39` 与 `11:24` 触发两次看门狗自动恢复 v2rayN。非高峰跨网直连家里/自习室实测 `13–18 ms`（湖北移动↔湖北电信省内互联，未绕省外）。
 - 在这台机器上用 Windows curl 测境外站须加 `--ssl-no-revoke`，否则 `CRYPT_E_REVOCATION_OFFLINE` 会看起来像连不上。
 
 ### v2rayN
