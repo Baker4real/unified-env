@@ -325,20 +325,15 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 
 只有来源绑定的单项首次安装已成功、事务明确记录没有旧版本和备份、对应目录确实不存在时，盘点才将它列入 `no_backup`。更新丢失备份、目录残缺或缺少证明均须查明原因。盘点始终只读。
 
-**核对 DSH 斜杠菜单**。在目标 Desktop 预设的终端里，沿用分发验收时的预设和项目绝对目录。下面的命令在当前 PowerShell 进程中临时启用 Electron 的 Node 模式。将示例中的名字换成本批实际清单，两组分别用英文逗号连接。
+**核对 DSH 斜杠菜单**。从统一环境仓库运行只读检查。`--cwd` 填实际使用技能的项目绝对目录，`--preset` 可重复。`--active` 填本批应当能用的接管技能，用英文逗号分隔。历史接管者可能再次退役，请以当前分发范围为准。
 
 ```powershell
-$previousMode = $env:ELECTRON_RUN_AS_NODE
-try {
-    $env:ELECTRON_RUN_AS_NODE = '1'
-    & $env:DSH_NODE_EXECUTABLE --expose-internals scripts/daily-update/probe-dsh-skill.mjs cordis $PWD.Path --check-menu --retired 'unslop,ketchup' --active 'writing-for-agents,wayfinder'
-    if ($LASTEXITCODE -ne 0) { throw '检查退役项、接管项和技能发现状态' }
-} finally {
-    $env:ELECTRON_RUN_AS_NODE = $previousMode
-}
+python -B scripts/daily-update/shared-skill-delivery.py check-menu --preset cordis --cwd $PWD.Path --active 'writing-for-agents,wayfinder'
 ```
 
-检查覆盖当前项目下所有发现来源中的旧名。接管者必须来自用户 DSH 目录且允许用户调用，手动技能同样适用。缺项看 `missing`，残留看 `unexpected`。发现不完整时停止验收。结果验证重新加载的菜单数据源。若已打开的页面仍显示旧名，另查会话缓存和其他命令提供方。
+默认检查共享台账的 `deleted` 和各来源的 `deleted_skills`。同名现役项须有晚于删除的受管安装时间，单列在 `restored`。用 `--ledger <路径>` 指定另一份台账，或用 `--retired 'unslop,ketchup'` 只查一批旧名。每个预设均在独立进程中加载，旧名在任何发现来源出现都会列入 `unexpected`。接管技能须来自用户 DSH 目录且允许用户调用，缺项列入 `missing`。`user_invocable` 包含 `user_only` 计入的手动技能。只接受退出码 0 且 JSON 的 `ok` 为 true。空输出、发现不完整、台账变动时停止验收。
+
+`fresh-discovery` 只证明重新加载的菜单数据源。核对已打开的页面时，先用 `dsh_page inspect` 绑定目标会话 ID。会话不匹配或页面不可用时，将旧缓存标为未验证，保留用户草稿。不要在真实会话输入框试写。需要验证渲染时，在获准的隔离会话中核对选项全名。模糊搜索命中其他现役名称时，按实际显示名判断。
 
 新安装用 `mode: "install"` 和 `old_commit: null`。从仓库根提取时用 `upstream_path: "."`。每项写 `skills/staging/<skill>/receipt.json`，实际候选落在 `skills/staging/<skill>/attempt-NN/candidate`（始终从命令输出 JSON 的 `candidate_path` 字段读取，不手拼固定无 attempt 层级的路径），记录上游提交、当前 active 载荷和候选哈希。`stage` 可复用校验通过的候选，`verify` 只读。无完成收据时从新 attempt 暂存该项。遇到 `text-merge-conflict`（未写 `receipt.json`）且本地 overlay 可安全三方消解时，在独立审阅副本 `<当次目录>/skills/review/<skill>` 完成合并，经 `install_skill_guarded.py --candidate <审阅副本> --candidate-integrity-only` 生成指纹后直接走 `--dry-run` 与正式激活；无法安全合并或哈希漂移时记录对应阻塞。
 

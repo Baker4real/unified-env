@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import datetime
 
 from evidence_io import RunEvidence, _is_reparse
 
@@ -243,12 +244,16 @@ def resolve_dsh_probe_env():
                 DSH_NODE_EXECUTABLE=str(executable), DSH_INSTALL_DIR=str(install_dir))
 
 
-def probe_dsh(skill):
+def run_dsh_probe(preset, cwd, *arguments):
     env = resolve_dsh_probe_env()
-    executable = env['DSH_NODE_EXECUTABLE']
-    child = subprocess.run([executable, '--expose-internals', str(Path(__file__).with_name('probe-dsh-skill.mjs')),
-                            skill.preset, str(skill.cwd), skill.name], stdin=subprocess.DEVNULL,
-                           capture_output=True, env=env, timeout=40, creationflags=subprocess.CREATE_NO_WINDOW)
+    return subprocess.run([env['DSH_NODE_EXECUTABLE'], '--expose-internals',
+                           str(Path(__file__).with_name('probe-dsh-skill.mjs')), preset, str(cwd), *arguments],
+                          stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=40,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def probe_dsh(skill):
+    child = run_dsh_probe(skill.preset, skill.cwd, skill.name)
     if child.returncode != 0:
         try:
             reason = json.loads(child.stdout).get('reason')
@@ -257,6 +262,113 @@ def probe_dsh(skill):
         raise DeliveryError(reason if isinstance(reason, str) and re.fullmatch(r'[a-z]+(?:-[a-z]+)+', reason)
                             else 'dsh-runtime-probe-failed')
     return json.loads(child.stdout)
+
+
+def unique_menu_fields(items):
+    obj = dict(items)
+    require(len(obj) == len(items), 'duplicate-menu-field')
+    return obj
+
+
+def menu_history(ledger):
+    """Resolve both historical lists. An old deletion alone cannot prove a later reinstall."""
+    def rows(value):
+        require(isinstance(value, list) and all(isinstance(r, dict) for r in value), 'invalid-menu-ledger')
+        return value
+
+    def names(value):
+        require(isinstance(value, list) and all(isinstance(n, str) and re.fullmatch(
+            r'(?:\.system/)?[a-z0-9]+(?:-[a-z0-9]+)*', n) for n in value), 'invalid-ledger-skill-name')
+        return [n.removeprefix('.system/') for n in value]
+
+    require(isinstance(ledger, dict) and ledger.get('sources'), 'invalid-menu-ledger')
+    history = list(rows(ledger.get('deleted')))
+    installed = {}
+    for source in rows(ledger.get('sources')):
+        history.extend(rows(source.get('deleted_skills', [])))
+        current = names(source.get('skills'))
+        require(isinstance(source.get('status'), str) and source['status']
+                and (source['status'] != 'deleted-by-user' or not current),
+                'invalid-ledger-source')
+        for name in current:
+            require(name not in installed, 'duplicate-active-skill')
+            installed[name] = source.get('last_guarded_install')
+    retired, restored = set(), set()
+    for row in history:
+        require(('name' in row) != ('skills' in row), 'invalid-retirement-record')
+        removed = names([row['name']] if 'name' in row else row.get('skills'))
+        require(removed, 'empty-retirement-record')
+        for name in removed:
+            if name in installed:
+                try:
+                    before = datetime.fromisoformat(row['deleted_at'])
+                    after = datetime.fromisoformat(installed[name])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DeliveryError('ambiguous-reinstallation') from exc
+                require(before.tzinfo and after.tzinfo and after > before, 'ambiguous-reinstallation')
+                restored.add(name)
+            else:
+                retired.add(name)
+    require(retired, 'empty-retirement-list')
+    return sorted(retired), sorted(restored)
+
+
+def menu_result(child, preset, retired, active):
+    try:
+        report = json.loads(child.stdout, object_pairs_hook=unique_menu_fields)
+    except ValueError as exc:
+        raise DeliveryError('invalid-menu-probe-output') from exc
+    require(isinstance(report, dict), 'invalid-menu-probe-output')
+    if child.returncode and isinstance(report.get('reason'), str) and re.fullmatch(r'[a-z-]+', report['reason']):
+        raise DeliveryError(report['reason'])
+    require(report.get('preset') == preset and report.get('active') == active and report.get('retired') == retired,
+            'menu-probe-request-mismatch')
+    for field, requested in [('unexpected', retired), ('missing', active)]:
+        items = report.get(field)
+        require(isinstance(items, list) and all(i in requested for i in items)
+                and len(items) == len(set(items)), 'invalid-menu-probe-output')
+    ok = not report['unexpected'] and not report['missing']
+    count, manual = report.get('user_invocable'), report.get('user_only')
+    require(report.get('ok') is ok and child.returncode == (0 if ok else 1)
+            and type(count) is int and type(manual) is int and 0 <= manual <= count
+            and count >= len(active) - len(report['missing']), 'inconsistent-menu-probe-result')
+    return {k: report[k] for k in ('preset', 'ok', 'user_invocable', 'user_only', 'unexpected', 'missing')}
+
+
+def menu_cli(argv):
+    parser = argparse.ArgumentParser(description='Check fresh Desktop skill discovery without accessing a live session.',
+                                     allow_abbrev=False)
+    parser.add_argument('--preset', required=True, action='append', help='Repeat for each target preset')
+    parser.add_argument('--cwd', required=True, type=Path)
+    parser.add_argument('--active', required=True, help='Comma-separated expected user skills, including manual skills')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--retired', help='Comma-separated retired names instead of the source ledger')
+    source.add_argument('--ledger', type=Path, default=ACTIVE / '.downloaded-skills-source-state.json')
+    args = parser.parse_args(argv)
+    output = dict(ok=False, scope='fresh-discovery', results=[])
+    try:
+        require(args.cwd.is_absolute() and args.cwd.is_dir(), 'invalid-menu-workspace')
+        require(all(p.strip() for p in args.preset) and len(set(args.preset)) == len(args.preset), 'invalid-preset')
+        active = args.active.split(',')
+        if args.retired is None:
+            raw = args.ledger.read_bytes()
+            retired, restored = menu_history(json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_menu_fields))
+            output.update(ledger_sha256=sha256(raw), restored=restored)
+        else:
+            retired = args.retired.split(',')
+        output.update(retired_count=len(retired), active=active)
+        for preset in args.preset:
+            child = run_dsh_probe(preset, args.cwd, '--check-menu', '--retired', ','.join(retired), '--active', args.active)
+            output['results'].append(menu_result(child, preset, retired, active))
+        if args.retired is None:
+            require(file_hash(args.ledger) == output['ledger_sha256'], 'menu-ledger-changed')
+        output['ok'] = all(r['ok'] for r in output['results'])
+    except DeliveryError as exc:
+        output['reason'] = str(exc)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        output['reason'] = 'menu-check-unavailable'
+    print(json.dumps(output))
+    return 0 if output['ok'] else 1
 
 
 def skills_inventory(root, ignore_marker=False):
@@ -925,12 +1037,14 @@ def scoped_mcp_cli(argv):
 
 
 def main():
+    if sys.argv[1:2] == ['check-menu']:
+        return menu_cli(sys.argv[2:])
     if sys.argv[1:2] in (['audit-before'], ['audit-after']):
         return audit_cli(sys.argv[1], sys.argv[2:])
     if sys.argv[1:2] == ['scoped-mcp']:
         return scoped_mcp_cli(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__,
-                                     epilog='Additional modes: scoped-mcp, audit-before, audit-after (see their --help).')
+                                     epilog='Additional modes: check-menu, scoped-mcp, audit-before, audit-after (see their --help).')
     parser.add_argument('mode', choices=('register', 'deliver', 'verify'))
     parser.add_argument('--run-directory', required=True, type=Path)
     parser.add_argument('--receipt', required=True)

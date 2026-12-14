@@ -63,6 +63,66 @@ class DesktopProbeTests(unittest.TestCase):
                     if complete:
                         self.assertEqual(report['unexpected'], ['former'] if old in skills else [])
                         self.assertEqual(report['missing'], [] if current in skills else ['current'])
+            # Exercise the public entry point with the real Node CLI and an isolated desktop profile.
+            ledger = root / 'ledger.json'
+            source = dict(id='pack', status='installed', skills=['current'],
+                          last_guarded_install='2026-04-02T00:00:00Z',
+                          deleted_skills=[dict(name='current', deleted_at='2026-04-01T00:00:00Z'),
+                                          dict(name='former')])
+            ledger.write_text(json.dumps(dict(sources=[source], deleted=[dict(name='former'),
+                dict(skills=['.system/older'])])), encoding='utf-8-sig')
+            env.update(DSH_NODE_EXECUTABLE=shutil.which('node'), USERPROFILE=str(root))
+            for skills, ok in [([current], True), ([current, old], False),
+                               ([current, dict(old, name='older')], False), ([], False)]:
+                with self.subTest(menu=skills):
+                    env['TEST_SNAPSHOT'] = json.dumps(dict(complete=True, skills=skills))
+                    child = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'shared-skill-delivery.py'),
+                        'check-menu', '--preset', 'demo', '--cwd', str(root), '--ledger', str(ledger),
+                        '--active', 'current'], capture_output=True, env=env, timeout=20)
+                    self.assertEqual(child.returncode, 0 if ok else 1, child.stderr or child.stdout)
+                    summary = json.loads(child.stdout)
+                    self.assertEqual(summary['scope'], 'fresh-discovery')
+                    self.assertEqual(summary['retired_count'], 2)
+                    self.assertEqual(summary['restored'], ['current'])
+                    self.assertIs(summary['ok'], ok)
+                    self.assertEqual(summary['results'][0]['unexpected'], [s['name'] for s in skills[1:]])
+                    self.assertEqual(summary['results'][0]['missing'], [] if skills else ['current'])
+                    self.assertEqual(summary['results'][0]['user_only'], len(skills))
+
+    def test_menu_refuses_ambiguous_history_and_partial_probe_output(self):
+        source = dict(id='pack', status='installed', skills=['current'], deleted_skills=[dict(name='current')])
+        pack = dict(id='one', status='installed', skills=['one'])
+        for ledger in [dict(sources=[source], deleted=[dict(name='other')]),
+                       dict(sources=[pack], deleted=[{}]), dict(sources=[pack], deleted=[dict(name='../other')]),
+                       dict(sources=[pack], deleted=[dict(name='former', skills=['other'])]),
+                       dict(sources=[], deleted=[dict(name='former')])]:
+            with self.subTest(ledger=ledger), self.assertRaises(delivery.DeliveryError):
+                delivery.menu_history(ledger)
+        for payload in (b'', b'{}', b'{"ok":true}', b'not json', b'{"ok":true,"preset":"other"}'):
+            with self.subTest(payload=payload), self.assertRaises(delivery.DeliveryError):
+                delivery.menu_result(subprocess.CompletedProcess([], 0, payload), 'demo', ['former'], ['current'])
+
+    def test_menu_refuses_ledger_drift_and_a_success_payload_with_failed_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            ledger = root / 'ledger.json'
+            ledger.write_text(json.dumps(dict(sources=[dict(status='installed', skills=['current'])],
+                                               deleted=[dict(name='former')])), encoding='utf-8')
+            report = dict(ok=True, active=['current'], retired=['former'], preset='demo',
+                          user_only=1, user_invocable=1, missing=[], unexpected=[])
+            child = subprocess.CompletedProcess([], 0, json.dumps(report).encode())
+
+            def probe(*args):
+                ledger.write_text('{}', encoding='utf-8')
+                return child
+
+            with patch.object(delivery, 'run_dsh_probe', side_effect=probe), patch('sys.stdout', new_callable=io.StringIO) as stream:
+                self.assertEqual(delivery.menu_cli(['--preset', 'demo', '--cwd', str(root),
+                                                     '--ledger', str(ledger), '--active', 'current']), 1)
+                self.assertEqual(json.loads(stream.getvalue())['reason'], 'menu-ledger-changed')
+            child.returncode = 1
+            with self.assertRaisesRegex(delivery.DeliveryError, 'inconsistent-menu-probe-result'):
+                delivery.menu_result(child, 'demo', ['former'], ['current'])
 
     def test_both_desktop_patch_formats_reach_preset_validation(self):
         with tempfile.TemporaryDirectory() as tmp:

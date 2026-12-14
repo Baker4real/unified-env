@@ -24,10 +24,12 @@ function checkMenu(skills, isUserInvocable) {
     'invalid-menu-names');
   // Check all discovery sources, including project overrides. A manual skill need not be model-invocable.
   const discovered = new Set(skills.map(skill => skill.name));
-  const visible = new Set(skills.filter(skill => skill.source === 'user-dsh' && isUserInvocable(skill)).map(skill => skill.name));
+  const menu = skills.filter(isUserInvocable);
+  const visible = new Set(menu.filter(skill => skill.source === 'user-dsh').map(skill => skill.name));
   const unexpected = retired.filter(id => discovered.has(id));
   const missing = active.filter(id => !visible.has(id));
-  return { ok: !unexpected.length && !missing.length, preset, retired, active, unexpected, missing };
+  return { ok: !unexpected.length && !missing.length, preset, retired, active, unexpected, missing,
+    user_invocable: menu.length, user_only: menu.filter(skill => skill.invocation.modelInvocable === false).length };
 }
 
 async function probe() {
