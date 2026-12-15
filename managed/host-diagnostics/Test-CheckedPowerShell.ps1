@@ -857,6 +857,34 @@ Assert-Case 'preflight rejects Get-WinEvent FilterHashtable Id arrays over 22 en
     }
 }
 
+Assert-Case 'preflight rejects Get-WinEvent -ListLog Power wildcards that match noisy PowerShell channels' {
+    $invalidCases = @(
+        "Get-WinEvent -ListLog '*Power*'; 'LISTLOG-SECRET-SENTINEL'",
+        "Get-WinEvent -ListLog '*Display*','*Power*'",
+        "Get-WinEvent -ListLog '*power*'"
+    )
+    foreach ($source in $invalidCases) {
+        $result = Invoke-PublicCli @('-CommandText', $source, '-CheckOnly')
+        if ($result.exitCode -ne 2 -or $result.stderr -notmatch 'parameter-error id=WinEventListLogMatchesPowerShell command=Get-WinEvent') {
+            throw "Noisy -ListLog Power wildcard was not rejected ($source): exit=$($result.exitCode) stderr=$($result.stderr)"
+        }
+        if ($result.stdout -or $result.stderr.Contains('LISTLOG-SECRET-SENTINEL')) {
+            throw 'ListLog wildcard rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "Get-WinEvent -ListLog '*Kernel-Power*'",
+        "Get-WinEvent -ListLog 'Microsoft-Windows-Kernel-Power/Thermal-Operational'",
+        "Get-WinEvent -ListLog '*PowerShell*'",
+        "Get-WinEvent -ListLog 'Windows PowerShell'",
+        "Get-WinEvent -ListLog '*'"
+    )
+    foreach ($source in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $source, '-CheckOnly')
+        if ($ok.exitCode -ne 0) { throw "Valid -ListLog pattern was rejected ($source): exit=$($ok.exitCode) stderr=$($ok.stderr)" }
+    }
+}
+
 Assert-Case 'TruncateValidatedJson validates full JSON before spilling and truncating stdout' {
     $spill = Join-Path $fixture 'spill-validated-json'
     $result = Invoke-PublicCli @(

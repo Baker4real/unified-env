@@ -109,10 +109,11 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## 显示输出与窗口恢复
 
-- 同一台 Odyssey G7 同时连接 NVIDIA 的 DisplayPort 与 HDMI。期望拓扑是任一时刻只启用一条物理桌面路径：DP 为主路径（已验证模式 `3840 × 2160 @ 165 Hz`），HDMI 保持已连接但不作为第二个扩展屏；需要切换时把 HDMI 当作人工备选路径，不把它视为已验证的自动故障接管。
+- 现役主路径（2026-12-15 改接并实测验收）：`Samsung Odyssey Neo G7`（32" 4K）改为经 **HDMI 2.1** 连接 `NVIDIA GeForce RTX 5070 Ti`（`DISPLAY\SAM72C1\5&30A33DEB&1&UID4352`，EDID `2D4C:72C1`），单路径激活模式 `3840 × 2160 @ 165 Hz`、`RGB` `10-bit`、`HDR=true`；原 DisplayPort 实例 `DISPLAY\SAM72B0\5&30A33DEB&1&UID4353` 已断开离线（`Present=false`）。改接动因：此前 DP 路径在 5 分钟熄屏超时（`VIDEOIDLE=300 s`）与 UU 远程虚拟屏 `GameViewer Virtual Display Adapter`（`ROOT\DISPLAY\0001` 下 `DISPLAY\DELD0E6\1&15ECD195&0&UID256`）长时挂载叠加时触发 `Kernel-PnP 1010` 意外移除，唤醒后仅虚拟屏显示；机制与证据见知识库《Windows DisplayPort 休眠掉线与 UU 远程虚拟屏占位排查》及 `D:\agents\run-evidence\display-dp-vdd-hdmi21-20261215\README.md`。
+- 改接 HDMI 后须核对默认音频输出：2026-12-15 验收时默认播放端点切至 `Odyssey G7 (NVIDIA High Definition Audio)`（同机活动端点另含 `PlayStation Link Adapter` 与 `Realtek(R) Audio`），只读排查优先直跑受管脚本 `D:\Codex\.codex\scripts\Get-DisplayTopologySnapshot.ps1`。
 - `DISPLAY1`、`DISPLAY2` 等编号会随拓扑重排，不能作为端口的持久身份。诊断时应使用 Windows CCD 的 target device path 与 `outputTechnology` 区分 DP/HDMI。微信或 CC Switch 点击后无主界面时，先检查顶层窗口的 monitor、`WINDOWPLACEMENT`、DWM cloaked 状态和恢复矩形，把窗口恢复到当前活动工作区后再调整显示拓扑。
 - 更改拓扑前必须保存完整 CCD path/mode 基线和精确回滚数据；先临时应用并确认画面稳定，再持久化。若屏幕枚举只出现 `WinDisc` / GameViewer 虚拟显示，或 `GetDisplayConfigBufferSizes` 返回零路径，说明虚拟显示层正在干扰物理拓扑查询，此时不得写入持久显示配置。
-- 2026-07-18 已完成一次 DP 单路径验收：活动路径为 DP、模式为 `3840 × 2160 @ 165 Hz`，HDMI target 保留但不活动，微信和 CC Switch 均已移回活动屏幕。当天稍后的只读复核受到 `WinDisc` 虚拟显示层影响，因此后续操作仍须重新查询 live CCD，不能把本条历史验收当作当前状态。
+- 历史记录：2026-07-18 曾验收 DP 主路径 `3840 × 2160 @ 165 Hz`（当时 HDMI target 保留但不活动），2026-12-15 已由上述 HDMI 2.1 主路径替代；后续操作仍须现场查询 live CCD，不以历史验收代替当前状态。
 
 ## Aura 风扇灯自动关闭
 

@@ -1118,6 +1118,21 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
                     }
                     continue
                 }
+                if ('ListLog'.StartsWith($el.ParameterName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $valAst = if ($null -ne $el.Argument) { $el.Argument } elseif (($elIdx + 1) -lt $elements.Count) { $elIdx++; $elements[$elIdx] } else { $null }
+                    if ($null -ne $valAst) {
+                        foreach ($strNode in $valAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+                            $listPat = $strNode.Value
+                            if ($listPat -imatch 'power' -and $listPat -inotmatch 'powershell' -and $listPat -match '[\*\?]' -and
+                                ('Windows PowerShell' -ilike $listPat -or 'Microsoft-Windows-PowerShell/Operational' -ilike $listPat)) {
+                                [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=WinEventListLogMatchesPowerShell command=Get-WinEvent line={0} column={1}; -ListLog wildcard matches noisy PowerShell channels, use explicit *Kernel-Power* instead' -f
+                                    $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
+                                exit 2
+                            }
+                        }
+                    }
+                    continue
+                }
                 if ('FilterHashtable'.StartsWith($el.ParameterName, [StringComparison]::OrdinalIgnoreCase)) {
                     $valAst = if ($null -ne $el.Argument) { $el.Argument } elseif (($elIdx + 1) -lt $elements.Count) { $elIdx++; $elements[$elIdx] } else { $null }
                     if ($null -ne $valAst) {

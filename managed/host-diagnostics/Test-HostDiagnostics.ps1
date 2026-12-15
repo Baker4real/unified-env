@@ -40,6 +40,7 @@ $files = @(
     'Get-TailscaleMeshDiagnostic.ps1','Get-WeChatDevToolsUpdateDiagnostic.ps1','Test-LoopbackProxy.ps1',
     'RemoteOperations.psm1','Get-SafeTreeDeleteCapability.ps1','Test-StudyLink.ps1',
     'Get-GitHubReleaseAsset.ps1','Read-StudyUuMarker.ps1',
+    'Get-DisplayTopologySnapshot.ps1','Test-DisplayTopologySnapshot.ps1',
     'Test-HostDiagnostics.ps1'
 )
 $python =(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -99,6 +100,7 @@ $suiteDefinitions = @(
     @{name='wsl-launch';file='Test-WslLaunch.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'wsl-launch'))},
     @{name='local-perf';file='Test-LocalPerfSnapshot.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'local-perf'))},
     @{name='power-crash';file='Test-PowerAndCrashSnapshot.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'power-crash'))},
+    @{name='display-topology';file='Test-DisplayTopologySnapshot.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'display-topology'))},
     @{name='sensitive-log';file='Test-ProtectSensitiveLog.ps1';args=@()},
     @{name='benchmark-reset';file='Test-RequestKryptexBenchmarkReset.py';args=@()},
     @{name='codex-diagnostics';file='Test-CodexDiagnostics.py';args=@()}
@@ -160,7 +162,7 @@ function Complete-DiagnosticSuiteProcess {
                 $contractPassed = $parsed.status -eq 'passed' -and $parsed.failures -eq 0 -and
                     $passedChecks -gt 0 -and $passedChecks -eq $parsed.cases
             }
-            { $_ -in 'sensitive-log', 'benchmark-reset', 'session-document', 'github-target', 'screenshot-geometry', 'wsl-state', 'wsl-launch', 'local-perf', 'power-crash' } {
+            { $_ -in 'sensitive-log', 'benchmark-reset', 'session-document', 'github-target', 'screenshot-geometry', 'wsl-state', 'wsl-launch', 'local-perf', 'power-crash', 'display-topology' } {
                 $passedChecks = @($parsed.results | Where-Object passed -EQ $true).Count
                 $contractPassed = $parsed.status -eq 'passed' -and $passedChecks -gt 0 -and
                     $passedChecks -eq @($parsed.results).Count -and $passedChecks -eq $parsed.cases

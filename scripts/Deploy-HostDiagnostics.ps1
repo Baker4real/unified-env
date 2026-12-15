@@ -46,6 +46,7 @@ $allowlist = @(
     'Get-TailscaleMeshDiagnostic.ps1','Get-WeChatDevToolsUpdateDiagnostic.ps1','Test-LoopbackProxy.ps1',
     'RemoteOperations.psm1','Get-SafeTreeDeleteCapability.ps1','Test-StudyLink.ps1',
     'Get-GitHubReleaseAsset.ps1','Read-StudyUuMarker.ps1',
+    'Get-DisplayTopologySnapshot.ps1','Test-DisplayTopologySnapshot.ps1',
     'Test-HostDiagnostics.ps1'
 )
 
