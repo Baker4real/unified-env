@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
+import { crc32, inflateRawSync } from 'node:zlib';
 
 const RECONCILER_FILE = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = path.dirname(RECONCILER_FILE);
@@ -282,9 +283,19 @@ function applyWslLayer(origSource, stageDir) {
       },
       fs: { existsSync: () => launcherExists },
       crypto: {},
+      electron: {},
       path: path.win32,
+      string_decoder: {},
       util: { promisify },
       'js-yaml': {},
+      './authBootstrap': {},
+      './loginShellEnv': {},
+      './loginShellPolicy': {
+        LOGIN_SHELL_DROPPED_VARS: [],
+        LOGIN_SHELL_INJECTED_ENV: {},
+        LOGIN_SHELL_ENV_WAIT_SEC: 10,
+        LOGIN_SHELLS_READING_STDIN: [],
+      },
     };
     vm.runInNewContext(patched, {
       exports: exp,
@@ -320,12 +331,21 @@ function applyWslLayer(origSource, stageDir) {
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2: desktop-zhcn (3.0.8)
+// Layer 2: desktop-zhcn (3.0.8) + Antigravity 2.41+ native zh-CN i18n bridge
 // ---------------------------------------------------------------------------
 
-const LANGUAGE_URLS = ['https://127.0.0.1:*/main.js', 'http://127.0.0.1:*/main.js'];
+const LEGACY_HTTPS_URL = 'https://127.0.0.1:*/main.js';
+const LEGACY_HTTP_URL = 'http://127.0.0.1:*/main.js';
+const LANGUAGE_URLS = ['https://127.0.0.1:*/main.js*', 'http://127.0.0.1:*/main.js*'];
 
-function languageRedirect(urls) {
+const ZIP_LOCAL_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const MIN_UI_BUNDLE_BYTES = 500_000;
+const MAX_UI_BUNDLE_BYTES = 50 * 1024 * 1024;
+const MAX_AUX_ZIP_BYTES = 5 * 1024 * 1024;
+const LEGACY_UI_MARKERS = ['New Conversation', 'Automations', 'Plugins', 'Settings'];
+const I18N_UI_MARKERS = ['New Conversation', 'Plugins', 'Settings', 'chrome.i18n.getMessage(', '"enable-i18n"'];
+
+function legacyLanguageRedirect(urls) {
   return `    electron_1.session.defaultSession.webRequest.onBeforeRequest(
         { urls: ['${urls.join("', '")}'] },
         (_details, callback) => {
@@ -334,20 +354,213 @@ function languageRedirect(urls) {
     );`;
 }
 
-const VENDOR_REDIRECT = languageRedirect([LANGUAGE_URLS[0]]);
+function languageRedirect(urls) {
+  return `    electron_1.session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['${urls.join("', '")}'] },
+        (details, callback) => {
+            try {
+                if (new URL(details.url).pathname === '/main.js') {
+                    callback({ redirectURL: 'agy-zhcn://bundle/main.js' });
+                    return;
+                }
+            } catch (_urlErr) {}
+            callback({});
+        }
+    );`;
+}
+
+const VENDOR_REDIRECT = legacyLanguageRedirect([LEGACY_HTTPS_URL]);
+const LEGACY_HTTP_REDIRECT = legacyLanguageRedirect([LEGACY_HTTPS_URL, LEGACY_HTTP_URL]);
 const MANAGED_REDIRECT = languageRedirect(LANGUAGE_URLS);
 
-function languageLoaderIssue(scheme, constants, allowLegacy = false) {
+function languageLoaderIssue(scheme, constants, allowLegacy = false, { requiresQuery = false } = {}) {
   const source = `\n${scheme}\n`;
-  const legacy = allowLegacy && source.includes(`\n${VENDOR_REDIRECT}\n`);
-  if (countOccurrences(scheme, '.onBeforeRequest') !== 1 || !(legacy || source.includes(`\n${MANAGED_REDIRECT}\n`))) {
+  const isManaged = source.includes(`\n${MANAGED_REDIRECT}\n`);
+  const isLegacyHttp = allowLegacy && source.includes(`\n${LEGACY_HTTP_REDIRECT}\n`);
+  const isLegacyHttps = allowLegacy && source.includes(`\n${VENDOR_REDIRECT}\n`);
+  if (countOccurrences(scheme, '.onBeforeRequest') !== 1 || !(isManaged || isLegacyHttp || isLegacyHttps)) {
     return 'Unexpected desktop-zhcn onBeforeRequest registration';
   }
   const assignments = constants?.match(/^exports\.WINDOW_ORIGIN\b.*$/gm) ?? [];
   const origin = assignments.length === 1 && /^exports\.WINDOW_ORIGIN = '([^']+)';$/.exec(assignments[0])?.[1];
-  const urls = legacy ? [LANGUAGE_URLS[0]] : LANGUAGE_URLS;
-  if (!origin || !urls.includes(`${origin}:*/main.js`)) return 'Desktop-zhcn redirect does not cover WINDOW_ORIGIN';
+  const coveredOrigins = isLegacyHttps ? ['https://127.0.0.1'] : ['https://127.0.0.1', 'http://127.0.0.1'];
+  if (!origin || !coveredOrigins.includes(origin)) return 'Desktop-zhcn redirect does not cover WINDOW_ORIGIN';
+  if (requiresQuery && !isManaged) return 'Desktop-zhcn redirect does not cover versioned /main.js query string';
   return null;
+}
+
+async function scanEmbeddedZipEntries(fh, fileSize, targetNames) {
+  const found = new Map();
+  for (const name of targetNames) found.set(name, []);
+  const seenOffsets = new Set();
+  const maxNameLength = Math.max(...[...targetNames].map((n) => n.length));
+  const chunkSize = 16 * 1024 * 1024;
+  const overlap = 30 + maxNameLength + 32;
+  for (let position = 0; position < fileSize; position += chunkSize - overlap) {
+    const chunk = Buffer.alloc(Math.min(chunkSize, fileSize - position));
+    const { bytesRead } = await fh.read(chunk, 0, chunk.length, position);
+    const view = chunk.subarray(0, bytesRead);
+    let idx = view.indexOf(ZIP_LOCAL_HEADER);
+    while (idx >= 0) {
+      if (idx + 30 <= view.length) {
+        const nameLength = view.readUInt16LE(idx + 26);
+        const nameEnd = idx + 30 + nameLength;
+        if (nameLength > 0 && nameLength <= maxNameLength && nameEnd <= view.length) {
+          const name = view.toString('latin1', idx + 30, nameEnd);
+          if (targetNames.has(name)) {
+            const offset = position + idx;
+            if (!seenOffsets.has(offset)) {
+              seenOffsets.add(offset);
+              found.get(name).push({
+                name,
+                offset,
+                flags: view.readUInt16LE(idx + 6),
+                method: view.readUInt16LE(idx + 8),
+                crc: view.readUInt32LE(idx + 14),
+                compressedSize: view.readUInt32LE(idx + 18),
+                size: view.readUInt32LE(idx + 22),
+                nameLength,
+                extraLength: view.readUInt16LE(idx + 28),
+              });
+            }
+          }
+        }
+      }
+      idx = view.indexOf(ZIP_LOCAL_HEADER, idx + 1);
+    }
+    if (position + chunk.length >= fileSize) break;
+  }
+  return found;
+}
+
+async function decodeEmbeddedZipEntry(fh, entry, { minBytes, maxBytes }) {
+  if (entry.flags & 0b1001) return { reason: 'ZIP entry uses encryption or data descriptor' };
+  if (entry.method !== 0 && entry.method !== 8) return { reason: `Unsupported ZIP compression method ${entry.method}` };
+  if (entry.size < minBytes || entry.size > maxBytes) return { reason: `ZIP entry size out of range (${entry.size})` };
+  if (entry.compressedSize > maxBytes) return { reason: `ZIP compressed size out of range (${entry.compressedSize})` };
+  const data = Buffer.alloc(entry.compressedSize);
+  const dataOffset = entry.offset + 30 + entry.nameLength + entry.extraLength;
+  const { bytesRead } = await fh.read(data, 0, data.length, dataOffset);
+  if (bytesRead !== entry.compressedSize) return { reason: 'Incomplete ZIP compressed data' };
+  let buffer;
+  try {
+    buffer = entry.method === 8 ? inflateRawSync(data, { maxOutputLength: entry.size }) : Buffer.from(data);
+  } catch (err) {
+    return { reason: `ZIP inflate failed: ${err.message}` };
+  }
+  if (buffer.length !== entry.size) return { reason: 'Decompressed ZIP size mismatch' };
+  if (crc32(buffer) !== entry.crc) return { reason: 'ZIP CRC32 mismatch' };
+  return { buffer };
+}
+
+async function inspectEmbeddedUiMetadata(lsPath, { extractMain = false, checkCatalog = true } = {}) {
+  const result = { buffer: null, source: null, hasZhCnCatalog: false, catalogReason: null, requiresQuery: false, uiFormat: null, reason: null };
+  let fh;
+  try {
+    fh = await fsp.open(lsPath, 'r');
+  } catch {
+    result.reason = 'language_server.exe unavailable';
+    return result;
+  }
+  try {
+    const { size } = await fh.stat();
+    const targets = new Set(['index.html']);
+    if (checkCatalog) targets.add('i18n/zh-CN.json');
+    if (extractMain) targets.add('main.js');
+    const entries = await scanEmbeddedZipEntries(fh, size, targets);
+
+    const indexCandidates = entries.get('index.html') || [];
+    if (indexCandidates.length === 1) {
+      const decodedIndex = await decodeEmbeddedZipEntry(fh, indexCandidates[0], { minBytes: 1, maxBytes: MAX_AUX_ZIP_BYTES });
+      if (decodedIndex.buffer) {
+        const html = decodedIndex.buffer.toString('utf8');
+        const scriptMatch = html.match(/<script\b[^>]*\bsrc=["']([^"']*\/main\.js(?:\?[^"']*)?)["']/i);
+        if (scriptMatch && scriptMatch[1].includes('?')) {
+          result.requiresQuery = true;
+        }
+      }
+    }
+
+    if (checkCatalog) {
+      const zhCandidates = entries.get('i18n/zh-CN.json') || [];
+      if (zhCandidates.length === 0) {
+        result.catalogReason = 'i18n/zh-CN.json missing';
+      } else if (zhCandidates.length > 1) {
+        result.catalogReason = `ambiguous i18n/zh-CN.json entries (${zhCandidates.length})`;
+      } else {
+        const decodedZh = await decodeEmbeddedZipEntry(fh, zhCandidates[0], { minBytes: 16, maxBytes: MAX_AUX_ZIP_BYTES });
+        if (!decodedZh.buffer) {
+          result.catalogReason = `i18n/zh-CN.json decode failed (${decodedZh.reason})`;
+        } else {
+          try {
+            const parsed = JSON.parse(decodedZh.buffer.toString('utf8'));
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              !Array.isArray(parsed) &&
+              Object.values(parsed).some((item) => typeof item?.message === 'string' && /[\u4e00-\u9fff]/.test(item.message))
+            ) {
+              result.hasZhCnCatalog = true;
+            } else {
+              result.catalogReason = 'i18n/zh-CN.json contains no Chinese messages';
+            }
+          } catch {
+            result.catalogReason = 'i18n/zh-CN.json is not valid JSON';
+          }
+        }
+      }
+    }
+
+    if (extractMain) {
+      const mainCandidates = entries.get('main.js') || [];
+      if (mainCandidates.length !== 1) {
+        result.reason = mainCandidates.length > 1
+          ? `Ambiguous embedded main.js entries (${mainCandidates.length})`
+          : 'Embedded main.js entry not found';
+        return result;
+      }
+      const decodedMain = await decodeEmbeddedZipEntry(fh, mainCandidates[0], { minBytes: MIN_UI_BUNDLE_BYTES, maxBytes: MAX_UI_BUNDLE_BYTES });
+      if (!decodedMain.buffer) {
+        result.reason = decodedMain.reason;
+        return result;
+      }
+      const text = decodedMain.buffer.toString('utf8');
+      const missingLegacy = LEGACY_UI_MARKERS.filter((marker) => !text.includes(marker));
+      const missingI18n = I18N_UI_MARKERS.filter((marker) => !text.includes(marker));
+      const hasLegacy = missingLegacy.length === 0;
+      const hasI18n = missingI18n.length === 0 && result.hasZhCnCatalog;
+      if (!hasLegacy && !hasI18n) {
+        const i18nDetail = missingI18n.length > 0
+          ? `missing ${missingI18n.join(', ')}`
+          : (result.catalogReason || 'zh-CN catalog unavailable');
+        result.reason = `Embedded UI bundle failed marker validation (legacy missing: ${missingLegacy.join(', ')}; i18n: ${i18nDetail})`;
+        return result;
+      }
+      result.buffer = decodedMain.buffer;
+      result.source = 'embedded';
+      result.uiFormat = hasLegacy ? 'legacy' : 'i18n';
+    }
+    return result;
+  } finally {
+    await fh.close();
+  }
+}
+
+// Antigravity 2.41+ ships official i18n/zh-CN.json behind the enable-i18n flag.
+// Enabling it synchronously avoids waiting on remote Mendel flags and localizes
+// chrome.i18n.getMessage() strings before the first React render.
+function patchNativeI18n(buffer, { hasZhCnCatalog = false } = {}) {
+  if (!hasZhCnCatalog) return { uiBuffer: buffer, nativeI18n: false };
+  const source = buffer.toString('utf8');
+  if (!source.includes('chrome.i18n.getMessage(') || !source.includes('"enable-i18n"')) {
+    return { uiBuffer: buffer, nativeI18n: false };
+  }
+  const i18nInit = /(\b[\w$]+\(\{enabled:)([\w$]+\([^()]*(?:\([^()]*\)[^()]*)*\))(,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|)(void 0)(\}\))/g;
+  if (source.match(i18nInit)?.length !== 1) {
+    return { uiBuffer: buffer, nativeI18n: false };
+  }
+  const patched = source.replace(i18nInit, '$1!0$3"zh-CN"$5');
+  return { uiBuffer: Buffer.from(patched, 'utf8'), nativeI18n: true };
 }
 
 // desktop-zhcn 3.0.8 only recognizes the selector before coordinator conversations.
@@ -398,16 +611,24 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
     const { createLocalizedBundleWithProgress } = await fromLib('localize-progress.mjs');
     const { patchCustomSchemeSource, patchLoadingOverlaySource } = await fromLib('patcher-d-hosted.mjs');
 
-    const embedded = await readEmbeddedWindowsUi({ appAsarPath });
-    if (!embedded || embedded.source !== 'embedded' || !embedded.buffer || embedded.buffer.length < 500_000) {
-      return { status: 'skipped', reason: 'Embedded UI bundle could not be extracted from language_server.exe' };
+    const lsPath = path.join(path.dirname(appAsarPath), 'bin', 'language_server.exe');
+    let embedded = await readEmbeddedWindowsUi({ appAsarPath }, { log: () => {} });
+    const vendorValid = Boolean(embedded && embedded.source === 'embedded' && embedded.buffer && embedded.buffer.length >= MIN_UI_BUNDLE_BYTES);
+    const embeddedMeta = await inspectEmbeddedUiMetadata(lsPath, { extractMain: !vendorValid, checkCatalog: true });
+    if (!vendorValid && embeddedMeta.buffer) {
+      embedded = { buffer: embeddedMeta.buffer, source: 'embedded' };
+    }
+    if (!embedded || embedded.source !== 'embedded' || !embedded.buffer || embedded.buffer.length < MIN_UI_BUNDLE_BYTES) {
+      const detail = embeddedMeta.reason ? `: ${embeddedMeta.reason}` : '';
+      return { status: 'skipped', reason: `Embedded UI bundle could not be extracted from language_server.exe${detail}` };
     }
     const dictionary = await loadDomTranslations();
     const localized = await createLocalizedBundleWithProgress(embedded.buffer, dictionary, { skipCoverage: true, log: () => {} });
     if (!localized || !localized.buffer || localized.buffer.equals(embedded.buffer)) {
       return { status: 'skipped', reason: 'Localization produced no changes against embedded UI bundle' };
     }
-    const { uiBuffer, titleHooks } = patchConversationTitles(localized.buffer);
+    const { uiBuffer: titledBuffer, titleHooks } = patchConversationTitles(localized.buffer);
+    const { uiBuffer, nativeI18n } = patchNativeI18n(titledBuffer, { hasZhCnCatalog: embeddedMeta.hasZhCnCatalog });
     const uiStagePath = path.join(stageDir, 'agy_zhcn_ui_main.js');
     await fsp.writeFile(uiStagePath, uiBuffer);
     const uiCheck = spawnSync(process.execPath, ['--check', uiStagePath], { encoding: 'utf8', timeout: 30000 });
@@ -435,7 +656,7 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       patchedScheme = patchedScheme.replace(willQuitAnchor, () => willQuitGuarded);
     }
 
-    const issue = languageLoaderIssue(patchedScheme, constants);
+    const issue = languageLoaderIssue(patchedScheme, constants, false, { requiresQuery: embeddedMeta.requiresQuery });
     if (issue) throw new Error(issue);
     if (!patchedScheme.includes('onlineTranslate: false, titleWriteBack: false')) {
       throw new Error('Patched customScheme.js missing offline defaults');
@@ -458,6 +679,7 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       loadingOverlay: patchedOverlay,
       uiBuffer,
       titleHooks,
+      nativeI18n,
       uiSha256: sha256(uiBuffer),
       embeddedUiSha256: sha256(embedded.buffer),
       stateDir: versionStateDir,
@@ -1826,8 +2048,11 @@ async function inspectLive(opts) {
       } else {
         const scheme = getAsarMember(body, entries.get('dist/customScheme.js')).toString('utf8');
         const constants = entries.get('dist/constants.js');
+        const requiresQuery = !`\n${scheme}\n`.includes(`\n${MANAGED_REDIRECT}\n`) && fs.existsSync(lsPath)
+          ? (await inspectEmbeddedUiMetadata(lsPath, { extractMain: false, checkCatalog: false })).requiresQuery
+          : false;
         languageIssue = languageLoaderIssue(scheme,
-          constants && !constants.unpacked ? getAsarMember(body, constants).toString('utf8') : null, true);
+          constants && !constants.unpacked ? getAsarMember(body, constants).toString('utf8') : null, true, { requiresQuery });
         const expected = active.layers?.language?.uiSha256;
         if (!languageIssue && active.layers?.language?.status === 'applied') {
           const actual = await sha256File(langUiPath).catch(() => null);
@@ -1840,6 +2065,9 @@ async function inspectLive(opts) {
     state = 'already-patched-untracked';
   }
 
+  const activeMatchesLive = Boolean(active && active.combinedSha256 === currentAsarSha && active.languageServerSha256 === lsSha);
+  const skippedLayers = activeMatchesLive && Array.isArray(active.skippedLayers) ? active.skippedLayers : [];
+
   return {
     state,
     version: pkg.version,
@@ -1848,6 +2076,7 @@ async function inspectLive(opts) {
     currentAsarSha,
     languageServerSha256: lsSha,
     markers,
+    skippedLayers,
     langUiExists,
     languageIssue,
     activeBuild: active,
@@ -2010,6 +2239,7 @@ async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntri
           version: langResult.version,
           stateDir: langResult.stateDir,
           titleHooks: langResult.titleHooks,
+          nativeI18n: langResult.nativeI18n,
           uiSha256: langResult.uiSha256,
           embeddedUiSha256: langResult.embeddedUiSha256,
         };
@@ -2198,6 +2428,7 @@ async function main() {
       currentAsarSha: info.currentAsarSha,
       languageServerSha256: info.languageServerSha256,
       markers: info.markers,
+      skippedLayers: info.skippedLayers,
       langUiExists: info.langUiExists,
       languageIssue: info.languageIssue,
       hasPending: Boolean(info.pendingApply),
@@ -2218,6 +2449,8 @@ export {
   applyWslLayer,
   detectAddonMarkers,
   detectHubLoadAnchor,
+  inspectEmbeddedUiMetadata,
+  languageLoaderIssue,
   packAsarWithOverlay,
   parseArgs,
   patchContextLocalApi,
@@ -2225,6 +2458,7 @@ export {
   patchContextMeterRenderer,
   patchContextMeterStorage,
   patchContextModulesConfig,
+  patchNativeI18n,
   unpackAsar,
   walkAsar,
 };

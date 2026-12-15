@@ -9,11 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { crc32, deflateRawSync } from 'node:zlib';
 import {
   applyUpdaterLayer,
   applyWslLayer,
   detectAddonMarkers,
   detectHubLoadAnchor,
+  inspectEmbeddedUiMetadata,
+  languageLoaderIssue,
   packAsarWithOverlay,
   parseArgs,
   patchContextLocalApi,
@@ -21,6 +24,7 @@ import {
   patchContextMeterRenderer,
   patchContextMeterStorage,
   patchContextModulesConfig,
+  patchNativeI18n,
   unpackAsar,
   walkAsar,
 } from './reconcile-addons.mjs';
@@ -352,25 +356,65 @@ async function createTestRoot(mode) {
   return fsp.mkdtemp(path.join(base, `antigravity-addons-${mode}-`));
 }
 
+function buildSyntheticZip(filesObj, prefix = 'MZ\x90\x00synthetic-pe-prefix') {
+  const chunks = [Buffer.from(prefix, 'latin1')];
+  for (const [name, content] of Object.entries(filesObj)) {
+    const raw = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    const compressed = deflateRawSync(raw);
+    const nameBuf = Buffer.from(name, 'latin1');
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0, 6);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(crc32(raw), 14);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(raw.length, 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    header.writeUInt16LE(0, 28);
+    chunks.push(header, nameBuf, compressed);
+  }
+  return Buffer.concat(chunks);
+}
+
+function matchesWebRequestPattern(pattern, url) {
+  const m = /^([a-z]+):\/\/([^/:]+):\*(\/.*)$/.exec(pattern);
+  if (!m) return false;
+  const escapedPath = m[3].replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*');
+  const re = new RegExp(`^${m[1]}://${m[2].replaceAll('.', '\\.')}:\\d+${escapedPath}$`);
+  return re.test(url);
+}
+
 function verifyLanguageRedirect(scheme) {
   const calls = [];
   const webRequest = { onBeforeRequest: (filter, listener) => calls.push({ filter, listener }) };
   const registrations = scheme.match(/^    electron_1\.session\.defaultSession\.webRequest\.onBeforeRequest\([\s\S]*?^    \);/gm);
   assert.equal(registrations?.length, 1);
-  vm.runInNewContext(registrations[0], { electron_1: { session: { defaultSession: { webRequest } } } });
+  vm.runInNewContext(registrations[0], { electron_1: { session: { defaultSession: { webRequest } } }, URL });
   assert.equal(calls.length, 1);
   const { filter, listener } = calls[0];
-  assert.deepEqual([...filter.urls].sort(), ['http://127.0.0.1:*/main.js', 'https://127.0.0.1:*/main.js']);
-  for (const [url, expected] of [
-    ['http://127.0.0.1:45001/main.js', ['agy-zhcn://bundle/main.js']],
-    ['https://127.0.0.1:53322/main.js', ['agy-zhcn://bundle/main.js']],
-    ['http://localhost:45001/main.js', []],
-    ['https://example.org:53322/main.js', []],
-    ['http://127.0.0.1:45001/sub/main.js', []],
-    ['https://127.0.0.1:53322/other.js', []],
+  assert.deepEqual([...filter.urls].sort(), ['http://127.0.0.1:*/main.js*', 'https://127.0.0.1:*/main.js*']);
+  for (const [url, expected, expectCallback] of [
+    ['http://127.0.0.1:45001/main.js', ['agy-zhcn://bundle/main.js'], true],
+    ['http://127.0.0.1:45001/main.js?v=2247c7df', ['agy-zhcn://bundle/main.js'], true],
+    ['https://127.0.0.1:53322/main.js', ['agy-zhcn://bundle/main.js'], true],
+    ['https://127.0.0.1:53322/main.js?v=2247c7df', ['agy-zhcn://bundle/main.js'], true],
+    ['http://127.0.0.1:45001/main.js.map', [], true],
+    ['http://127.0.0.1:45001/main.jsx', [], true],
+    ['http://localhost:45001/main.js', [], false],
+    ['https://example.org:53322/main.js', [], false],
+    ['http://127.0.0.1:45001/sub/main.js', [], false],
+    ['https://127.0.0.1:53322/other.js', [], false],
   ]) {
     const redirects = [];
-    if (filter.urls.includes(url.replace(/:\d+\//, ':*/'))) listener({ url }, (result) => redirects.push(result.redirectURL));
+    let callbackCount = 0;
+    if (filter.urls.some((pattern) => matchesWebRequestPattern(pattern, url))) {
+      listener({ url }, (result) => {
+        callbackCount++;
+        if (result?.redirectURL) redirects.push(result.redirectURL);
+      });
+    }
+    assert.equal(callbackCount, expectCallback ? 1 : 0, `callback count for ${url}`);
     assert.deepEqual(redirects, expected, url);
   }
 }
@@ -483,9 +527,30 @@ async function runUnitTests() {
     const wslRes = applyWslLayer(syntheticWslJs, tmpRoot);
     assert.equal(wslRes.status, 'ready');
     await wslRes.verifyAsync();
+    const syntheticWslJs241 = syntheticWslJs.replace(
+      'const { promisify } = require("util");',
+      [
+        'const { promisify } = require("util");',
+        'const electron_1 = require("electron");',
+        'const string_decoder_1 = require("string_decoder");',
+        'const authBootstrap_1 = require("./authBootstrap");',
+        'const loginShellEnv_1 = require("./loginShellEnv");',
+        'const loginShellPolicy_1 = require("./loginShellPolicy");',
+        'const WSL_SKIPPED_ENV_VARS = new Set([...loginShellPolicy_1.LOGIN_SHELL_DROPPED_VARS, ...Object.keys(loginShellPolicy_1.LOGIN_SHELL_INJECTED_ENV)]);',
+      ].join('\n'),
+    );
+    const wslRes241 = applyWslLayer(syntheticWslJs241, tmpRoot);
+    assert.equal(wslRes241.status, 'ready');
+    await wslRes241.verifyAsync();
+    const wslUnexpectedReq = applyWslLayer(
+      syntheticWslJs.replace('const { promisify } = require("util");', 'const { promisify } = require("util");\nrequire("./unknownModule");'),
+      tmpRoot,
+    );
+    assert.equal(wslUnexpectedReq.status, 'ready');
+    await assert.rejects(() => wslUnexpectedReq.verifyAsync(), /Unexpected WSL require: \.\/unknownModule/);
     const wslSkipped = applyWslLayer('exports.listWslDistros = async () => [];', tmpRoot);
     assert.equal(wslSkipped.status, 'skipped');
-    console.log('UNIT PASS 4: applyWslLayer behavioral fixture and anchor degradation');
+    console.log('UNIT PASS 4: applyWslLayer behavioral fixture, 2.41+ requires and anchor degradation');
 
     await verifyLanguageLoader(tmpRoot, syntheticWslJs);
 
@@ -936,6 +1001,109 @@ ${oldScheme}
   }
   console.log('FIXTURE PASS: HTTP and HTTPS desktop-zhcn registration, callback, exclusions and stale loader status');
 
+  // 2.41+ native i18n ZIP extraction fallback, ?v= query-string redirect detection, and native zh-CN bootstrap
+  const v241 = await setupFixture(tmpRoot, 'language-241-i18n', false);
+  const v241Cli = path.join(v241.base, 'reconcile-addons.mjs');
+  await fsp.copyFile(RECONCILER, v241Cli);
+  const v241Lib = path.join(v241.base, 'desktop-zhcn-v3.0.8/antigravity汉化包/语言包/核心程序/src/lib');
+  await fsp.mkdir(v241Lib, { recursive: true });
+  // Simulate desktop-zhcn 3.0.8 returning null because 2.41.1 moved "Automations" into i18n/*.json
+  await fsp.writeFile(path.join(v241Lib, 'runtime-bundle.mjs'), 'export const readEmbeddedWindowsUi = () => null;');
+  await fsp.writeFile(path.join(v241Lib, 'translator.mjs'), 'export const loadDomTranslations = () => ({});');
+  await fsp.writeFile(path.join(v241Lib, 'localize-progress.mjs'),
+    'export const createLocalizedBundleWithProgress = (buf) => ({ buffer: Buffer.from(buf.toString("utf8") + "\\n/*overlay*/") });');
+  await fsp.writeFile(path.join(v241Lib, 'patcher-d-hosted.mjs'),
+    `export const patchCustomSchemeSource = source => source + ${JSON.stringify(vendorPatch)};`);
+  const i18nMainBody = [
+    'const labels = ["New Conversation", "Plugins", "Settings", "enable-i18n"];',
+    'const msg = () => chrome.i18n.getMessage("2096247590136943930");',
+    'function boot(T, Y, dRe, MQe) { var X=dRe({enabled:MQe(T,()=>Y.then(vb=>vb.storageService)),appConfigLocale:window.__APP_CONFIG__?.locale||void 0}); return X; }',
+    titleUi(true),
+    `/*${'x'.repeat(500_000)}*/`,
+  ].join('\n');
+  // Official 2.41.1 i18n/zh-CN.json encodes CJK with ASCII \uXXXX escapes
+  const zhCatalog = '{"2096247590136943930":{"message":"\\u8bbe\\u7f6e"},"2164994203841288531":{"message":"\\u81ea\\u52a8\\u5316"}}';
+  const versionedIndex = '<!doctype html><html><body><script src="/main.js?v=2247c7df"></script></body></html>';
+  await fsp.writeFile(v241.lsPath, buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody,
+  }));
+  await fsp.writeFile(v241.asarPath, languageAsar('"use strict";', httpOrigin, '2.41.1'));
+  const v241Built = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);
+  assert.equal(v241Built.layers.language.status, 'applied', v241Built.layers.language.reason);
+  assert.equal(v241Built.layers.language.nativeI18n, true);
+  assert.deepEqual(v241Built.layers.language.titleHooks, { selector: true, watcher: true });
+  verifyLanguageRedirect(unpackAsarMember(await fsp.readFile(v241.asarPath), 'dist/customScheme.js').toString('utf8'));
+  const v241Status = runCli(['status', ...v241.commonArgs], v241Cli);
+  assert.equal(v241Status.status, 'up-to-date');
+  assert.deepEqual(v241Status.skippedLayers, v241Built.skippedLayers);
+  assert.ok(!v241Status.skippedLayers.some((entry) => entry.layer === 'language' || entry.layer === 'wsl'));
+  const v241Ui = await fsp.readFile(path.join(v241.stateRoot, 'language-2.41.1/agy_zhcn_ui_main.js'), 'utf8');
+  verifyNativeI18nInBundle(v241Ui, true);
+  assert.throws(() => verifyNativeI18nInBundle(v241Ui.replace('"zh-CN"', 'void 0'), true), /native zh-CN i18n/);
+  verifyNativeI18nInBundle('/* legacy bundle without native i18n */', false);
+  const i18nCalls = [];
+  const i18nCtx = vm.createContext({
+    window: { __APP_CONFIG__: {} },
+    chrome: { i18n: { getMessage: () => '设置' } },
+  });
+  vm.runInContext(v241Ui, i18nCtx);
+  i18nCtx.boot(null, null, (cfg) => { i18nCalls.push(cfg); return cfg; }, () => { throw new Error('MQe should not run'); });
+  assert.deepEqual({ ...i18nCalls[0] }, { enabled: true, appConfigLocale: 'zh-CN' });
+  i18nCtx.window.__APP_CONFIG__.locale = 'zh-TW';
+  i18nCtx.boot(null, null, (cfg) => { i18nCalls.push(cfg); return cfg; }, () => { throw new Error('MQe should not run'); });
+  assert.deepEqual({ ...i18nCalls[1] }, { enabled: true, appConfigLocale: 'zh-TW' });
+
+  // Legacy HTTP redirect without query wildcard must be flagged language-degraded against ?v= index.html
+  const legacyHttpScheme = `    electron_1.session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['https://127.0.0.1:*/main.js', 'http://127.0.0.1:*/main.js'] },
+        (_details, callback) => {
+            callback({ redirectURL: 'agy-zhcn://bundle/main.js' });
+        }
+    );`;
+  await fsp.writeFile(v241.asarPath, languageAsar(legacyHttpScheme, httpOrigin, '2.41.1'));
+  runCli(['adopt', ...v241.commonArgs], v241Cli);
+  const v241Legacy = runCli(['status', ...v241.commonArgs], v241Cli);
+  assert.equal(v241Legacy.status, 'language-degraded');
+  assert.match(v241Legacy.languageIssue, /query string/);
+
+  // Fail-closed: missing zh-CN catalog, duplicate main.js, or corrupt CRC must skip language layer
+  const v241Bad = await setupFixture(tmpRoot, 'language-241-failclosed', false);
+  const badLsNoCatalog = buildSyntheticZip({ 'index.html': versionedIndex, 'main.js': i18nMainBody });
+  await fsp.writeFile(v241Bad.lsPath, badLsNoCatalog);
+  await fsp.writeFile(v241Bad.asarPath, languageAsar('"use strict";', httpOrigin, '2.41.1'));
+  const noCatRes = runCli(['reconcile', '--apply', ...v241Bad.commonArgs], v241Cli);
+  assert.equal(noCatRes.layers.language.status, 'skipped');
+  assert.match(noCatRes.layers.language.reason, /could not be extracted.*i18n\/zh-CN\.json missing/);
+  const noCatStatus = runCli(['status', ...v241Bad.commonArgs], v241Cli);
+  const noCatLangSkip = noCatStatus.skippedLayers.find((entry) => entry.layer === 'language');
+  assert.ok(noCatLangSkip, 'Expected language skip entry in status.skippedLayers');
+  assert.match(noCatLangSkip.reason, /i18n\/zh-CN\.json missing/);
+
+  const corruptZip = Buffer.from(buildSyntheticZip({ 'index.html': versionedIndex, 'i18n/zh-CN.json': zhCatalog, 'main.js': i18nMainBody }));
+  corruptZip[corruptZip.length - 1] ^= 0xff;
+  await fsp.writeFile(v241Bad.lsPath, corruptZip);
+  const corruptMeta = await inspectEmbeddedUiMetadata(v241Bad.lsPath, { extractMain: true });
+  assert.equal(corruptMeta.buffer, null);
+  assert.match(corruptMeta.reason, /CRC32|inflate/);
+
+  const dupZip = Buffer.concat([
+    buildSyntheticZip({ 'i18n/zh-CN.json': zhCatalog, 'main.js': i18nMainBody }),
+    buildSyntheticZip({ 'main.js': i18nMainBody }, ''),
+  ]);
+  await fsp.writeFile(v241Bad.lsPath, dupZip);
+  const dupMeta = await inspectEmbeddedUiMetadata(v241Bad.lsPath, { extractMain: true });
+  assert.equal(dupMeta.buffer, null);
+  assert.match(dupMeta.reason, /Ambiguous/);
+
+  // patchNativeI18n degrades cleanly when call shape drifts or catalog is absent
+  assert.equal(patchNativeI18n(Buffer.from(i18nMainBody), { hasZhCnCatalog: false }).nativeI18n, false);
+  assert.equal(patchNativeI18n(Buffer.from(i18nMainBody.replace('appConfigLocale:', 'otherLocale:')), { hasZhCnCatalog: true }).nativeI18n, false);
+  assert.equal(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: false }), null);
+  assert.match(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: true }), /query string/);
+  console.log('FIXTURE PASS: 2.41+ embedded i18n extraction, ?v= query redirect, native zh-CN bootstrap and fail-closed gates');
+
   const partial = await setupFixture(tmpRoot, 'skipped-language', false);
   await fsp.writeFile(partial.lsPath, 'synthetic language server');
   for (const [origin, patch, reason] of [
@@ -1129,6 +1297,12 @@ function verifyOfflineTitleRefresh(bundle) {
   assert.equal(timers.length, 0, 'Unchanged title must not refresh the document');
 }
 
+function verifyNativeI18nInBundle(bundle, expectedEnabled) {
+  if (!expectedEnabled) return;
+  const calls = bundle.match(/\b[\w$]+\(\{enabled:!0,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|"zh-CN"\}\)/g);
+  assert.equal(calls?.length, 1, 'Expected exactly one synchronous native zh-CN i18n bootstrap call');
+}
+
 function checkInstalledTitles() {
   const status = runCli(['status'], path.join(VENDOR_ROOT, 'reconcile-addons.mjs'));
   const pending = status.status === 'pending-ready';
@@ -1143,7 +1317,10 @@ function checkInstalledTitles() {
   const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
   assert.equal(settings.onlineTranslate, false);
   assert.equal(settings.titleWriteBack, false);
-  verifyOfflineTitleRefresh(bundle.toString('utf8'));
+  const bundleText = bundle.toString('utf8');
+  verifyOfflineTitleRefresh(bundleText);
+  const nativeI18n = Boolean(record.layers?.language?.nativeI18n);
+  verifyNativeI18nInBundle(bundleText, nativeI18n);
   if (pending) {
     const current = fs.readFileSync('D:/Apps/Google.Antigravity/resources/app.asar');
     const candidate = fs.readFileSync(path.join(state, 'pending-app.asar'));
@@ -1151,7 +1328,7 @@ function checkInstalledTitles() {
     assert.equal(sha256(candidate), record.combinedSha256);
     verifyTitleOnlyRebuild(current, candidate);
   }
-  console.log(JSON.stringify({ version: status.version, status: status.status, offlineTitles: 'passed', comparedArchives: pending }));
+  console.log(JSON.stringify({ version: status.version, status: status.status, offlineTitles: 'passed', nativeI18n, comparedArchives: pending }));
 }
 
 async function runE2eTests() {
@@ -1238,6 +1415,7 @@ async function runE2eTests() {
     const mtimeBefore = fs.statSync(patchedAsarPath).mtimeMs;
     const st1 = cli(['status', ...f1.commonArgs]);
     assert.equal(st1.status, 'up-to-date');
+    assert.deepEqual(st1.skippedLayers, []);
     assert.deepEqual([...st1.markers].sort(), ALL_MARKERS);
     const r2 = cli(['reconcile', '--apply', ...f1.commonArgs]);
     assert.equal(r2.status, 'up-to-date');
