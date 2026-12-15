@@ -401,6 +401,69 @@ public static class DisplayTopologyNative
         int GetState(out uint pdwState);
     }
 
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerReadFriendlyName(IntPtr RootPowerKey, ref Guid SchemeGuid, IntPtr SubGroupOfPowerSettingsGuid, IntPtr PowerSettingGuid, byte[] Buffer, ref uint BufferSize);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerReadACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint AcValueIndex);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr LocalFree(IntPtr hMem);
+
+    static int? ReadAcIndex(ref Guid scheme, Guid subGroup, Guid setting)
+    {
+        uint val = 0;
+        if (PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref subGroup, ref setting, out val) == 0)
+        {
+            return unchecked((int)val);
+        }
+        return null;
+    }
+
+    public static object GetPowerPolicy()
+    {
+        IntPtr ptr = IntPtr.Zero;
+        if (PowerGetActiveScheme(IntPtr.Zero, out ptr) != 0 || ptr == IntPtr.Zero)
+        {
+            return new { activeScheme = (string)null, videoIdleAcSeconds = (int?)null, standbyIdleAcSeconds = (int?)null, pcieAspmAcIndex = (int?)null };
+        }
+        try
+        {
+            Guid scheme = Marshal.PtrToStructure<Guid>(ptr);
+            string friendly = null;
+            uint bufSize = 0;
+            PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, null, ref bufSize);
+            if (bufSize > 0 && bufSize < 4096)
+            {
+                byte[] buf = new byte[bufSize];
+                if (PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, buf, ref bufSize) == 0)
+                {
+                    friendly = System.Text.Encoding.Unicode.GetString(buf, 0, (int)bufSize).TrimEnd('\0');
+                }
+            }
+            string schemeLabel = string.IsNullOrEmpty(friendly) ? scheme.ToString() : (scheme.ToString() + " (" + friendly + ")");
+            var subVideo = new Guid("7516b95f-f776-4464-8c53-06167f40cc99");
+            var videoIdle = new Guid("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e");
+            var subSleep = new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+            var standbyIdle = new Guid("29f6c1db-86da-48c5-9fdb-f2b67b1f44da");
+            var subPcie = new Guid("501a4d13-42af-4429-9fd1-a8218c268e20");
+            var pcieAspm = new Guid("ee12f906-d277-404b-b6da-e5fa1a576df5");
+            return new {
+                activeScheme = schemeLabel,
+                videoIdleAcSeconds = ReadAcIndex(ref scheme, subVideo, videoIdle),
+                standbyIdleAcSeconds = ReadAcIndex(ref scheme, subSleep, standbyIdle),
+                pcieAspmAcIndex = ReadAcIndex(ref scheme, subPcie, pcieAspm)
+            };
+        }
+        finally
+        {
+            LocalFree(ptr);
+        }
+    }
+
     public static string GetDefaultRenderEndpointId()
     {
         try
@@ -417,42 +480,6 @@ public static class DisplayTopologyNative
 }
 '@
     Add-Type -TypeDefinition $csharp
-}
-
-function Invoke-OemTool([string]$FileName, [string[]]$Arguments) {
-    $oemEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
-    $psi = [Diagnostics.ProcessStartInfo]::new($FileName)
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $oemEnc
-    $psi.StandardErrorEncoding = $oemEnc
-    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
-    $proc = [Diagnostics.Process]::Start($psi)
-    try {
-        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-        $stderrTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(10000)) {
-            $proc.Kill($true)
-            [void]$proc.WaitForExit(3000)
-            return [pscustomobject]@{ ok = $false; stdout = ''; stderr = 'timeout' }
-        }
-        return [pscustomobject]@{
-            ok = ($proc.ExitCode -eq 0)
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
-        }
-    } finally {
-        $proc.Dispose()
-    }
-}
-
-function Parse-PowercfgAcHex([string]$Text) {
-    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-    $m = [regex]::Match($Text, '(?:Current AC Power Setting Index|当前交流电源设置索引)\s*:\s*0x([0-9a-fA-F]+)')
-    if ($m.Success) { return [Convert]::ToInt32($m.Groups[1].Value, 16) }
-    return $null
 }
 
 $activePaths = @([DisplayTopologyNative]::QueryPaths($true))
@@ -559,16 +586,7 @@ if (-not $SkipEvents) {
     }
 }
 
-$schemeOut = Invoke-OemTool 'powercfg.exe' @('/getactivescheme')
-$vidOut = Invoke-OemTool 'powercfg.exe' @('/query', 'SCHEME_CURRENT', 'SUB_VIDEO', 'VIDEOIDLE')
-$slpOut = Invoke-OemTool 'powercfg.exe' @('/query', 'SCHEME_CURRENT', 'SUB_SLEEP', 'STANDBYIDLE')
-$aspmOut = Invoke-OemTool 'powercfg.exe' @('/query', 'SCHEME_CURRENT', 'SUB_PCIEXPRESS', 'ASPM')
-$powerPolicy = [pscustomobject]@{
-    activeScheme = ($schemeOut.stdout -replace '\r?\n', ' ').Trim()
-    videoIdleAcSeconds = Parse-PowercfgAcHex $vidOut.stdout
-    standbyIdleAcSeconds = Parse-PowercfgAcHex $slpOut.stdout
-    pcieAspmAcIndex = Parse-PowercfgAcHex $aspmOut.stdout
-}
+$powerPolicy = [DisplayTopologyNative]::GetPowerPolicy()
 
 # Audio default render endpoint using PKEY_Device_FriendlyName ({a45c254e-df1c-4efd-8020-67d146a850e0},2)
 $defAudioId = [DisplayTopologyNative]::GetDefaultRenderEndpointId()
