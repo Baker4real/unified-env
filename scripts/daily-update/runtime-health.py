@@ -90,7 +90,7 @@ def version_matches(alias, output, expected):
     return observed_version(alias, output) == normalize_expected_version(alias, expected)
 
 
-def read_magpie_evidence(path):
+def parse_evidence_json(text):
     def unique_object(pairs):
         value = dict(pairs)
         if len(value) != len(pairs):
@@ -100,6 +100,13 @@ def read_magpie_evidence(path):
     def reject_constant(_):
         raise ValueError('non-json-constant')
 
+    try:
+        return json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    except RecursionError as error:
+        raise ValueError('evidence-too-deep') from error
+
+
+def read_magpie_evidence(path):
     if (not path.is_absolute() or '..' in path.parts
             or os.name == 'nt' and (path.drive.upper() != 'D:' or ':' in str(path)[2:])):
         raise ValueError('invalid-evidence-path')
@@ -112,10 +119,7 @@ def read_magpie_evidence(path):
         raw = stream.read(65_537)
     if len(raw) > 65_536:
         raise ValueError('evidence-too-large')
-    try:
-        value = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_object, parse_constant=reject_constant)
-    except RecursionError as error:
-        raise ValueError('evidence-too-deep') from error
+    value = parse_evidence_json(raw.decode('utf-8-sig'))
     if not isinstance(value, dict):
         raise ValueError('expected-evidence-object')
     return value
@@ -184,32 +188,48 @@ def check_magpie(evidence):
     return result
 
 
-def validate_mcp_rows(rows):
+MCP_QUERIES = {'serena': 'find_file', 'codegraph': 'codegraph_explore'}
+
+
+def validate_mcp_rows(rows, *, query=False):
     if not isinstance(rows, list) or len(rows) != 2 or any(not isinstance(r, dict) for r in rows):
         return {'ok': False, 'reason': 'protocol-result-count'}
-    if {r.get('name') for r in rows} != {'serena', 'codegraph'}:
+    if any(not isinstance(r.get('name'), str) for r in rows) or {r['name'] for r in rows} != MCP_QUERIES.keys():
         return {'ok': False, 'reason': 'protocol-server-identity'}
+    servers = []
     for row in rows:
+        if 'error' in row or row.get('ok', True) is not True:
+            return {'ok': False, 'reason': 'protocol-result-failed', 'server': row['name']}
         initialize, listed = row.get('initialize'), row.get('toolsList')
         if not isinstance(initialize, dict) or not isinstance(listed, dict):
             return {'ok': False, 'reason': 'protocol-result-missing'}
         info = initialize.get('serverInfo')
         if (not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', str(initialize.get('protocol', '')))
                 or not isinstance(info, dict)
-                or not all(isinstance(info.get(key), str) and info[key].strip() for key in ('name', 'version'))):
+                or not all(isinstance(info.get(key), str) and info[key].strip() for key in ('name', 'version'))
+                or info['name'].lower() != row['name']):
             return {'ok': False, 'reason': 'initialize-result-incomplete'}
         count = listed.get('count')
         if initialize.get('ok') is not True or listed.get('ok') is not True or type(count) is not int or count <= 0:
             return {'ok': False, 'reason': 'protocol-result-failed'}
-    return {'ok': True, 'servers': [{'name': r['name'], 'tools': r['toolsList']['count']} for r in rows]}
+        server = {'name': row['name'], 'tools': count}
+        if query:
+            hit = row.get('query')
+            if (not isinstance(hit, dict) or hit.get('ok') is not True
+                    or 'error' in hit or hit.get('method') != MCP_QUERIES[row['name']]):
+                return {'ok': False, 'reason': 'query-failed', 'server': row['name']}
+            server['query'] = hit['method']
+        servers.append(server)
+    return {'ok': True, 'servers': servers}
 
 
-def read_mcp_result(path, started_ns):
+def read_mcp_result(path, started_ns, *, query=False):
     try:
         if path.stat().st_mtime_ns < started_ns:
             return {'ok': False, 'reason': 'stale-result'}
-        rows = [json.loads(line) for line in path.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
-        return validate_mcp_rows(rows)
+        # The Node child writes two JSONL records, not a single JSON document.
+        rows = [parse_evidence_json(line) for line in path.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+        return validate_mcp_rows(rows, query=query)
     except (OSError, ValueError):
         return {'ok': False, 'reason': 'missing-or-invalid-result'}
 
@@ -244,22 +264,29 @@ def check_shells(runtime, expected, aliases=None):
             'phase': 'read-only-shell-validation', 'observed_at': datetime.datetime.now().astimezone().isoformat()}
 
 
-def check_mcp(out_dir):
+def check_mcp(out_dir, *, query=False):
     out_dir.mkdir(parents=True, exist_ok=True)
     result_file = out_dir / 'mcp-smoke-result.json'
-    if result_file.exists():
+    health_file = out_dir / 'mcp-health.json'
+    if result_file.exists() or health_file.exists():
         raise ValueError('use-new-mcp-evidence-directory')
     env = fresh_environment()
     node = shutil.which('node', path=env['PATH'])
     if not node:
         raise ValueError('node-unavailable')
     started = time.time_ns()
-    child = run_hidden([node, str(pathlib.Path(__file__).with_name('mcp-smoke.cjs')), str(out_dir)],
-                       timeout=200, env=env)
-    protocol = read_mcp_result(result_file, started)
-    result = {'schema_version': 1, 'ok': child['exit_code'] == 0 and protocol['ok'],
+    argv = [node, str(pathlib.Path(__file__).with_name('mcp-smoke.cjs')), str(out_dir)]
+    if query:
+        argv.append('--query')
+    child = run_hidden(argv, timeout=200, env=env)
+    protocol = read_mcp_result(result_file, started, query=query)
+    result = {'schema_version': 1, 'ok': child['status'] == 'exited' and child['exit_code'] == 0 and protocol['ok'],
               'process_status': child['status'], 'exit_code': child['exit_code'], 'protocol': protocol}
-    (out_dir / 'mcp-health.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+    if query:
+        result['query_ok'] = result['ok']
+    with health_file.open('x', encoding='utf-8') as stream:
+        json.dump(result, stream, indent=2)
+        stream.write('\n')
     return result
 
 
@@ -273,6 +300,7 @@ def main():
     shells.add_argument('--output', type=pathlib.Path)
     mcp = commands.add_parser('mcp', help='Require a fresh managed MCP smoke result, not only exit 0')
     mcp.add_argument('--out-dir', type=pathlib.Path, required=True)
+    mcp.add_argument('--query', action='store_true', help='Also require Serena file and CodeGraph symbol hits in this repository')
     magpie = commands.add_parser('magpie', help='Validate a Magpie channel observation offline')
     magpie.add_argument('--evidence', type=pathlib.Path, required=True)
     args = parser.parse_args()
@@ -285,7 +313,7 @@ def main():
         elif args.mode == 'magpie':
             result = check_magpie(read_magpie_evidence(args.evidence))
         else:
-            result = check_mcp(args.out_dir)
+            result = check_mcp(args.out_dir, query=args.query)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result['ok'] else 1
     except (ValueError, OSError) as error:

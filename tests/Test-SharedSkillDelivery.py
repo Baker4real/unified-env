@@ -245,6 +245,196 @@ class MagpieFixture:
         return {name: 1 for name in agents}
 
 
+class DeliveryStatusTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name).resolve()
+        self.run = self.root / '20261215-020001'
+        (self.run / 'delivery').mkdir(parents=True)
+        self.source = self.root / 'active/current'
+        self.source.mkdir(parents=True)
+        (self.source / 'SKILL.md').write_text('current skill', encoding='utf-8')
+        self.magpie = MagpieFixture([])
+        self.magpie.selection = ('dsh',)
+        self.agents = ['claude', 'dsh']
+        self.enterContext(patch.multiple(delivery, ACTIVE=self.source.parent, EVIDENCE=self.root))
+        self.enterContext(patch.object(delivery, 'Magpie', return_value=self.magpie))
+        self.create_transaction()
+
+    def create_transaction(self, operation='install', commit='a' * 40):
+        sys.path.insert(0, str(delivery.ROOT / 'modules/skill-supply-chain/implementation'))
+        self.addCleanup(sys.path.pop, 0)
+        from install_skill_guarded_tree import tree_content_seal
+        self.tx = '1' * 32 if operation == 'install' else '2' * 32
+        folder = self.root / 'skill-install-guarded' / ('install-20261215T020001-' + self.tx)
+        folder.mkdir(parents=True)
+        self.manifest = folder / 'manifest.json'
+        self.operation = operation
+        source = dict(id='example', repo='https://github.com/vendor/repo', upstream_path='skills/current')
+        lines = ['Skill: `current`', 'Source repository: `https://github.com/vendor/repo`',
+                 'Upstream path: `skills/current`', f'Guarded transaction evidence: `{folder}`',
+                 f'Decision manifest: `{folder / "decision-manifest.json"}`']
+        if commit:
+            source['commit'] = commit
+            lines.append(f'Commit or revision: `{commit}`')
+        (self.source / 'SOURCE.md').write_text('\n'.join(lines), encoding='utf-8')
+        self.digest = delivery.file_hash(self.source / 'SKILL.md')
+        entry = dict(name='current', path='current', skill_md_sha256=self.digest)
+        activation = dict(name='current', activated=True, had_existing=operation == 'update',
+                          active=str(self.source), activated_payload_seal=tree_content_seal(self.source))
+        decision = dict(skills=['current'], decision=operation, source=source)
+        snapshot = folder / 'decision-manifest.json'
+        snapshot.write_text(json.dumps(decision), encoding='utf-8')
+        ledger = self.source.parent / '.downloaded-skills-source-state.json'
+        ledger.write_text(json.dumps(dict(sources=[dict(id='example', repo=source['repo'],
+                           skills=['current', 'sibling'], last_checked_commit='b' * 40)])), encoding='utf-8')
+        receipt = dict(schema_version=1, status='succeeded', targets=['current'], target_scope='active',
+                       active_root=str(self.source.parent), transaction_id=self.tx, decision=decision,
+                       evidence=str(folder), directory_records=[activation], ledger=str(ledger),
+                       completed_at=f'2026-12-15T0{self.tx[0]}:00:00Z', catalog_verification=dict(skills=[entry]),
+                       decision_manifest_snapshot=dict(path=str(snapshot), sha256=delivery.file_hash(snapshot)))
+        self.manifest.write_text(json.dumps(receipt), encoding='utf-8')
+
+    def receipt(self, phase):
+        counts = {'dsh': 1} if phase == 'register' else {'dsh': 1, 'claude': 1}
+        status = {'register': 'dsh-verified', 'deliver': 'distributed', 'verify': 'verified'}[phase]
+        row = dict(schema_version=1, receipt_kind='shared-skill-delivery', phase=phase, ok=True, status=status,
+                   transaction_id=self.tx, transaction_manifest=str(self.manifest), name='current',
+                   transaction_manifest_sha256=delivery.file_hash(self.manifest), guarded_operation=self.operation,
+                   intended_agents=self.agents, verified_target_counts=counts, preset='cordis', cwd=str(self.root),
+                   expected_model_invocable=False, expected_user_invocable=True, magpie_write_audit_status='not-observed',
+                   dsh=dict(ok=True, source='user-dsh', path=str(self.source / 'SKILL.md'), sha256=self.digest,
+                            preset='cordis', modelInvocable=False, userInvocable=True, bodyLoaded=True))
+        if phase != 'verify':
+            row['magpie_write_audits'] = []
+        path = self.run / f'delivery/current-{phase}.json'
+        path.write_text(json.dumps(row), encoding='utf-8')
+        return path
+
+    def status(self, *options, code=0):
+        argv = ['shared-skill-delivery.py', 'status', '--run-directory', str(self.run),
+                '--name', 'current', '--preset', 'cordis', '--cwd', str(self.root),
+                '--model-invocable', 'no', '--user-invocable', 'yes', '--agents', 'dsh,claude',
+                '--transaction-manifest', str(self.manifest), *options]
+        out = io.BytesIO()
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', SimpleNamespace(buffer=out)):
+            self.assertEqual(delivery.main(), code, out.getvalue())
+        self.assertFalse(any(event[0] in ('install', 'distribute') for event in self.magpie.events))
+        return json.loads(out.getvalue())
+
+    def test_dsh_registration_is_successful_and_next_phase_is_delivery(self):
+        self.receipt('register')
+        before = delivery.skills_inventory(self.root)
+        result = self.status()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['status'], 'dsh-verified')
+        self.assertEqual(result['next_phase'], 'deliver')
+        self.assertEqual(result['individual_commit'], 'a' * 40)
+        self.assertEqual(delivery.skills_inventory(self.root), before)
+
+    def test_only_contiguous_receipts_advance_the_install(self):
+        self.receipt('register')
+        self.magpie.selection = tuple(self.agents)
+        self.assertEqual(self.status(code=1)['status'], 'written-without-receipt')
+        self.receipt('deliver')
+        self.assertEqual(self.status()['next_phase'], 'verify')
+        self.receipt('verify')
+        result = self.status()
+        self.assertEqual(result['status'], 'verified')
+        self.assertIsNone(result['next_phase'])
+        (self.run / 'delivery/current-deliver.json').unlink()
+        self.assertIsNone(self.status(code=1)['next_phase'])
+
+    def test_missing_registration_does_not_authorize_replay(self):
+        self.assertEqual(self.status(code=1)['status'], 'written-without-receipt')
+        self.magpie.selection = None
+        result = self.status(code=1)
+        self.assertEqual(result['status'], 'missing-receipt')
+        self.assertIsNone(result['next_phase'])
+
+    def test_update_needs_only_verify_and_never_inherits_group_commit(self):
+        self.create_transaction('update', commit=None)
+        self.magpie.selection = tuple(self.agents)
+        self.assertEqual(self.status()['next_phase'], 'verify')
+        self.receipt('verify')
+        result = self.status()
+        self.assertEqual(result['status'], 'verified')
+        self.assertIsNone(result['individual_commit'])
+        self.assertEqual(result['commit_source'], 'unknown')
+
+    def test_completed_run_is_superseded_only_by_an_intact_later_transaction(self):
+        for phase in ('register', 'deliver', 'verify'):
+            self.receipt(phase)
+        original = self.manifest
+        self.magpie.selection = tuple(self.agents)
+        self.create_transaction('update', 'c' * 40)
+        self.manifest = original
+        old = self.status(code=1)
+        self.assertEqual(old['status'], 'superseded')
+        self.assertEqual(old['active_transaction_id'], self.tx)
+        self.assertIsNone(old['individual_commit'])
+        self.assertIsNone(old['next_phase'])
+        (self.source / 'another.txt').write_text('unmanaged change', encoding='utf-8')
+        self.assertEqual(self.status(code=1)['status'], 'review-required')
+
+    def test_rejects_unresolved_writes_and_invalid_receipt_bindings(self):
+        path = self.receipt('register')
+        valid = json.loads(path.read_bytes())
+        for change in [dict(transaction_id='f' * 32), dict(transaction_manifest_sha256='d' * 64),
+                       dict(name='other'), dict(intended_agents=['dsh']), dict(ok=1), dict(phase='verify'),
+                       dict(expected_user_invocable=1), dict(status='registered'), dict(status='pending', ok=False),
+                       dict(verified_target_counts={'dsh': True}), dict(dsh=dict(valid['dsh'], sha256='b' * 64)),
+                       dict(magpie_write_audit_status='review-required'),
+                       dict(magpie_write_audits=[{'ok': False, 'status': 'review-required'}])]:
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(valid, **change)), encoding='utf-8')
+                self.assertIsNone(self.status(code=1)['next_phase'])
+
+    def test_custom_receipts_must_be_unique_and_inside_the_run(self):
+        original = self.receipt('register')
+        custom = self.run / 'dsh.json'
+        original.rename(custom)
+        self.assertEqual(self.status('--register-receipt', 'dsh.json')['next_phase'], 'deliver')
+        self.assertIsNone(self.status('--register-receipt', '../dsh.json', code=1)['next_phase'])
+        self.receipt('register')
+        self.assertIsNone(self.status('--register-receipt', 'dsh.json', code=1)['next_phase'])
+
+    def test_snapshot_and_ledger_must_identify_one_active_source(self):
+        self.receipt('register')
+        ledger = self.source.parent / '.downloaded-skills-source-state.json'
+        original = ledger.read_bytes()
+        owner = json.loads(original)['sources'][0]
+        for sources in [[dict(owner, id='different')], [dict(owner, skills='current')],
+                        [dict(owner, status='deleted-by-user')], [owner, owner]]:
+            with self.subTest(sources=sources):
+                ledger.write_text(json.dumps({'sources': sources}), encoding='utf-8')
+                self.assertIsNone(self.status(code=1)['individual_commit'])
+        ledger.write_bytes(original)
+        self.manifest.with_name('decision-manifest.json').write_text('{}', encoding='utf-8')
+        self.assertIsNone(self.status(code=1)['individual_commit'])
+
+    def test_selection_drift_and_inconsistent_stage_counts_block_resume(self):
+        self.receipt('register')
+        self.magpie.selection = ('antigravity', 'dsh')
+        self.assertIsNone(self.status(code=1)['next_phase'])
+        self.magpie.selection = tuple(self.agents)
+        path = self.receipt('deliver')
+        row = json.loads(path.read_bytes())
+        row['verified_target_counts']['claude'] = 2
+        path.write_text(json.dumps(row), encoding='utf-8')
+        self.receipt('verify')
+        self.assertIsNone(self.status(code=1)['next_phase'])
+
+    def test_invalid_tree_or_unbound_history_does_not_offer_a_commit(self):
+        self.receipt('register')
+        (self.source / 'SKILL.md').write_text('drift', encoding='utf-8')
+        self.assertIsNone(self.status(code=1)['individual_commit'])
+        (self.source / 'SKILL.md').write_text('current skill', encoding='utf-8')
+        self.magpie.selection = tuple(self.agents)
+        self.assertIsNone(self.status(code=1)['individual_commit'])
+
+
 class SharedSkillDeliveryTests(unittest.TestCase):
     def setUp(self):
         self.skill = SimpleNamespace(name='fixture-skill', source=pathlib.Path('fixture-skill'),

@@ -13,6 +13,10 @@ _loader.loader.exec_module(step)
 READER = BASE / 'Read-DailyUpdateEvidence.ps1'
 
 
+class ProjectionTooSmall(ValueError):
+    """A verified receipt does not fit even after omitting optional fields."""
+
+
 def read_receipts(current, previous, budget=6000):
     env = step.runtime.fresh_environment()
     argv = [shutil.which('pwsh', path=env['PATH']), '-NoProfile', '-NonInteractive', '-File', str(READER),
@@ -132,7 +136,9 @@ def verify_index(path, budget):
 
 def resume(args):
     path = step.evidence_path(args.index_path)
-    index, _, value = verify_index(path, max(512, args.max_total_bytes - 1400))
+    # Validate at the reader's normal budget. A fixed reservation for the index
+    # used to send only 512 bytes to the reader even on a 1650-byte request.
+    index, _, value = verify_index(path, 6000)
     unfinished = list(index['unfinished_units'])
     state = index['document_state']
     value['resume'] = {'index_path': str(path), 'unfinished_units': unfinished,
@@ -146,11 +152,24 @@ def resume(args):
         value['changes'].pop()
         value['emitted_count'] -= 1
         value['omitted_count'] += 1
-    while size() > args.max_total_bytes and value['resume']['unfinished_units']:
-        value['resume']['unfinished_units'].pop()
-        value['resume']['unfinished_omitted'] += 1
+    # Keep decisions ahead of the detail lists. If even an empty list can't
+    # fit them, disclose that omission and reuse the space for pending IDs.
+    pending = value['resume']['unfinished_units']
+    value['resume']['unfinished_units'] = []
+    value['resume']['unfinished_omitted'] = len(pending)
+    if size() > args.max_total_bytes and value['decisions'] is not None:
+        value['decisions_omitted_rows'] = value['decisions']['sources'][0]['matchedRows']
+        value['decisions_status'] = 'omitted-budget'
+        value['decisions'] = None
+    for unit in pending:
+        value['resume']['unfinished_units'].append(unit)
+        value['resume']['unfinished_omitted'] -= 1
+        if size() > args.max_total_bytes:
+            value['resume']['unfinished_units'].pop()
+            value['resume']['unfinished_omitted'] += 1
+            break
     if size() > args.max_total_bytes:
-        raise ValueError('budget-too-small-for-decisions-and-counts')
+        raise ProjectionTooSmall
     return value
 
 
@@ -173,6 +192,9 @@ def main():
         result = create_index(args) if args.mode == 'index' else resume(args)
         print(json.dumps(result, ensure_ascii=False))
         return 0
+    except ProjectionTooSmall:
+        print(json.dumps({'ok': False, 'status': 'budget-too-small', 'retry_max_total_bytes': 6000}))
+        return 2
     except (ValueError, OSError, KeyError, TypeError) as error:
         print(json.dumps({'ok': False, 'status': 'invalid-index-or-receipt', 'error_type': type(error).__name__}))
         return 2

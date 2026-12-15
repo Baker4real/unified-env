@@ -103,6 +103,44 @@ if($code -notin @(0,1)){throw 'Git proxy query failed'}
     return proxy_summary(data['listeners'], data.get('git'), data.get('user'))
 
 
+def verify_proxy():
+    """Reobserve once on a transient failure. Preserve both outcomes without raw output."""
+    attempts = []
+    pwsh = shutil.which('pwsh')
+    for _ in range(2):
+        observed = live_proxy()
+        attempt = dict(status=observed['status'], consistent=observed.get('three_faces_consistent'),
+                       listener_count=observed.get('listener_count'), exit_code=None, http_code=None)
+        attempts.append(attempt)
+        if not pwsh or not observed['ok']:
+            continue
+        endpoint = observed['proxy']
+        if proxy_config(endpoint)['status'] != 'valid':
+            attempt['status'] = 'invalid-endpoint'
+            break
+        probe = runtime.run_hidden([str(pathlib.Path(pwsh).resolve()), '-NoProfile', '-NonInteractive',
+                                    '-File', 'D:/Codex/.codex/scripts/Test-LoopbackProxy.ps1',
+                                    '-Proxy', endpoint], timeout=30)
+        attempt.update(status=probe['status'], exit_code=probe['exit_code'])
+        if probe['status'] != 'exited':
+            continue
+        try:
+            result = json.loads(probe['stdout'].lstrip('\ufeff'))
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            attempt['status'] = 'invalid-probe-result'
+            continue
+        code = result.get('httpCode')
+        attempt.update(status='unavailable', http_code=code if type(code) is int else None)
+        if (probe['exit_code'] == 0 and type(result.get('exitCode')) is int and result['exitCode'] == 0
+                and result.get('status') == 'available' and attempt['http_code'] == 204):
+            attempt['status'] = 'available'
+            return dict(ok=True, status='available', proxy=endpoint, httpCode=204, attempts=attempts,
+                        three_faces_consistent=attempt['consistent'], omitted_count=0)
+    return dict(ok=False, status='unavailable', proxy=None, attempts=attempts, omitted_count=0)
+
+
 def module_summary(identity):
     manifest = json.loads((ROOT / 'modules/manifest.json').read_text(encoding='utf-8'))
     rows = [row for row in manifest['modules'] if row['id'] == identity]
@@ -265,6 +303,11 @@ def worktree_summary(repo, run_directory, started_at):
     evidence_module = importlib.util.module_from_spec(evidence_spec)
     evidence_spec.loader.exec_module(evidence_module)
     evidence = evidence_module.RunEvidence(run_directory)
+    # PowerShell opens a redirection target before this process starts. Avoid
+    # leaving half of the create-only pair when the summary already exists.
+    if any(evidence.output_path(name).exists() for name in
+           ('skills-worktree.json', 'skills-worktree.porcelain.z')):
+        raise FileExistsError('worktree-output-exists')
     started = datetime.datetime.fromisoformat(started_at)
     if started.tzinfo is None:
         raise ValueError('need-time-offset')
@@ -333,9 +376,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--max-bytes', type=int, default=6000)
     modes = parser.add_subparsers(dest='mode', required=True)
-    modes.add_parser('proxy')
+    modes.add_parser('proxy').add_argument('--verify', action='store_true',
+                                           help='Also require a managed HTTP 204 probe, with one fresh retry.')
     modes.add_parser('execution-gate')
-    worktree = modes.add_parser('worktree')
+    worktree = modes.add_parser('worktree', description=(
+        'Creates skills-worktree.json and skills-worktree.porcelain.z. '
+        'Do not redirect stdout to either file.'))
     worktree.add_argument('--repo', required=True, type=pathlib.Path)
     worktree.add_argument('--run-directory', required=True, type=pathlib.Path)
     worktree.add_argument('--started-at', required=True)
@@ -347,7 +393,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.mode == 'proxy':
-            result = live_proxy()
+            result = verify_proxy() if args.verify else live_proxy()
         elif args.mode == 'execution-gate':
             result = live_execution_gate()
         elif args.mode == 'module':
@@ -364,7 +410,11 @@ def main():
             evidence_module.RunEvidence(args.run_directory).write_text_new('skills-worktree.json', output + '\n')
         sys.stdout.buffer.write(output.encode('utf-8') + b'\n')
         return 0 if json.loads(output)['ok'] else 1
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        if args.mode == 'worktree' and (isinstance(error, FileExistsError) or str(error) == 'evidence-already-exists'):
+            sys.stdout.buffer.write(b'{"ok":false,"status":"blocked","reason":"worktree-output-exists",'
+                                    b'"hint":"Do not redirect stdout to the two worktree files. Check existing evidence."}\n')
+            return 1
         sys.stdout.buffer.write(b'{"ok":false,"status":"unknown","reason":"summary-unavailable"}\n')
         return 1
 

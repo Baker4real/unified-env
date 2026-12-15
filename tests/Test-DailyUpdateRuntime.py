@@ -1,6 +1,7 @@
 """Behavior checks for the updater's pre-mutation runtime probes."""
 import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -45,6 +46,31 @@ class RuntimeHealthTests(unittest.TestCase):
         good[1]['initialize'] = {'ok': True}
         self.assertFalse(runtime.validate_mcp_rows(good)['ok'])
 
+    def test_jsonl_binds_each_server_to_its_own_query(self):
+        rows = [
+            {'name': name, 'initialize': {'ok': True, 'protocol': '2024-11-05',
+             'serverInfo': {'name': name.title(), 'version': '2.1.0'}},
+             'toolsList': {'ok': True, 'count': 5}, 'query': {'ok': True, 'method': method}}
+            for name, method in [('serena', 'find_file'), ('codegraph', 'codegraph_explore')]
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'mcp-smoke-result.json'
+
+            def probe(records):
+                path.write_text(''.join(json.dumps(r) + '\n' for r in records), encoding='utf-8')
+                return runtime.read_mcp_result(path, 0, query=True)['ok']
+
+            self.assertTrue(probe(rows))
+            self.assertFalse(probe([rows]))
+            self.assertFalse(probe([rows[0] | {'error': 'timeout'}, rows[1]]))
+            self.assertFalse(probe([rows[0], rows[1] | {'ok': False}]))
+            for invalid in (None, {'ok': True}, {'ok': 1, 'method': 'find_file'}, rows[1]['query']):
+                self.assertFalse(probe([rows[0] | {'query': invalid}, rows[1]]))
+            self.assertFalse(probe([rows[0] | {'initialize': rows[1]['initialize']}, rows[1]]))
+            ambiguous = json.dumps(rows[0]).replace('"ok": true', '"ok": false, "ok": true')
+            path.write_text(ambiguous + '\n' + json.dumps(rows[1]), encoding='utf-8')
+            self.assertFalse(runtime.read_mcp_result(path, 0, query=True)['ok'])
+
     def test_mixed_node_and_npm_targets_are_not_silently_dropped(self):
         with mock.patch.object(runtime, 'fresh_environment', return_value={}):
             with self.assertRaisesRegex(ValueError, 'separate-expected-versions'):
@@ -68,6 +94,15 @@ class RuntimeHealthTests(unittest.TestCase):
             file.write_text('{}\n', encoding='utf-8')
             self.assertFalse(runtime.read_mcp_result(file, file.stat().st_mtime_ns + 1)['ok'])
 
+    def test_previous_health_record_stops_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            old = directory / 'mcp-health.json'
+            old.write_text('{}', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'use-new-mcp-evidence-directory'):
+                runtime.check_mcp(directory, query=True)
+            self.assertEqual(old.read_text(encoding='utf-8'), '{}')
+
     def test_hidden_runner_retains_child_failure(self):
         result = runtime.run_hidden([sys.executable, '-I', '-c', 'raise SystemExit(7)'], timeout=10)
         self.assertEqual(result['exit_code'], 7)
@@ -76,6 +111,128 @@ class RuntimeHealthTests(unittest.TestCase):
     def test_hidden_runner_reports_timeout(self):
         result = runtime.run_hidden([sys.executable, '-I', '-c', 'import time; time.sleep(10)'], timeout=0.1)
         self.assertEqual(result['status'], 'timeout')
+
+
+class McpQueryTests(unittest.TestCase):
+    # Only substitute the Windows process boundary. Exercise the shipped CLI,
+    # JSON-RPC client, files and exit handling, including on non-Windows CI.
+    PRELOAD = r'''
+const cp = require('node:child_process');
+const original = cp.spawn;
+if (process.env.MCP_FIXTURE === 'timeout') {
+  const schedule = global.setTimeout;
+  global.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 60000 ? 150 : ms, ...args);
+}
+function server(name, mode) {
+  const lines = require('node:readline').createInterface({input: process.stdin});
+  const fixture = 'scripts/daily-update/runtime-health.py';
+  const project = require('node:path').basename(process.cwd());
+  const write = obj => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...obj}) + '\n');
+  const tools = name === 'serena'
+    ? ['initial_instructions', 'activate_project', 'get_current_config', 'find_file']
+    : ['codegraph_explore'];
+  lines.on('line', line => {
+    const {id, method, params} = JSON.parse(line);
+    if (method === 'notifications/initialized') return;
+    if (method === 'initialize') return write({id, result: {
+      serverInfo: {name, version:'1.0.0'}, protocolVersion:'2024-11-05', capabilities:{tools:{}}}});
+    if (method === 'tools/list') return write({id, result:{tools:tools.map(name => ({name}))}});
+    if (method !== 'tools/call' || mode === 'legacy') process.exit(9);
+    const args = params.arguments;
+    if (tools.shift() !== params.name) process.exit(8);
+    let text;
+    switch (params.name) {
+      case 'initial_instructions': text = 'Your Serena session id is `1234abcd`.'; break;
+      case 'activate_project':
+        if (args.project !== process.cwd() || args.session !== '1234abcd') process.exit(7);
+        text = `The project with name '${project}' at ${args.project} is activated.`; break;
+      case 'get_current_config':
+        text = `Active project: ${project}\nLanguage server status: ready\n`;
+        if (mode === 'wrong-project') text = 'Active project: unrelated\nLanguage server status: ready';
+        break;
+      case 'find_file':
+        if (args.file_mask !== 'runtime-health.py' || args.relative_path !== 'scripts/daily-update') process.exit(6);
+        text = JSON.stringify({files:[mode === 'wrong-path' ? `archive/${fixture}` : fixture.replaceAll('/', '\\')]}); break;
+      case 'codegraph_explore':
+        if (args.projectPath !== process.cwd() || args.query !== 'check_magpie') process.exit(5);
+        text = '**`check_magpie`** (function) — defined at `' + fixture + ':124`\n124\tdef check_magpie(evidence):';
+        if (mode === 'echo') text = `No results for check_magpie in ${fixture}`;
+        if (mode === 'early-close') process.exit(0);
+        if (mode === 'timeout') return;
+        if (mode === 'rpc-error') return write({id, error:{message:'private-note'}});
+        break;
+    }
+    write({method:'notifications/message', params:{data:'private-note'}});
+    const result = {content:[{type:'text', text}], isError:mode === 'tool-error'};
+    if (name === 'codegraph' && mode === 'query') delete result.isError;
+    if (mode === 'sdk-fields') result.is_error = true;
+    if (mode === 'invalid-flag') result.isError = 'false';
+    if (mode === 'null-flag') result.isError = null;
+    write({id:mode === 'wrong-id' ? id + 1 : id, result});
+  });
+}
+cp.spawn = (exe, args, options) => {
+  if (exe !== 'cmd.exe') throw Error('unexpected process');
+  const name = args.includes('start-mcp-server') ? 'serena' : 'codegraph';
+  return original(process.execPath, ['-e', `(${server})('${name}', '${process.env.MCP_FIXTURE}')`], options);
+};
+'''
+
+    def probe(self, mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            preload = directory / 'fixture.cjs'
+            preload.write_text(self.PRELOAD, encoding='utf-8')
+            cmd = [sys.executable, '-B', SPEC.origin, 'mcp', '--out-dir', str(directory / 'out')]
+            if mode != 'legacy':
+                cmd.append('--query')
+            child = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=15,
+                                   env=dict(os.environ, NODE_OPTIONS=f'--require="{preload.as_posix()}"',
+                                            MCP_FIXTURE=mode))
+            self.assertEqual(child.stderr, '')
+            result = json.loads(child.stdout)
+            self.assertEqual(result, json.loads((directory / 'out/mcp-health.json').read_text(encoding='utf-8')))
+            raw = (directory / 'out/mcp-smoke-result.json').read_text(encoding='utf-8')
+            self.assertEqual(len(raw.splitlines()), 2)
+            for private in ('private-note', '1234abcd', 'def check_magpie'):
+                self.assertNotIn(private, raw + child.stdout)
+            return child.returncode, result
+
+    def test_optional_queries_run_through_the_managed_cli(self):
+        code, result = self.probe('query')
+        self.assertEqual((code, result['ok'], result['query_ok']), (0, True, True))
+        self.assertEqual([r['query'] for r in result['protocol']['servers']], ['find_file', 'codegraph_explore'])
+        code, result = self.probe('legacy')
+        self.assertEqual((code, result['ok']), (0, True))
+        self.assertNotIn('query_ok', result)
+
+    def test_query_rejects_errors_unrelated_hits_and_missing_replies(self):
+        for mode in ('echo', 'wrong-path', 'wrong-project', 'early-close', 'wrong-id', 'timeout',
+                     'rpc-error', 'tool-error', 'sdk-fields', 'invalid-flag', 'null-flag'):
+            with self.subTest(mode=mode):
+                code, result = self.probe(mode)
+                self.assertEqual((code, result['ok'], result['query_ok']), (1, False, False))
+                self.assertNotEqual(result['exit_code'], 0)
+
+    def test_child_timeout_cannot_be_rescued_by_a_complete_file(self):
+        def timeout(argv, **kwargs):
+            rows = [{'name': name, 'initialize': {'ok': True, 'protocol': '2024-11-05',
+                     'serverInfo': {'name': name, 'version': '1.0.0'}}, 'toolsList': {'ok': True, 'count': 5},
+                     'query': {'ok': True, 'method': method}}
+                    for name, method in [('serena', 'find_file'), ('codegraph', 'codegraph_explore')]]
+            result_file = path / 'mcp-smoke-result.json'
+            result_file.write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+            # A synthetic child can finish within the Windows filesystem clock tick.
+            fresh = result_file.stat().st_mtime_ns + 1_000_000_000
+            os.utime(result_file, ns=(fresh, fresh))
+            return {'status': 'timeout', 'exit_code': None}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runtime, 'run_hidden', side_effect=timeout):
+            path = pathlib.Path(tmp)
+            result = runtime.check_mcp(path, query=True)
+            self.assertTrue(result['protocol']['ok'])
+            self.assertFalse(result['query_ok'])
+            self.assertFalse(result['ok'])
 
 
 class MagpieHealthTests(unittest.TestCase):

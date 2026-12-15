@@ -217,6 +217,7 @@ class Git:
             git_dir = repo
         elif not stat.S_ISDIR(info.st_mode):
             raise StageError('expected-local-clone')
+        self.git_dir = git_dir
         self.argv = ['git', '--no-pager', '-c', 'core.longpaths=true', '--git-dir', str(git_dir)]
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
         self.env.update(GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='',
@@ -497,7 +498,23 @@ def retired_routes(targets):
     return re.compile(b'|'.join(patterns), re.I)
 
 
-def check_references(payload, active, targets):
+def emil_footer(git, binding, active, targets, incoming):
+    # Only the mapped upstream body can supply the exact documentation suffix.
+    # Local edits and arbitrary Markdown links cannot introduce an exception.
+    if binding['name'] not in ('animate', 'improve-animations') or not targets:
+        return {}
+    (source, target), = targets.items()
+    footer = f'\n\n---\n\nBefore/after examples and docs for this skill: https://aiforui.dev/{source}\n'.encode()
+    if not incoming[target].endswith(footer):
+        return {}
+    group = bind_update_source(git, binding, active, 'emilkowalski/skills')
+    resources = group.get('resource_paths')
+    if not isinstance(resources, list) or resources.count(source) != 1:
+        raise StageError('invalid-source-binding')
+    return {target: footer}
+
+
+def check_references(payload, active, targets, footers, *, staged=None):
     if not targets:
         return
     if payload.get(REFERENCE_MAP) != active[REFERENCE_MAP]:
@@ -520,6 +537,8 @@ def check_references(payload, active, targets):
         # The original Refine resource starts with a label, not an invocation.
         if path == 'references/polish/_refine-rules.md' and raw == active.get(path):
             raw = raw.removeprefix(b'Polish rules (transitions-polish)')
+        if path in footers and (staged is None or raw == staged[path]):
+            raw = raw.removesuffix(footers[path])
         if route.search(raw):
             raise StageError('reference-route-review-required', path=sample_path(path))
 
@@ -599,6 +618,101 @@ def require_file(payload, file, status):
         raise StageError(status)
 
 
+def source_bytes(path, limit):
+    info = checked_path(path)
+    if not info or not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise StageError('invalid-source-binding')
+    with disk(path).open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) != info.st_size:
+        raise StageError('invalid-source-binding')
+    return data
+
+
+def bind_update_source(git, binding, active, repo):
+    # A fetch by URL need not create an origin. Cross-check its two commit IDs
+    # with the live ledger and latest installed provenance, including on reuse.
+    url = 'https://github.com/' + repo
+    name, path = binding['name'], binding['upstream_path']
+    old, new = binding['old_commit'], binding['new_commit']
+    require_file(active, SOURCE, 'active-source-missing')
+    record = active[SOURCE].decode('utf-8-sig').replace('\r\n', '\n').rsplit('\n---\n', 1)[-1].strip()
+    expected = {'Skill': f'`{name}`', 'Source type': 'github', 'Source repository': f'`{url}`',
+                'Upstream path': f'`{path}`', 'Ref': '`main`'}
+    commits = re.findall(r'^Commit or revision:[ \t]*`([^`\n]+)`$', active[SOURCE].decode('utf-8-sig').replace('\r\n', '\n'), re.M)
+    if not commits or commits[-1] != old:
+        raise StageError('invalid-source-binding')
+    if not record.startswith('# Source Provenance\n') or any(
+            re.findall(rf'^{key}:[ \t]*(.*)$', record, re.M | re.I) != [value]
+            for key, value in expected.items()):
+        raise StageError('invalid-source-binding')
+    ledger = Path(binding['active_root']) / '.downloaded-skills-source-state.json'
+    data = json.loads(source_bytes(ledger, MAX_FILE).decode('utf-8-sig'), object_pairs_hook=unique_object)
+    groups = data.get('sources') if isinstance(data, dict) else None
+    if not isinstance(groups, list) or not all(isinstance(g, dict) and isinstance(g.get('skills'), list)
+                                               for g in groups):
+        raise StageError('invalid-source-binding')
+    owners = [g for g in groups if name in g['skills']]
+    if len(owners) != 1:
+        raise StageError('invalid-source-binding')
+    group = owners[0]
+    if (group['skills'].count(name) != 1 or group.get('repo') != url or group.get('ref') != 'main'
+            or group.get('id') != repo.replace('/', '-') or group.get('type') != 'github'
+            or group.get('last_checked_commit') != old or group.get('catalog_ref') != old):
+        raise StageError('invalid-source-binding')
+    fetched = source_bytes(git.git_dir / 'FETCH_HEAD', MAX_JSON).decode('utf-8').splitlines()
+    if sorted(fetched) != sorted(f"{oid}\t\t'{oid}' of {url}" for oid in (old, new)):
+        raise StageError('invalid-source-fetch')
+    binding['source_repository'] = url
+    return group
+
+
+def bro_parts(raw):
+    # This source ships a self-contained document with a one-line description.
+    # If its format or resource contract changes, require a new review.
+    text = raw.decode('utf-8')
+    eol = '\r\n' if '\r\n' in text else '\n'
+    lines = text.split(eol)
+    prose = re.sub(r'(?<![\w./-])/bro(?![\w./-])', '', text)
+    if (len(lines) < 6 or lines[:2] != ['---', 'name: bro'] or lines[3:5] != ['license: MIT', '---']
+            or not re.fullmatch(r'description: "[^"\r\n]+"', lines[2]) or not any(lines[5:])
+            or any('\r' in line or '\n' in line for line in lines)
+            or re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f/\\]|\]\(|\b\w+\.[a-z0-9]+\b|\blicense\b(?!:)',
+                         prose, re.I)):
+        raise StageError('invalid-single-file-skill')
+    return lines, eol
+
+
+def bro_projection(git, binding, active):
+    group = bind_update_source(git, binding, active, 'luchasarie/bro-skill')
+    require_file(active, SKILL, 'active-skill-missing')
+    if (group.get('path') != SKILL or group.get('resource_paths') != [SKILL]
+            or set(active) != {SOURCE, SKILL}):
+        raise StageError('single-file-scope-changed')
+    trees = []
+    for side in ('old', 'new'):
+        tree = binding[side + '_tree']
+        modes = {}
+        payload = git.read_tree(tree, modes=modes)
+        if (modes.get(SKILL) != '100644' or any(
+                p not in (SKILL, 'LICENSE', 'README.md', 'install.sh', 'examples')
+                and not re.fullmatch(r'examples/[^/]+\.md', p) for p in payload)):
+            raise StageError('single-file-scope-changed')
+        binding[side + '_blob'] = git.run('rev-parse', '--verify', f'{tree}:{SKILL}').decode('ascii').strip()
+        trees.append((modes, payload))
+    (old_modes, before), (new_modes, incoming) = trees
+    if old_modes != new_modes or any(before[p] != incoming[p] for p in before if p not in
+                                    (SKILL, 'README.md', 'install.sh')):
+        raise StageError('single-file-scope-changed')
+    local, eol = bro_parts(active[SKILL])
+    base, _ = bro_parts(before[SKILL])
+    updated, _ = bro_parts(incoming[SKILL])
+    base[2] = updated[2] = local[2]
+    if local != base:
+        raise StageError('single-file-overlay-conflict')
+    return {SKILL: active[SKILL]}, {SKILL: eol.join(updated).encode('utf-8')}
+
+
 def evidence_path(writer, relative):
     candidate = writer.root / relative
     checked_path(candidate)
@@ -673,9 +787,12 @@ def stage_or_verify(action, config_path, reviewed_path=None):
                 or any(overlaps(reviewed, root) for root in (repo, active_path.parent))):
             raise StageError('invalid-reviewed-candidate-path')
     git = Git(repo)
-    old_tree = git.subtree(config['old_commit'], config['upstream_path']) if config['mode'] == 'update' else None
-    new_tree = git.subtree(config['new_commit'], config['upstream_path'])
-    before = git.read_tree(old_tree) if old_tree is not None else None
+    single_file = config['upstream_path'] == SKILL
+    if single_file and (config['mode'] != 'update' or config['name'] != 'bro'):
+        raise StageError('invalid-single-file-update')
+    root = '.' if single_file else config['upstream_path']
+    old_tree = git.subtree(config['old_commit'], root) if config['mode'] == 'update' else None
+    new_tree = git.subtree(config['new_commit'], root)
     binding = dict(config, old_tree=old_tree, new_tree=new_tree)
     scope = Path('skills/staging') / config['name']
     receipt = evidence_path(writer, scope / 'receipt.json')
@@ -683,9 +800,14 @@ def stage_or_verify(action, config_path, reviewed_path=None):
     active = read_disk_tree(active_path, active=True)
     active_seal = seal(active)
     targets = mapped_references(config, active)
-    incoming = git.read_tree(new_tree)
+    if single_file:
+        before, incoming = bro_projection(git, binding, active)
+    else:
+        before = git.read_tree(old_tree) if old_tree is not None else None
+        incoming = git.read_tree(new_tree)
     if targets:
         project_references(git, binding, targets, before, incoming, active)
+    footers = emil_footer(git, binding, active, targets, incoming)
 
     def verify(status):
         record = read_json(receipt)
@@ -711,7 +833,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
         expected_record = receipt_record(binding, number, active_seal, candidate_seal)
         if json.dumps(record, sort_keys=True) != json.dumps(expected_record, sort_keys=True):
             raise StageError('invalid-receipt')
-        check_references(payload, active, targets)
+        check_references(payload, active, targets, footers)
         unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
         validate_line_endings(payload, incoming, active, unchanged)
         if reviewed is None:
@@ -720,7 +842,13 @@ def stage_or_verify(action, config_path, reviewed_path=None):
         require_file(review_payload, SKILL, 'invalid-reviewed-candidate')
         if review_payload.get(SOURCE) != payload.get(SOURCE):
             raise StageError('candidate-provenance-drift')
-        check_references(review_payload, active, targets)
+        if single_file:
+            lines, eol = bro_parts(review_payload[SKILL])
+            staged_lines, staged_eol = bro_parts(payload[SKILL])
+            lines[2] = staged_lines[2]
+            if set(review_payload) != {SKILL, SOURCE} or eol != staged_eol or lines != staged_lines:
+                raise StageError('single-file-review-drift')
+        check_references(review_payload, active, targets, footers, staged=payload)
         validate_line_endings(review_payload, incoming, payload, unchanged)
         result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload, seal(review_payload))
         result['skill_md_sha256'] = hashlib.sha256(review_payload[SKILL]).hexdigest()
@@ -743,7 +871,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
     candidate = evidence_path(writer, attempt.relative_to(writer.root) / 'candidate')
     payload = replay_overlay(git, attempt, before, active, incoming) if old_tree is not None else incoming
     require_file(payload, SKILL, 'candidate-skill-missing')
-    check_references(payload, active, targets)
+    check_references(payload, active, targets, footers)
     unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
     validate_line_endings(payload, incoming, active, unchanged)
     candidate_seal = seal(payload)

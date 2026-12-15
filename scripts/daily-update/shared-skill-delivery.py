@@ -1036,6 +1036,167 @@ def scoped_mcp_cli(argv):
     return record_operation(args.run_directory, args.receipt, output, perform)
 
 
+DELIVERY_STAGES = {'register': 'dsh-verified', 'deliver': 'distributed', 'verify': 'verified'}
+
+
+def delivery_binding(skill, agents):
+    return dict(name=skill.name, intended_agents=list(agents), preset=skill.preset, cwd=str(skill.cwd),
+                expected_model_invocable=skill.model_invocable, expected_user_invocable=skill.user_invocable,
+                transaction_id=skill.transaction, transaction_manifest=str(skill.manifest),
+                transaction_manifest_sha256=skill.manifest_sha256, guarded_operation=skill.operation)
+
+
+def status_record(path):
+    require(path.is_file() and not _is_reparse(path), 'invalid-status-record')
+    return json.loads(path.read_bytes().decode('utf-8-sig'), object_pairs_hook=unique_audit_keys)
+
+
+def transaction_source(skill):
+    manifest = status_record(skill.manifest)
+    require(type(manifest['schema_version']) is int and re.fullmatch('[0-9a-f]{32}', skill.transaction)
+            and re.fullmatch(r'install-\d{8}T\d{6}-' + skill.transaction, skill.manifest.parent.name)
+            and Path(manifest['evidence']) == skill.manifest.parent, 'invalid-transaction-identity')
+    snapshot = manifest['decision_manifest_snapshot']
+    path = skill.manifest.with_name('decision-manifest.json')
+    require(Path(snapshot['path']) == path and not _is_reparse(path)
+            and file_hash(path) == snapshot['sha256'] and status_record(path) == manifest['decision']
+            and manifest['decision']['skills'] == [skill.name], 'decision-snapshot-mismatch')
+    source = manifest['decision']['source']
+    require(all(isinstance(source.get(k), str) and source[k].strip() for k in ('id', 'repo', 'upstream_path')),
+            'incomplete-transaction-source')
+    completed = datetime.fromisoformat(manifest['completed_at'])
+    require(completed.tzinfo is not None, 'invalid-transaction-time')
+    return source, completed
+
+
+def individual_commit(skill, source):
+    # GuardedSkill.verify has checked the seal of SOURCE.md and loaded the installer modules.
+    from skill_source_record import parse_current_source_record
+    record = parse_current_source_record((skill.source / 'SOURCE.md').read_text(encoding='utf-8-sig'))
+    fields = record.fields
+    require(not record.conflicts and fields['skill'] == skill.name
+            and Path(fields['guarded_transaction_evidence']) == skill.manifest.parent
+            and Path(fields['decision_manifest']) == skill.manifest.with_name('decision-manifest.json')
+            and fields['source_repository'] == source['repo'] and fields['upstream_path'] == source['upstream_path'],
+            'source-record-mismatch')
+    groups = status_record(ACTIVE / '.downloaded-skills-source-state.json')['sources']
+    require(isinstance(groups, list) and all(isinstance(row['skills'], list) for row in groups), 'invalid-source-ledger')
+    owners = [row for row in groups if skill.name in row['skills']]
+    require(len(owners) == 1 and owners[0]['skills'].count(skill.name) == 1
+            and owners[0].get('status') != 'deleted-by-user'
+            and owners[0]['id'] == source['id'] and owners[0]['repo'] == source['repo'],
+            'active-source-mismatch')
+    # A group checkpoint can predate (or postdate) a single member's installation.
+    commit = source.get('commit')
+    require(not commit or not fields.get('commit_or_revision') or commit == fields['commit_or_revision'],
+            'source-commit-conflict')
+    if commit and fields.get('commit_or_revision') == commit and re.fullmatch('[0-9a-f]{40}', commit):
+        return commit
+    return None
+
+
+def check_write_audit(row, targets):
+    audits = row.get('magpie_write_audits', []) if row['phase'] == 'verify' else row['magpie_write_audits']
+    status = 'observed-within-scope' if audits else 'not-observed'
+    require(isinstance(audits, list) and row['magpie_write_audit_status'] == status
+            and (not audits or row['phase'] != 'verify'), 'unverified-magpie-write')
+    for audit in audits:
+        operations = ('skills/install', 'skills/agents') if row['phase'] == 'register' else ('skills/agents',)
+        require(audit['ok'] is True and audit['status'] == status and audit['result_complete'] is True
+                and audit['receipt_kind'] == 'magpie-write-audit' and audit['kind'] == 'skill'
+                and audit['operation'] in operations and audit['name'] == row['name']
+                and audit['intended_agents'] == list(targets) and audit['problem_count'] == 0
+                and audit['unknown_reported_host_count'] == 0 and set(audit['reported_changed_hosts']) <= set(targets)
+                and all(audit[key] == [] for key in ('unexpected_changed_hosts', 'unverified_reported_hosts',
+                    'unreported_observed_hosts', 'unexpected_artifacts', 'unavailable_artifacts', 'problem_hosts')),
+                'unverified-magpie-write')
+
+
+def recorded_stages(args, run, skill, agents):
+    binding = delivery_binding(skill, agents)
+    stages = {}
+    for phase, status in DELIVERY_STAGES.items():
+        custom = getattr(args, phase + '_receipt')
+        default = run.output_path(f'delivery/{skill.name}-{phase}.json')
+        path = run.output_path(custom) if custom else default
+        require(path.suffix == '.json' and (path == default or not default.exists()), 'ambiguous-delivery-receipt')
+        if not custom and audit_stat(path) is None:
+            continue
+        row = status_record(path)
+        require(skill.new_install or phase == 'verify', 'invalid-update-stage')
+        require(all(row.get(k) == v and type(row.get(k)) is type(v) for k, v in binding.items())
+                and type(row['schema_version']) is int and row['schema_version'] == 1
+                and row['receipt_kind'] == 'shared-skill-delivery' and row['phase'] == phase
+                and row['ok'] is True and row['status'] == status and same_dsh_policy(row['dsh'], skill),
+                'delivery-receipt-mismatch')
+        targets = ('dsh',) if phase == 'register' else agents
+        check_write_audit(row, targets)
+        counts = row['verified_target_counts']
+        require(isinstance(counts, dict) and set(counts) == set(targets)
+                and all(type(n) is int and n > 0 for n in counts.values()), 'invalid-delivery-counts')
+        stages[phase] = counts
+    return stages
+
+
+def superseding_transaction(skill, source, completed):
+    """Only the current sealed provenance may identify a replacement for an old run."""
+    from skill_source_record import parse_current_source_record
+    path = skill.source / 'SOURCE.md'
+    require(not _is_reparse(skill.source) and not _is_reparse(path), 'invalid-source-record')
+    record = parse_current_source_record(path.read_text(encoding='utf-8-sig'))
+    manifest = Path(record.fields['guarded_transaction_evidence']) / 'manifest.json'
+    require(manifest != skill.manifest, 'guarded-payload-drift')
+    active = GuardedSkill(skill.name, manifest, skill.preset, skill.cwd, skill.model_invocable, skill.user_invocable)
+    latest, when = transaction_source(active)
+    require(when > completed and active.transaction != skill.transaction
+            and all(source[k] == latest[k] for k in ('id', 'repo', 'upstream_path')), 'replacement-unverified')
+    active.verify()
+    individual_commit(active, latest)
+    return active.transaction
+
+
+def delivery_status(args, magpie):
+    require(args.run_directory.is_relative_to(EVIDENCE), 'invalid-run-directory')
+    run = RunEvidence(args.run_directory)
+    skill = GuardedSkill(args.name, args.transaction_manifest, args.preset, args.cwd,
+                         args.model_invocable == 'yes', args.user_invocable == 'yes')
+    agents = enabled_agents(args, magpie)
+    source, completed = transaction_source(skill)
+    stages = recorded_stages(args, run, skill, agents)
+    sequence = list(DELIVERY_STAGES) if skill.new_install else ['verify']
+    try:
+        skill.verify()
+    except DeliveryError:
+        require(list(stages) == sequence and file_hash(skill.manifest) == skill.manifest_sha256,
+                'guarded-payload-drift')
+        new_id = superseding_transaction(skill, source, completed)
+        return dict(ok=False, status='superseded', name=skill.name, transaction_id=skill.transaction,
+                    active_transaction_id=new_id, completed_phases=list(stages), next_phase=None,
+                    individual_commit=None, commit_source='unknown')
+    commit = individual_commit(skill, source)
+    selected = magpie.selected(skill)
+    result = dict(name=skill.name, transaction_id=skill.transaction, guarded_operation=skill.operation,
+                  intended_agents=list(agents), completed_phases=list(stages), individual_commit=None,
+                  commit_source='unknown')
+    next_phase = sequence[len(stages)] if len(stages) < len(sequence) else None
+    if skill.new_install and ('register' not in stages or 'verify' in stages and 'deliver' not in stages):
+        # An absent receipt is not proof that a writer never ran. No implicit retry.
+        return dict(result, ok=False, next_phase=None,
+                    status='written-without-receipt' if selected else 'missing-receipt')
+    expected = ('dsh',) if next_phase == 'deliver' else agents
+    if next_phase == 'deliver' and selected == agents and selected != expected:
+        return dict(result, ok=False, status='written-without-receipt', next_phase=None)
+    require(selected == expected, 'magpie-selection-drift')
+    live = magpie.verify_delivery(skill, expected)
+    require(all(live.get(agent) == count for counts in stages.values() for agent, count in counts.items()),
+            'delivery-counts-changed')
+    skill.verify()
+    if commit:
+        result.update(individual_commit=commit, commit_source='guarded-decision')
+    return dict(result, ok=True, status=DELIVERY_STAGES[next(reversed(stages))] if stages else 'activated',
+                next_phase=next_phase)
+
+
 def main():
     if sys.argv[1:2] == ['check-menu']:
         return menu_cli(sys.argv[2:])
@@ -1043,11 +1204,21 @@ def main():
         return audit_cli(sys.argv[1], sys.argv[2:])
     if sys.argv[1:2] == ['scoped-mcp']:
         return scoped_mcp_cli(sys.argv[2:])
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     epilog='Additional modes: check-menu, scoped-mcp, audit-before, audit-after (see their --help).')
-    parser.add_argument('mode', choices=('register', 'deliver', 'verify'))
+    inspecting = sys.argv[1:2] == ['status']
+    if inspecting:
+        parser = argparse.ArgumentParser(prog=f'{Path(__file__).name} status', allow_abbrev=False,
+            description='Read-only recovery check for one guarded transaction and its original run receipts.',
+            epilog='Only use next_phase on success. A null individual_commit never authorizes a group fallback.')
+    else:
+        parser = argparse.ArgumentParser(description=__doc__,
+            epilog='Additional modes: status (read-only), check-menu, scoped-mcp, audit-before, audit-after (see --help).')
+        parser.add_argument('mode', choices=tuple(DELIVERY_STAGES))
     parser.add_argument('--run-directory', required=True, type=Path)
-    parser.add_argument('--receipt', required=True)
+    if inspecting:
+        for stage in DELIVERY_STAGES:
+            parser.add_argument(f'--{stage}-receipt', help=f'Default: delivery/<name>-{stage}.json')
+    else:
+        parser.add_argument('--receipt', required=True)
     parser.add_argument('--transaction-manifest', required=True, type=Path)
     parser.add_argument('--name', required=True)
     parser.add_argument('--preset', required=True)
@@ -1057,7 +1228,16 @@ def main():
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('--agents', help='Exact comma-separated agent IDs, including dsh')
     selection.add_argument('--like', help='Already adopted Magpie skill whose host selection to reuse')
-    args = parser.parse_args()
+    args = parser.parse_args(sys.argv[2:] if inspecting else None)
+    if inspecting:
+        try:
+            result = delivery_status(args, Magpie())
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            result = dict(ok=False, status='review-required', next_phase=None, individual_commit=None,
+                          commit_source='unknown', reason=str(error) if isinstance(error, DeliveryError) else 'invalid-evidence')
+        output = dict(schema_version=1, receipt_kind='shared-skill-status', **result)
+        sys.stdout.buffer.write(json.dumps(output, ensure_ascii=True).encode('ascii') + b'\n')
+        return 0 if result['ok'] else 1
     output = {'schema_version': 1, 'receipt_kind': 'shared-skill-delivery', 'ok': False, 'phase': args.mode,
               'magpie_write_audit_status': 'not-observed'}
 
@@ -1069,10 +1249,7 @@ def main():
                              args.model_invocable == 'yes', args.user_invocable == 'yes')
         require(args.mode == 'verify' or skill.new_install, 'new-guarded-install-required')
         agents = enabled_agents(args, magpie)
-        output.update(name=skill.name, intended_agents=list(agents), preset=skill.preset, cwd=str(skill.cwd),
-                      expected_model_invocable=skill.model_invocable, expected_user_invocable=skill.user_invocable,
-                      transaction_id=skill.transaction, transaction_manifest=str(skill.manifest),
-                      transaction_manifest_sha256=skill.manifest_sha256, guarded_operation=skill.operation)
+        output.update(delivery_binding(skill, agents))
         output.update(advance(args.mode, skill, agents, magpie, probe_dsh))
 
     return record_operation(args.run_directory, args.receipt, output, perform)

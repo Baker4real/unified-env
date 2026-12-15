@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('daily_summary', ROOT / 'scripts/daily-update/preflight-summary.py')
@@ -17,6 +18,32 @@ SPEC.loader.exec_module(summary)
 
 
 class PreflightSummaryTests(unittest.TestCase):
+    def test_proxy_verify_reobserves_once_and_keeps_failed_probe(self):
+        proxy = 'http://127.0.0.1:32771'
+        selected = dict(ok=True, proxy=proxy, status='resolved', three_faces_consistent=True)
+        failed = dict(status='exited', exit_code=1, stdout='{"status":"unavailable","httpCode":0,"exitCode":7}')
+        healthy = dict(status='exited', exit_code=0, stdout='{"status":"available","httpCode":204,"exitCode":0}')
+        with patch.object(summary, 'live_proxy', side_effect=[selected, selected]), \
+                patch.object(summary.runtime, 'run_hidden', side_effect=[failed, healthy]) as run:
+            result = summary.verify_proxy()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['proxy'], proxy)
+        self.assertEqual([x['exit_code'] for x in result['attempts']], [1, 0])
+        self.assertEqual(run.call_args.args[0][-2:], ['-Proxy', proxy])
+        self.assertTrue(pathlib.Path(run.call_args.args[0][0]).is_absolute())
+
+    def test_proxy_verify_never_probes_ambiguity_or_accepts_failed_204(self):
+        ambiguous = dict(ok=False, proxy=None, status='ambiguous-or-unavailable')
+        resolved = dict(ok=True, proxy='http://127.0.0.1:32771', status='resolved')
+        failed = dict(status='exited', exit_code=1, stdout='{"status":"available","httpCode":204,"exitCode":0}')
+        with patch.object(summary, 'live_proxy', side_effect=[ambiguous, resolved]), \
+                patch.object(summary.runtime, 'run_hidden', return_value=failed) as run:
+            result = summary.verify_proxy()
+        self.assertFalse(result['ok'])
+        self.assertIsNone(result['proxy'])
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(result['attempts'][0]['status'], 'ambiguous-or-unavailable')
+
     def test_only_loopback_listeners_enter_decision_and_sensitive_proxy_is_not_echoed(self):
         rows = [dict(state='Listen', address='127.0.0.1', port=17897, pid=123, process='verge-mihomo'),
                 dict(state='Established', address='127.0.0.1', port=5000, pid=123, process='verge-mihomo'),
@@ -91,6 +118,17 @@ class PreflightSummaryTests(unittest.TestCase):
             command = [sys.executable, '-B', str(ROOT / 'scripts/daily-update/preflight-summary.py'),
                        '--max-bytes', '768', 'worktree', '--repo', str(repo), '--run-directory', str(run),
                        '--started-at', '2026-11-19T02:00:00+08:00']
+            # A shell opens the redirection target before starting the CLI.
+            collision = run.with_name('20261119-020132-collision')
+            collision.mkdir()
+            summary_path = collision / 'skills-worktree.json'
+            summary_path.write_text('previous', encoding='utf-8')
+            attempt = subprocess.run([str(collision) if arg == str(run) else arg for arg in command],
+                                     capture_output=True)
+            self.assertNotEqual(attempt.returncode, 0)
+            self.assertEqual(json.loads(attempt.stdout)['reason'], 'worktree-output-exists')
+            self.assertEqual(summary_path.read_text(encoding='utf-8'), 'previous')
+            self.assertFalse((collision / 'skills-worktree.porcelain.z').exists())
             result = subprocess.run(command, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
             self.assertLessEqual(len(result.stdout), 768)

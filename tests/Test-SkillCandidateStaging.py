@@ -85,6 +85,111 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.assertEqual(result['status'], status)
         return result
 
+    def bind_source(self, owner, repo, old, new, resources):
+        url = f'https://github.com/{repo}'
+        group = dict(id=repo.replace('/', '-'), type='github', repo=url, ref='main', skills=[owner],
+                     last_checked_commit=old, catalog_ref=old, resource_paths=resources)
+        if owner == 'bro':
+            group['path'] = self.old_path
+        self.put(self.active, '.downloaded-skills-source-state.json', json.dumps({'sources': [group]}).encode())
+        self.put(self.local, 'SOURCE.md', (
+            f'# Source Provenance\n\nSkill: `{owner}`\nSource type: github\nSource repository: `{url}`\n'
+            f'Upstream path: `{self.old_path}`\nRef: `main`\nCommit or revision: `{old}`\n').encode())
+        self.put(self.repo, '.git/FETCH_HEAD', ''.join(
+            f"{oid}\t\t'{oid}' of {url}\n" for oid in (old, new)).encode())
+
+    def bro_update(self):
+        self.local = self.active / 'bro'
+        self.old_path = 'SKILL.md'
+        self.original = b'---\nname: bro\ndescription: "Explain"\nlicense: MIT\n---\n\nPrevious only.\n'
+        self.incoming = self.original.replace(b'Explain', b'Explain text').replace(b'Previous only.', b'Also pasted text.')
+        self.put(self.repo, 'SKILL.md', self.original)
+        self.put(self.repo, 'README.md', b'Old docs')
+        self.put(self.repo, 'install.sh', b'Old installer')
+        old = self.commit()
+        self.put(self.repo, 'SKILL.md', self.incoming)
+        self.put(self.repo, 'README.md', b'New docs')
+        self.put(self.repo, 'install.sh', b'New installer')
+        new = self.commit()
+        self.put(self.local, 'SKILL.md', self.original.replace(b'Explain', '重述'.encode()).replace(b'\n', b'\r\n'))
+        self.bind_source('bro', 'luchasarie/bro-skill', old, new, ['SKILL.md'])
+        return old, new
+
+    def test_bro_updates_pinned_blob_preserving_chinese_menu_and_active_eol(self):
+        old, new = self.bro_update()
+        cfg = self.config(old, new, name='bro')
+        result = self.ready(cfg)
+        self.assertEqual(result['changed_paths'], ['SKILL.md'])
+        candidate = Path(result['candidate_path'])
+        self.assertEqual({p.name for p in candidate.iterdir()}, {'SKILL.md', 'SOURCE.md'})
+        self.assertEqual((candidate / 'SOURCE.md').read_bytes(), (self.local / 'SOURCE.md').read_bytes())
+        expected = self.incoming.replace(b'Explain text', '重述'.encode()).replace(b'\n', b'\r\n')
+        self.assertEqual((candidate / 'SKILL.md').read_bytes(), expected)
+        binding = json.loads(Path(result['receipt_path']).read_bytes())['binding']
+        for key, oid in (('old_blob', old), ('new_blob', new)):
+            self.assertEqual(binding[key], self.git('rev-parse', oid + ':SKILL.md').decode().strip())
+        self.ready(cfg, 'reused')
+        self.ready(cfg, 'verified', 'verify')
+        review = self.run / 'review/bro'
+        self.put(review, 'SOURCE.md', (self.local / 'SOURCE.md').read_bytes())
+        self.put(review, 'SKILL.md', expected.replace('重述'.encode(), '重述文字'.encode()))
+        verified = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+        self.assertEqual(verified.returncode, 0, verified.stdout)
+        self.assertEqual(json.loads(verified.stdout)['status'], 'reviewed')
+        self.put(review, 'SKILL.md', expected.replace(b'Also pasted text.', b'Local replacement.'))
+        bad = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+        self.assertEqual(json.loads(bad.stdout)['status'], 'single-file-review-drift')
+        self.put(self.repo, '.git/FETCH_HEAD', b'')
+        self.blocked(cfg, 'invalid-source-fetch', 'verify')
+
+    def test_bro_file_mode_rejects_other_identity_path_install_and_provenance(self):
+        old, new = self.bro_update()
+        self.blocked(self.config(None, new, name='bro', mode='install'), 'invalid-single-file-update')
+        self.blocked(self.config(old, new, name='other'), 'invalid-single-file-update')
+        self.blocked(self.config(old, new, name='bro', upstream_path='README.md'), 'upstream-path-is-not-tree')
+        cfg = self.config(old, new, name='bro')
+        source = self.local / 'SOURCE.md'
+        record = source.read_bytes()
+        for changed in (record.replace(b'luchasarie/', b'not-the-owner/'),
+                        record.replace(b'SKILL.md', b'README.md'), record.replace(old.encode(), new.encode()),
+                        record + b'Skill: `other`\n'):
+            source.write_bytes(changed)
+            self.blocked(cfg, 'invalid-source-binding')
+        source.write_bytes(record)
+        self.bind_source('bro', 'luchasarie/bro-skill', old, new, ['SKILL.md', 'references'])
+        self.blocked(cfg, 'single-file-scope-changed')
+        self.bind_source('bro', 'luchasarie/bro-skill', old, new, ['SKILL.md'])
+        ledger = self.active / '.downloaded-skills-source-state.json'
+        ledger.write_bytes(ledger.read_bytes().replace(b'luchasarie/', b'other/'))
+        self.blocked(cfg, 'invalid-source-binding')
+        self.assertFalse((self.run / 'skills/staging/bro/receipt.json').exists())
+
+    def test_bro_rejects_new_resources_changed_local_body_and_non_regular_blob(self):
+        old, new = self.bro_update()
+        local = (self.local / 'SKILL.md').read_bytes()
+        self.put(self.local, 'SKILL.md', local + b'local overlay\r\n')
+        self.blocked(self.config(old, new, name='bro'), 'single-file-overlay-conflict')
+        self.put(self.local, 'SKILL.md', local)
+        for data in (self.incoming.replace(b'name: bro', b'name: other'),
+                     self.incoming + b'[Use this](README.md)\n', self.incoming + b'See `references/extra.md`\n',
+                     self.incoming + b'Read `guide.md` before rewriting.\n'):
+            self.put(self.repo, 'SKILL.md', data)
+            changed = self.commit()
+            self.bind_source('bro', 'luchasarie/bro-skill', old, changed, ['SKILL.md'])
+            self.blocked(self.config(old, changed, name='bro'), 'invalid-single-file-skill')
+        self.put(self.repo, 'SKILL.md', self.incoming)
+        self.put(self.repo, 'references/extra.md', b'required guide')
+        changed = self.commit()
+        self.bind_source('bro', 'luchasarie/bro-skill', old, changed, ['SKILL.md'])
+        self.blocked(self.config(old, changed, name='bro'), 'single-file-scope-changed')
+        link = self.git('hash-object', '-w', '--stdin', input=b'README.md').decode().strip()
+        self.git('update-index', '--add', '--cacheinfo', f'120000,{link},SKILL.md')
+        self.git('commit', '--quiet', '-m', 'Link')
+        linked = self.git('rev-parse', 'HEAD').decode().strip()
+        self.bind_source('bro', 'luchasarie/bro-skill', old, linked, ['SKILL.md'])
+        self.blocked(self.config(old, linked, name='bro'), 'unsupported-git-tree-entry')
+        self.assertFalse((self.run / 'skills/staging/bro/receipt.json').exists())
+
     def test_bad_run_name_is_distinct_from_bad_git_metadata(self):
         old, new = self.simple_update()
         self.run = self.root / 'v2'
@@ -193,6 +298,64 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.assertIn(b'upstream: old', (self.local / self.target).read_bytes())
         self.ready(cfg, 'reused')
         self.ready(cfg, 'verified', 'verify')
+
+    def test_emil_example_footer_is_bound_to_the_fetched_reference_body(self):
+        for owner, name, target in (
+                ('animate', 'animation-vocabulary', 'references/vocabulary.md'),
+                ('improve-animations', 'find-animation-opportunities', 'references/opportunities/guide.md')):
+            with self.subTest(owner=owner):
+                old = self.mapped_owner(owner, name, target)
+                self.put(self.local, target, BASE_SKILL.replace(b'# Sample', b'# Local'))
+                footer = (f'\n---\n\nBefore/after examples and docs for this skill: '
+                          f'https://aiforui.dev/skills/{name}\n').encode()
+                self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL + footer)
+                new = self.commit()
+                self.bind_source(owner, 'emilkowalski/skills', old, new, [f'skills/{name}'])
+                cfg = self.config(old, new, name=owner)
+                staged = self.ready(cfg)
+                candidate = Path(staged['candidate_path'])
+                self.assertEqual((candidate / target).read_bytes(), (self.local / target).read_bytes() + footer)
+                self.ready(cfg, 'verified', 'verify')
+                review = self.run / 'review' / owner
+                for file in ('SKILL.md', 'SOURCE.md', 'reference-map.json', target):
+                    self.put(review, file, (candidate / file).read_bytes())
+                result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                if owner == 'animate':
+                    self.put(review, target, b'Unrelated replacement.\n' + footer)
+                    result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+                    self.assertEqual(json.loads(result.stdout)['status'], 'reference-route-review-required')
+
+    def test_emil_suffix_never_allows_other_routes_urls_files_or_unbound_text(self):
+        name = 'animation-vocabulary'
+        target = 'references/vocabulary.md'
+        old = self.mapped_owner('animate', name, target)
+        footer = b'\n---\n\nBefore/after examples and docs for this skill: https://aiforui.dev/skills/animation-vocabulary\n'
+        self.put(self.local, target, BASE_SKILL + footer)
+        self.blocked(self.config(old, old, name='animate'), 'reference-route-review-required')
+        self.put(self.local, target, BASE_SKILL)
+        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL + footer)
+        new = self.commit()
+        cfg = self.config(old, new, name='animate')
+        self.bind_source('animate', 'other/skills', old, new, ['skills/' + name])
+        self.blocked(cfg, 'invalid-source-binding')
+        self.bind_source('animate', 'emilkowalski/skills', old, new, ['skills/' + name])
+        self.put(self.local, 'other.md', BASE_SKILL + footer)
+        self.assertEqual(self.blocked(cfg, 'reference-route-review-required')['path'], 'other.md')
+        self.put(self.local, 'other.md', BASE_SKILL)
+        candidate = Path(self.ready(cfg)['candidate_path'])
+        review = self.run / 'review/animate'
+        for path in ('SOURCE.md', 'SKILL.md', 'reference-map.json'):
+            self.put(review, path, (candidate / path).read_bytes())
+        for bad in (footer.replace(b'aiforui.dev', b'aiforui.dev.invalid'), footer + b'Other text', footer * 2,
+                    b'Run /animation-vocabulary.\n' + footer,
+                    b'[Docs](https://aiforui.dev/skills/animation-vocabulary)\n',
+                    b'Use `animation-vocabulary` now.\n', footer.replace(b'https:', b'http:')):
+            with self.subTest(text=bad):
+                self.put(review, target, BASE_SKILL + bad)
+                result = self.invoke(cfg, 'verify', '--reviewed-candidate', str(review))
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(json.loads(result.stdout)['status'], 'reference-route-review-required')
 
     def test_exact_guide_mappings_merge_sibling_bodies_and_keep_local_resources(self):
         for owner, name, target in (

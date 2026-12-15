@@ -105,19 +105,22 @@ $env:HTTPS_PROXY=$PROXY
 `sweep-exclude.txt` 列出的 repo 键不请求网络，结果行为 `EXCLUDED`。只放非 GitHub
 必败源，真实上游失败须查清原因，不得排除。扫描器在联网前拒绝列数错误或含退役状态的 TSV。收到 `regenerate ledger-github-sources.tsv` 时重新生成当次输入。代理由环境变量传入。
 
+### impeccable 稳定通道
+
+最高标签和版本标题只供定位。运行 `python -B -I scripts/daily-update/impeccable-channel.py`，检查官网技能和 beta 指针、npm 发布通道、GitHub 正式发布、精确标签及提交签名。`--version X.Y.Z` 额外要求候选等于稳定指针。上游转正时可能保留旧的 beta 标题，`title_mentions_beta` 仅提示复核。要求退出 0、`mode=live`、`ok=true`、`status=stable`、`signature=verified`，用返回的 `tag` 和 `commit` 做后续目录对比。来源冲突或缺证据则停该项。`--fixture` 仅用于测试。引擎和 OpenDesign 仍须分别核对。
+
 ## 3. sweep-diff.cjs(纯本地,sweep 传入 prev 时已自动调用)
 ```
 node D:\agents\projects\统一环境\scripts\daily-update\sweep-diff.cjs <prev.tsv> <cur.tsv>
 ```
 
-## 4. mcp-smoke.cjs(仅 initialize + tools/list)
+## 4. MCP 服务检查
 
 ```
-node D:\agents\projects\统一环境\scripts\daily-update\mcp-smoke.cjs <outDir>
+node D:\agents\projects\统一环境\scripts\daily-update\mcp-smoke.cjs <outDir> [--query]
 ```
 
-启动 Serena 与 CodeGraph 的 MCP stdio 服务,写 `<outDir>\mcp-smoke-result.json`；CLI 符号可用性抽检用 `codegraph status` 与 `codegraph explore "<symbol>"`（或 `query`）。
-全部成功退出码 0,否则 1。建议在 `D:\agents\projects\统一环境` 下运行。
+从项目根运行。默认只检查两个新进程的初始化和工具列表。日更用下节的 `mcp --query` 验证 Serena 文件查找与 CodeGraph 符号查询。`mcp-smoke-result.json` 沿用逐行 JSON，每个服务一行。需要单个 JSON 对象时读 `mcp-health.json`，不要直接解析整份原始记录。
 
 ## 5. runtime-health.py（更新前后验收）
 
@@ -129,10 +132,12 @@ python scripts/daily-update/runtime-health.py shells --runtime pwsh --expected-v
 python scripts/daily-update/runtime-health.py shells --runtime git --expected-version <含windows后缀的版本> --output <outDir>/git-shells.json
 python scripts/daily-update/runtime-health.py shells --runtime node --aliases node --expected-version <Node版本> --output <outDir>/node-shells.json
 python scripts/daily-update/runtime-health.py shells --runtime node --aliases npm npx --expected-version <npm版本> --output <outDir>/npm-shells.json
-python scripts/daily-update/runtime-health.py mcp --out-dir <全新MCP证据子目录>
+python -B scripts/daily-update/runtime-health.py mcp --query --out-dir <全新MCP证据子目录>
 ~~~
 
-三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标（`--aliases node` 接受 `24.x.y` 或 `v24.x.y` 并统一归一为无 `v` 版本号）。空输出、旧版本、超时均失败。子进程隐藏窗口；MCP 模式调用第4项脚本，同时验证退出码、全新结果、两服务 identity、完整 initialize 与非空 tools/list。真实 query 仍按组件合同验收；此工具不证明已有客户端采用新运行时。
+三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标（`--aliases node` 接受 `24.x.y` 或 `v24.x.y` 并统一归一为无 `v` 版本号）。空输出、旧版本、超时均失败。Python 另起 PowerShell 时使用按受管 PATH 解析的可执行文件绝对路径，避免工作目录里的同名对象干扰启动。
+
+MCP 通过第 4 节的同一次连接查询，检查退出码、新建结果、两项服务身份、初始化和非空工具列表。收据使用 `equals` 中的 `ok=true`、`exit_code=0`、`protocol.ok=true`、`query_ok=true`。Serena 须在本项目找到 `scripts/daily-update/runtime-health.py`，CodeGraph 须在此文件中命中 `check_magpie`。缺索引、无命中和超时都不能记成功。已打开的客户端是否采用新版本另验。
 
 ### Magpie 通道验收
 
@@ -202,6 +207,22 @@ spec 示例（参数为字典，bool/int/string 保留类型，不放秘密）�
 
 `Get-MagpieSkillLibraryState.ps1` 只投影技能名和已应用宿主名。`library.active_skill_count` 是顶层共享数，`system_skill_count` 是同根 `.system` 下有入口的技能数，未能读取时为 null。系统技能不要求在 Magpie 登记。缺项、断链、重复登记和多余登记分别见 `missing_in_library`、`broken_library_links`、`duplicate_registrations`、`stale_registrations`（每类最多 20 项），任一非空即 `drift`。先核对多余项的来源，不据此自动删除。`ok` 不证明跨宿主覆盖：另查账本 `sources`、`unresolved`、独立安装与插件清单；按来源去重，本地保留项不重复相加。读取失败或漂移须保留失败证据。宿主 wrapper 在未安装入口的 CI 上显式 skip，独立探针测试照常运行。
 
+## Windows 独立 pip 包的权限与恢复检查
+
+两台设备上执行原地 pip 包升级前，先确认安装归属、授权、调用方和可恢复的旧件。下列只读检查适用于物理 D 盘独立受管 venv 中由 pip 独占、路径布局稳定的包。全局解释器、官方安装根、共享命名空间、项目环境、跨根启动器等不能借此获得写入许可。设备没有对应工具或安全恢复入口时，保留现状。
+
+在目标机用同一个解释器和安装身份执行。每步要求退出 0 且 `ok=true`，将完整 stdout 以 UTF-8 存到独立新文件，按文件原始字节计算小写 SHA-256。办公室仍须经受管远端入口逐步验明目标，在该机读写计划和快照，只向调度端回传脱敏结论与哈希。
+
+~~~powershell
+& $python -B -I $gate snapshot --package <规范包名> --version <实装版本>
+& $python -B -I $gate preflight --before <快照绝对路径> --sha256 <快照哈希> --candidate <候选试装目录> --rollback <旧版恢复演练目录> --version <新版本>
+& $python -B -I $gate verify --before <预检计划绝对路径> --sha256 <计划哈希>
+~~~
+
+`$gate` 指向本目录的 `package-metadata-gate.py`。`snapshot` 逐项核对 RECORD、模块和 dist-info，记录内容及所有者、组、DACL 和继承状态摘要。另由原事务保留可还原的文件和安全描述符原件，先证明有权且能够恢复。摘要只能检验，不能用于还原。
+
+按快照的 `candidate` 与 `rollback` 在目标 venv 的 `Lib` 下分别新建同名试装目录，使用同一上下文、已验来源的新旧 wheel 及 `--no-compile`，只放该包。在快照后一小时内完成预检和复验。`preflight` 须返回 `metadata-ready`，并通过原安装事务的授权、依赖、回滚与版本检查后才可写入。保留试装树到 `verify` 返回 `metadata-verified` 并通过实际调用方验收。任一权限差异、链接、覆盖不全或恢复演练不符均停止该项。写后失败时仅用已验证可安全执行的回滚方案，无法还原则保留失败和实装证据，停止同类写入。不要按邻包推断旧权限。
+
 ## 10. 恢复索引（定位后复用现有 reader）
 
 先完成 scope manifest/checkpoint，显式登记当前与上次目录，不按目录名猜最新。每次 scope/引用证据/RESULT/文档读取状态变化后重建索引；首次创建不传 replace，刷新显式传 `--replace`。索引不是授权或健康证明。
@@ -211,7 +232,7 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 & 'D:/agents/projects/统一环境/scripts/daily-update/Resume-DailyUpdate.ps1' -IndexPath <当次目录>/resume-index.json -MaxTotalBytes 6000
 ~~~
 
-没有已记录文档状态时省略 `--document-state`。索引绑定 scope、checkpoint、RESULT、证据引用和文档状态哈希。核对证据漂移后显式刷新索引。恢复输出含 `run_status` 和 `checkpoint_conflict`，以及变化项、未完成清单和裁决。按 `run_status` 判断整体结果，按 `checkpoint_conflict` 定位范围与检查点的冲突。
+没有已记录文档状态时省略 `--document-state`。索引绑定 scope、checkpoint、RESULT、证据引用和文档状态哈希。核对证据漂移后显式刷新索引。按 `run_status` 判断整体结果，按 `checkpoint_conflict` 定位范围与检查点的冲突。`unfinished_units` 只列仍在执行或待执行的单位，可能在有失败项时为空。预算只限制输出，先保留裁决和计数。`omitted-budget` 表示裁决未展开，`budget-too-small` 时用 6000 字节重读。`invalid-index-or-receipt` 仍须查输入与绑定，不能靠扩大预算消除。
 
 从第一次查询总手册或技能指引开始，给 `Read-SessionDocument.ps1` 传同一个 `<当次目录>/document-reads.json` 和任务需要的范围（脚本默认 `-MaxRows 20 -MaxValueChars 200`，宽表格行被截断会返回 `status="incomplete"`、`state.recorded=false` 且不建档；读 `host-runbook.md` 传 `-StartLine 1 -MaxRows 80 -MaxValueChars 2000 -MaxTotalBytes 20000`，读 `skill-operations.md` 章节传 `-MaxRows 100 -MaxValueChars 2000 -MaxTotalBytes 30000`，建索引前确认 `status="read"` 且 `StatePath` 已生成）。
 
@@ -232,19 +253,19 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 切换或改名时先用 `schedule_view` 回读 ID、完整引导、时区、下次触发时间与目标会话，再核对原任务开关和原调度进程。`execution-gate` 校验本地配置，不证明后台进程已退出或定时更新已跑完。同类任务状态无法判定时检查 `antigravity.unknown_same_scope` 与 `dsh.unverified_count`；未知不能按停用处理。新会话的起始目录可以与业务目录不同，引导必须先切换目录再加载本项目规则。变更调度使用宿主工具，不直接写运行中的调度存储。
 
-代理端口从现场 loopback（`127.0.0.1`/`::1`）及本机通配（`0.0.0.0`/`::`，兼容 Clash Verge `allow-lan`）LISTENING 与配置取证，并将选中/配置端口置顶保留在窗口内；监听不明确时返回 unknown/ambiguous，不猜端口。此入口不改代理配置；连通性仍用 `pwsh -NoProfile -File D:\Codex\.codex\scripts\Test-LoopbackProxy.ps1 -Proxy $PROXY` 验证真实 HTTP 204（脚本经 `[Console]::Out` 输出 JSON，用 `-File` 捕获 stdout）。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`（`Check` 模式不传仅限 `Restore` 的 `-EvidencePath`）。
+`proxy` 从本机监听、进程、Git 和用户配置取证。日更用 `proxy --verify`，它只向明确选出的回环代理发起受管 `Test-LoopbackProxy.ps1` 检查，首次失败后重新取证一次。`attempts` 保留每次结果。只在进程成功且 `ok=true`、`status=available`、`httpCode=204` 时使用返回的 `proxy`。不改配置，不用历史端口兜底。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`。
 
 ~~~powershell
 python scripts/daily-update/preflight-summary.py module --id workstation-operations
 python scripts/daily-update/preflight-summary.py execution-gate
-python scripts/daily-update/preflight-summary.py proxy
+python scripts/daily-update/preflight-summary.py proxy --verify
 python scripts/daily-update/preflight-summary.py worktree --repo D:/agents/skills-manager/skills --run-directory <当次目录> --started-at <带时区的实际开始时间>
 python scripts/daily-update/preflight-summary.py runtime-command --component npm --expected-version <npm版本>
 ~~~
 
 返回最多 6000 UTF-8 字节，裁剪明示 `omitted_count`。proxy 只显示 loopback 监听、PID/进程名和脱敏配置一致性，不枚举连接；`ok` 表示端口可唯一确定，`three_faces_consistent` 单独表示 Git、User HTTPS_PROXY 与监听是否一致。runtime-command 返回 argv 数组；npm/npx 固定映射到 `--runtime node --aliases npm npx`，与 Node 分开传 expected version。执行仍使用上文 runtime-health 的三 shell 验收，不用该 recipe 声称已完成验收。
 
-`worktree` 输出变更分类计数、代表路径及 `dirty_age_gate_failed`，并自动以 create-only 写入 `skills-worktree.json`，内容与 stdout 完全一致。`skills-worktree.porcelain.z` 保留 Git 的原始 NUL 分隔清单，摘要记录文件 SHA-256。恢复时读取已登记的摘要。同一运行目录的原始清单和摘要均采用首次写入，不覆盖。
+`worktree` 自行独占创建 `skills-worktree.json` 与 `skills-worktree.porcelain.z`。直接执行，勿重定向到这两个文件。前者与 stdout 相同，包含变更计数、代表路径、`dirty_age_gate_failed` 和后者的 SHA-256。遇 `worktree-output-exists` 先核对两份原件及哈希。恢复时复用已验证的摘要，缺件时另建运行目录，保留失败现场。
 
 ## 当日成功结果发布
 
@@ -306,6 +327,8 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 **跨源按需参考**：每轮单独读取 `impeccable/reference/opendesign/source.json`，用其中记录的 `nexu-io/open-design` 正式 tag 和精确 commit 作为实装基线，核对最新正式 tag 对应的提交和 `skills/frontend-design` 全目录差异。退役的是独立命令；即使原来源组只有这一项、未进入 sweep 或 `impeccable` 本身未更新，也要查新，不独立补装。无变化沿用；有变化在 `impeccable` 独立审阅副本内合并参考和许可，经受管更新验收。两条上游基线分别维护，不将 OpenDesign 的提交写成 `impeccable` 的来源检查点。缺少证据、差异不完整或合并冲突时阻塞并报告，不推进基线。
 
+**单文件来源与参考页尾**。`bro` 只在 `mode=update`、`upstream_path=SKILL.md` 且原始来源、账本和单文件布局相符时投影该文件，原中文描述和换行保留。其他文件或本地正文有冲突时仍须停止。`animate` 和 `improve-animations` 仅在各自已映射的上游参考末尾识别精确的官方示例页尾。正文中的旧调用、其他域名和被改写的链接仍须复核。两类特殊来源都在全新本地 Git 目录中一次抓取两个精确提交，保留该次 `FETCH_HEAD`。来源、旧提交与当前载荷不符不得重用收据。
+
 为一个技能在当次证据目录保存配置。`invalid-run-directory` 表示证据目录名不符合时间戳约定。复验用新的 `<yyyyMMdd-HHmmss>-v2` 目录，不用单独的 `v2`，也不覆盖旧收据。
 
 ~~~json
@@ -342,6 +365,16 @@ python -B scripts/daily-update/shared-skill-delivery.py check-menu --preset cord
 ## 共享技能分发
 
 对 guarded wrapper 新安装成功的单个技能使用 `shared-skill-delivery.py`。每次动作都指定同一事务、目标预设和调用策略，写一份新的当次收据。
+
+恢复交付前先查原事务，沿用其实际勾选、调用标志与收据名称。`status` 只读，不传 `--receipt`。
+
+~~~powershell
+python -B scripts/daily-update/shared-skill-delivery.py status --run-directory <原目录> --transaction-manifest <原事务manifest绝对路径> --name <skill> --preset cordis --cwd <原工作区> --model-invocable no --user-invocable yes --like <同源参照>
+~~~
+
+默认收据为 `delivery/<skill>-register.json`、`-deliver.json`、`-verify.json`。下例使用自定义名，查询已有阶段时传 `--register-receipt delivery/<skill>-dsh.json` 和 `--deliver-receipt delivery/<skill>-hosts.json`，自定义复验文件用 `--verify-receipt`。只在返回值正常且 `ok=true` 时按 `next_phase` 继续。登记成功为 `dsh-verified`，下一步 `deliver`。`distributed` 或受管更新的 `activated` 进入 `verify`。`verified` 表示已完成。旧事务已覆盖、回执缺失、疑似已写或校验失败都要先查清现场，不能直接重装。
+
+使用 `individual_commit` 核对单项实装基线，`commit_source=unknown` 表示证明不足。组检查点与个体可不同。用单项实际提交另查完整差异，比较缓存缺键时补查或明确阻塞。新决策在 `source.commit` 保存完整提交号，仅写在审阅说明里的编号不能作为结构化证明。
 
 已有技能更新只用 `verify`。合并退役时指定本次更新的存续技能和原始成功事务；校验器核对激活记录、旧目录退役证明和存续技能哈希，不依赖旧备份仍在。验收存续技能不证明各宿主的旧入口已消失，另按「核对退役来源」检查。
 

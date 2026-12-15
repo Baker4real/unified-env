@@ -67,6 +67,23 @@ class ResumeTests(unittest.TestCase):
         self.assertTrue(value['checkpoint_conflict'])
         self.assertEqual(value['run_status'], 'failed')
 
+    def test_small_output_budget_does_not_invalidate_a_valid_receipt(self):
+        self.assertEqual(self.create().returncode, 0)
+        result = self.resume(budget=1650)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        value = json.loads(result.stdout)
+        self.assertEqual(value['run_status'], 'incomplete')
+        self.assertEqual(value['resume']['unfinished_units'], ['check'])
+        self.assertIn(value['decisions_status'], ('omitted-budget', 'included'))
+        if value['decisions_status'] == 'omitted-budget':
+            self.assertGreater(value['decisions_omitted_rows'], 0)
+            self.assertIsNone(value['decisions'])
+        self.assertLessEqual(len(result.stdout.encode()), 1650)
+        tiny = self.resume(budget=512)
+        self.assertNotEqual(tiny.returncode, 0)
+        self.assertEqual(json.loads(tiny.stdout)['status'], 'budget-too-small')
+        self.assertLessEqual(len(tiny.stdout.encode()), 512)
+
     def test_scope_hash_drift_is_not_silent_empty_success(self):
         self.assertEqual(self.create().returncode, 0)
         with (self.root / 'current/scope-manifest.json').open('a') as handle:
@@ -74,6 +91,7 @@ class ResumeTests(unittest.TestCase):
         result = self.resume()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(json.loads(result.stdout)['ok'])
+        self.assertEqual(json.loads(self.resume(budget=512).stdout)['status'], 'invalid-index-or-receipt')
 
     def test_many_pending_units_preserve_decisions_and_report_omission(self):
         run = self.root / 'current'
