@@ -50,7 +50,10 @@ $summary = [ordered]@{
 }
 if ($status -eq 'refused') {
     $summary.reason = [string]$run.reason
-    if ($summary.reason -eq 'command-too-long') { $summary.detail = [string]$run.detail }
+    $detailProp = $run.PSObject.Properties['detail']
+    if ($null -ne $detailProp -and -not [string]::IsNullOrWhiteSpace([string]$detailProp.Value)) {
+        $summary.detail = [string]$detailProp.Value
+    }
 }
 if ($IncludeOutput) {
     $hasOutput = $summary.outputPath -and (Test-Path -LiteralPath $summary.outputPath -PathType Leaf)

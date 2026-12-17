@@ -28,6 +28,10 @@ if ($mode -eq 'refused') {
     [ordered]@{ result = 'refused'; reason = 'remote-context-assertion-missing'; detail = 'fixture' } | ConvertTo-Json -Compress
     exit 2
 }
+if ($mode -eq 'refused-parse-error') {
+    [ordered]@{ result = 'refused'; reason = 'parse-error'; detail = 'line 49: Missing closing brace' } | ConvertTo-Json -Compress
+    exit 2
+}
 # 与真 helper 相同的命名：-OutputPath 本身是 stdout 文件，<名> 去掉扩展名和末尾 .out。
 $scriptFull = (Resolve-Path -LiteralPath $ScriptPath).ProviderPath
 if ($OutputPath) {
@@ -107,7 +111,10 @@ $staleScript = Join-Path $evidence 'Stale.ps1'
 '1' | Set-Content -LiteralPath $staleScript -Encoding utf8
 [IO.File]::WriteAllText((Join-Path $evidence 'Stale.run.json'), '{"result":"ok","target":"study","exitCode":0}', $utf8)
 $refused = Invoke-Step $entry @('-ScriptPath', $staleScript) @{ FAKE_REMOTE_MODE = 'refused' }
-if ($refused.exitCode -eq 0 -or $refused.summary.status -ne 'refused' -or $refused.summary.reason -ne 'remote-context-assertion-missing') { throw "A helper refusal was hidden by a stale run file: $($refused.stdout)" }
+if ($refused.exitCode -eq 0 -or $refused.summary.status -ne 'refused' -or $refused.summary.reason -ne 'remote-context-assertion-missing' -or $refused.summary.detail -ne 'fixture') { throw "A helper refusal or detail was hidden by a stale run file: $($refused.stdout)" }
+$cases++
+$parseRefused = Invoke-Step $entry @('-ScriptPath', $staleScript) @{ FAKE_REMOTE_MODE = 'refused-parse-error' }
+if ($parseRefused.exitCode -eq 0 -or $parseRefused.summary.status -ne 'refused' -or $parseRefused.summary.reason -ne 'parse-error' -or $parseRefused.summary.detail -ne 'line 49: Missing closing brace') { throw "Parse refusal detail was not surfaced: $($parseRefused.stdout)" }
 $cases++
 
 # -OutputPath 用 .log 等任意扩展名时，输出路径来自 helper 的摘要，而不是由本入口推算。
