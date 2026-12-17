@@ -4,7 +4,7 @@
 读取该目录 AGENTS.md。创建当次证据目录后，用 `Read-SessionDocument.ps1` 按需读取 D:\Codex\.codex\docs\agent-guidance 下 `host-runbook.md` 和 `skill-operations.md` 的相关范围。从第一次读取起使用同一个 `<当次目录>/document-reads.json`，并登记到恢复索引。参数见 `scripts/daily-update/README.md` 的「恢复索引」节。
 
 执行前硬门槛：
-- 本机仅由 DeepSeek Harness 定时执行。先在项目根运行 `python -B scripts/daily-update/preflight-summary.py execution-gate`。仅在退出码为 0、`ok=true` 且 `status="unique-executor"` 时继续。检查失败、无法确认唯一性或发现同类更新仍在运行时立即停止，记录 blocked/duplicate-daily-update 和具体原因，不更新任何组件，不重新创建或启用旧任务。检查范围见 `scripts/daily-update/README.md`「有界导航、唯一执行面、工作树与代理摘要」。
+- 本机仅由 Google Antigravity（sidecar `codex-ecosystem-update`）定时执行。先在项目根运行 `python -B scripts/daily-update/preflight-summary.py execution-gate`。仅在退出码为 0、`ok=true` 且 `status="unique-executor"` 时继续。检查失败、无法确认唯一性或发现同类更新仍在运行时立即停止，记录 blocked/duplicate-daily-update 和具体原因，不更新任何组件，不重新创建或启用旧任务。检查范围见 `scripts/daily-update/README.md`「有界导航、唯一执行面、工作树与代理摘要」。
 - 家里已退役 Grok、ZCode、Kimi Code 和 Kimi 桌面版。跳过这些宿主及其专属组件的盘点、更新和分发，关闭其历史待办。发现残留仅报告，禁止调用 PATH 上的 `agent`，不重装、恢复或重新链接。此限制仅适用于家里，办公室仍按该机实装和原有授权范围执行。
 - 不要弹出本机 GUI 窗口做自动化。必须 GUI / Microsoft Store 人工核对的项只报告，不改 WinHTTP、InstallService 或 Windows Update 配置。
 - 不得输出凭据、令牌、.env、provider URL 或其他敏感配置值。
@@ -33,15 +33,15 @@
 
 DSH 插件独立更新（每轮必查，家里和办公室分别执行）：
 - 开始时在 `required_units` 登记 `home-dsh-plugins`、`office-dsh-plugins`，按 `scripts/daily-update/README.md` 的「DSH 插件清单」绑定本轮两份检查证据。清单不完整或还有待验收项时保留失败结果，不发布成功报告。
-- 先读第 3 条指定的 DSH 安装指引。按设备核对实际宿主版本、desktop profile 的依赖、启用清单、锁文件与补丁。家里用 `plugin_manager.list_bundles`（`summary: true`，读到 `nextOffset` 为空）交叉核对，办公室按上述远端规则使用该机受管入口。按设备、profile 和包名去重，覆盖所有已安装插件，包括禁用、未运行、无随附 Skill 和本轮 Skill 无变化的包。排除未安装的市场条目；内置项随宿主维护，不借此升级 DSH 本体。
-- npm 包按安装指引查询同源最新稳定版，核对宿主及 peer 兼容性。符合第 2、3、6 条的更高版本逐包串行自动升级，固定精确版本，保留配置和启停状态。写前记录原版号、启停、配置备份及可恢复的旧包；先确认有安全回滚路径再替换。家里通过 `plugin_manager` 操作，办公室仅在该机满足官方 CLI 的离线安装条件时写入。不得为升级启动、关闭或重启宿主、临时启用禁用项、授予版本豁免或代批构建脚本。条件不满足时保留原状并报告。
+- 先读第 3 条指定的 DSH 安装指引。按设备核对实际宿主版本、desktop profile 的依赖、启用清单、锁文件与补丁。执行宿主具备 DSH `plugin_manager` 时用 `plugin_manager.list_bundles`（`summary: true`，读到 `nextOffset` 为空）交叉核对；非 DSH 宿主（如 Antigravity）按安装指引核对 profile 清单、锁文件、兼容预检与 `peers check`；办公室按上述远端规则使用该机受管入口。按设备、profile 和包名去重，覆盖所有已安装插件，包括禁用、未运行、无随附 Skill 和本轮 Skill 无变化的包。排除未安装的市场条目；内置项随宿主维护，不借此升级 DSH 本体。
+- npm 包按安装指引查询同源最新稳定版，核对宿主及 peer 兼容性。符合第 2、3、6 条的更高版本逐包串行自动升级，固定精确版本，保留配置和启停状态。写前记录原版号、启停、配置备份及可恢复的旧包；先确认有安全回滚路径再替换。具备 DSH `plugin_manager` 时通过 `plugin_manager` 操作；无在线管理器入口（如由 Antigravity 调度或经 SSH 操作办公室）时，仅在目标机 DSH 未运行且满足官方 CLI 离线安装条件时写入。不得为升级启动、关闭或重启宿主、临时启用禁用项、授予版本豁免或代批构建脚本。条件不满足时保留原状并报告。
 - 本地链接包核对原来源、链接、版本和兼容性，自建项只验完整性与依赖，不用同名 npm 包替换。原版优先：本地增强仅在不限制原版能力时保留。不要重放已撤下的 GenUI 提示词、默认全文裁剪或校验改写、Better Sidebar 错误边界补丁、图像工作台自动导入；保留可选的分段读取和 Magpie 独立网关。其他补丁按安装指引预检，无法证明不干扰原版或无法安全迁移时停止该项并报告，不擅自覆盖或丢弃本地修改。
 - 更新后复核实装版本和启停状态，运行宿主自带 pnpm 的 `peers check`。已启用项核对 Config、适用的 Host 激活与 Client 加载及最小功能；禁用项核对版本且仍禁用，不为验收而开启。安装失败按第 6 条回滚；需重启或缺少运行态证据时标为待验收，不算成功。分设备登记插件清单和逐包检查点，在 `RESULT.md` 的「DSH 插件」单列应查、已查、已更新、未查清数量及旧版、目标版、实装版、验证、阻塞与回滚结果。与 Skill 配套组件重复的只计一次，未完成项下轮复查。
 
 生图工作台（上节的专用更新路径，优先于通用 npm 和本地链接处理）：
 1. 对实装 `dsh-gpt-image-playground` 的每台设备，分别跟踪 npm 适配器与 `CookSleep/gpt_image_playground` 的 Web 稳定版，不要求两者同时更新。排除独立的 `-magpie` 网关。核对当前安装目录 `ACTIVE` 和清单的 `version`、`dsh.upstream.version`；另按安装指引查 npm，执行 `gh api repos/CookSleep/gpt_image_playground/releases/latest` 核对非 draft、非 prerelease 的 `vX.Y.Z`，解析同仓库 tag 至精确 commit，确认签名和来源。以下 `WB` 是 `D:/agents/projects/dsh-plugins/scripts/workbench-release.mjs`。执行 `node WB plan ACTIVE Web稳定版 npm稳定版`（均去掉 v），分别核对 `action` 和 `adapterAction`，即使插件是 link 也不得跳过。未审核的适配器指纹须人工复核，不能改白名单绕过；独立检查 Web 仍须继续。分别报告适配器和 Web 的已装、最新及验收结果。
 2. 任一有更新，按上节保留回滚点。选用已核验的原始 npm 包（本机 `D:/Codex/tools/dsh-workbench/adapters/<适配器版本>/package`，新包先核验精确来源与完整性，隔离解包，禁安装脚本）。在全新 D 盘暂存目录 `SRC` 从 `https://github.com/CookSleep/gpt_image_playground.git` 检出对应正式标签，不使用 main 或桌面安装包；先核对提交、锁文件、构建脚本及干净环境，无 VITE/TAURI 预设覆盖。按上游执行 `npm ci --ignore-scripts --no-audit --no-fund`、`npm run build --ignore-scripts` 和 `npm test --ignore-scripts`。通过后执行 `node WB stage ACTIVE 原始适配器目录 SRC 核验的提交SHA 新版本目录`。目标为 `D:/Codex/tools/dsh-workbench/releases/<适配器版本>-web-<Web版本>` 下的独立发布目录，禁止覆盖旧目录。适配器有不兼容变更时单列阻塞，Web 仍有新版则用当前已验证的原始适配器构建；不降级任何一层，不恢复界面裁剪或自动导入。
-3. 切换前执行 `node WB verify 新版本目录`、DSH 兼容检查和部署预检，确认旧版恢复目标、当前启停和配置不变且无在途生图，无法安全切换则待办。通过上节管理入口切换到新版本目录（家里用 `plugin_manager` 移除原包再安装绝对路径，恢复原启停；办公室仅按办公室规则，在本机完成构建后经受管传输校验哈希并按该机实际路径安装）。保留原应用地址、代理、Magpie 和用户数据。启用项用 `node WB verify 新版本目录 http://127.0.0.1:现场端口` 检验实际服务版本、路由和全部资源哈希，再核对 Host 和 Client；禁用项只验磁盘和禁用状态。失败经同一入口恢复原精确 npm 包或先前版本目录并复验。缺少工具、原包、证明或远端安全条件时保持原状并报告，不切回普通 npm 更新流程覆盖独立版。
+3. 切换前执行 `node WB verify 新版本目录`、DSH 兼容检查和部署预检，确认旧版恢复目标、当前启停和配置不变且无在途生图，无法安全切换则待办。通过上节管理入口切换到新版本目录（家里具备 DSH `plugin_manager` 时移除原包再安装绝对路径并恢复原启停，无在线管理器入口且 DSH 未运行时走官方 CLI 离线安装，DSH 运行中则保留待办不强停宿主；办公室仅按办公室规则，在本机完成构建后经受管传输校验哈希并按该机实际路径安装）。保留原应用地址、代理、Magpie 和用户数据。启用项用 `node WB verify 新版本目录 http://127.0.0.1:现场端口` 检验实际服务版本、路由和全部资源哈希，再核对 Host 和 Client；禁用项只验磁盘和禁用状态。失败经同一入口恢复原精确 npm 包或先前版本目录并复验。缺少工具、原包、证明或远端安全条件时保持原状并报告，不切回普通 npm 更新流程覆盖独立版。
 
 执行要求：
 1. 按上述范围核对各宿主配置、插件清单、MCP 配置、来源记录、已装版本与本地补丁，只投影非敏感字段。Codex 另查 `D:\Codex\.codex\config.toml`、CLI 入口 `D:\Codex\tools\bin\codex.exe` 与 `D:\Codex\tools\npm-global\codex.cmd`；GitHub CLI 查 `D:\Codex\tools\gh\bin\gh.exe` 与 `D:\Codex\tools\bin\gh.exe` 硬链接，升级后用 `D:\Codex\.codex\hooks\codex-github-cli-guard.ps1 -Json -CheckAuth -Strict` 验收；Serena 与 Agent Reach 查 `uv tool list` 和 `D:\Codex\tools\uv\tools\`。上游 sweep、ledger TSV、MCP smoke 使用 `scripts/daily-update/` 下的受管脚本，不在证据目录重写。sweep 传入上次 `lsremote-results.tsv` 做差分；差分仅供定位变化，`sweep-exclude.txt` 只排除不适用的探测方式，非 GitHub 来源须经各自渠道核实。命令：

@@ -153,29 +153,52 @@ class PreflightSummaryTests(unittest.TestCase):
         self.assertTrue(result.stdout.endswith(b'\n'))
         self.assertNotIn(b'\r\n', result.stdout)
 
-    def test_execution_gate_verifies_unique_dsh_executor_and_blocks_duplicates(self):
+    def test_execution_gate_verifies_unique_antigravity_executor_and_blocks_duplicates(self):
         temp_root = 'D:/Codex/temp' if os.name == 'nt' else None
         with tempfile.TemporaryDirectory(dir=temp_root) as scratch:
             root = pathlib.Path(scratch)
             home = root / 'home'
             sc_dir = home / '.gemini/config/sidecars/codex-ecosystem-update'
             sc_dir.mkdir(parents=True)
-            (sc_dir / 'sidecar.json').write_text('{"builtin":"schedule","display_name":"隔天更新"}\n', encoding='utf-8')
+            valid_sidecar = {
+                'builtin': 'schedule',
+                'display_name': '隔天更新',
+                'args': [
+                    'CRON_TZ=Asia/Shanghai 0 2 * * 2,4,6',
+                    'agentapi',
+                    'new-conversation',
+                    '--',
+                    '执行「更新全部 Skills 及相关组件」，读取 D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md 全文。',
+                ],
+                'agent_permissions': {
+                    'workspace_uris': ['file:///d%3A/agents/projects/unified'],
+                    'access_grants': ['command(pwsh)', 'command(python)'],
+                },
+            }
+
+            def write_sidecar(payload):
+                (sc_dir / 'sidecar.json').write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
+
+            write_sidecar(valid_sidecar)
             unrelated = home / '.gemini/config/sidecars/daily-inbox-digest'
             unrelated.mkdir(parents=True)
             (unrelated / 'sidecar.json').write_text('{"builtin":"schedule","display_name":"Daily Inbox"}\n', encoding='utf-8')
             cfg_path = home / '.gemini/config/config.json'
+            valid_resolved = {
+                'workspaceUris': ['file:///d%3A/agents/projects/unified'],
+                'accessGrants': ['command(python)', 'command(pwsh)'],
+            }
             cfg_path.write_text(json.dumps({
                 'sidecars': {
-                    'codex-ecosystem-update': {'enabled': False},
+                    'codex-ecosystem-update': {'enabled': True, 'resolvedPermissions': valid_resolved},
                     'daily-inbox-digest': {'enabled': True},
                 }
             }), encoding='utf-8')
 
             dsh_sched = home / '.dsh/storages/schedule.json'
             dsh_sched.parent.mkdir(parents=True)
-            task_id = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
-            active = {'status': 'active', 'target': {'kind': 'new'}, 'record': {
+            task_id = summary.PAUSED_DSH_SCHEDULE
+            paused_task = {'status': 'paused', 'target': {'kind': 'new'}, 'record': {
                 'id': task_id, 'kind': 'rrule', 'title': '更新全部 Skills 及相关组件',
                 'prompt': '读取 D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md 全文',
             }}
@@ -186,7 +209,7 @@ class PreflightSummaryTests(unittest.TestCase):
                     'unit': {'name': 'schedule', 'version': 2}, 'tables': {'tasks': tasks},
                 }), encoding='utf-8')
 
-            write_tasks({task_id: active, 'inbox': unrelated_task})
+            write_tasks({task_id: paused_task, 'inbox': unrelated_task})
 
             codex_home = root / 'codex'
             (codex_home / 'sqlite').mkdir(parents=True)
@@ -238,22 +261,40 @@ class PreflightSummaryTests(unittest.TestCase):
             report = json.loads(cli.stdout)
             self.assertTrue(report['ok'])
             self.assertEqual(report['status'], 'unique-executor')
+            self.assertEqual(report['executor'], 'antigravity')
             self.assertEqual(report['antigravity']['duplicate_enabled'], [])
+            self.assertIs(report['antigravity']['enabled'], True)
+            self.assertIs(report['antigravity']['executor_valid'], True)
+            self.assertIs(report['antigravity']['permissions_synced'], True)
+            self.assertEqual(report['antigravity']['missing_grant_count'], 0)
             self.assertNotIn('zcode', report)
+            self.assertEqual(report['dsh']['active_same_scope_count'], 0)
+            self.assertEqual(report['dsh']['paused_task_id'], task_id)
+            self.assertEqual(report['dsh']['paused_task_status'], 'paused')
 
-            self.assertIs(report['antigravity']['enabled'], False)
-            self.assertEqual(report['dsh']['active_same_scope_count'], 1)
-            self.assertEqual(report['dsh']['executor_id'], task_id)
-
-            def assert_blocked(cursor_state='Disabled'):
-                result = summary.execution_gate_summary(
+            def run_gate(cursor_state='Disabled'):
+                return summary.execution_gate_summary(
                     home / '.gemini/config/sidecars', cfg_path, dsh_sched,
                     codex_home / 'sqlite/codex.db', codex_home / 'automations/codex/automation.toml',
                     cursor_state,
                 )
+
+            def assert_blocked(cursor_state='Disabled'):
+                result = run_gate(cursor_state)
                 self.assertFalse(result['ok'])
                 self.assertEqual(result['status'], 'duplicate-daily-update')
 
+            for ok_case, tasks in {
+                'empty dsh tasks': {},
+                'ended dsh task': {task_id: dict(paused_task, status='ended')},
+            }.items():
+                with self.subTest(ok_case=ok_case):
+                    write_tasks(tasks)
+                    res = run_gate()
+                    self.assertTrue(res['ok'])
+                    self.assertEqual(res['status'], 'unique-executor')
+
+            write_tasks({task_id: paused_task, 'inbox': unrelated_task})
             assert_blocked('Ready')
             assert_blocked('UNKNOWN')
             toml = codex_home / 'automations/codex/automation.toml'
@@ -261,33 +302,52 @@ class PreflightSummaryTests(unittest.TestCase):
             assert_blocked()
             toml.write_text('id = "codex"\nstatus = "PAUSED"\n', encoding='utf-8')
             for case, tasks in {
-                'missing': {},
-                'paused': {task_id: dict(active, status='paused')},
-                'other id': {'other': active},
-                'wrong prompt': {task_id: dict(active, record=dict(active['record'], prompt='other'))},
-                'wrong target': {task_id: dict(active, target={'kind': 'this_session'})},
-                'legacy': {task_id: active, summary.RETIRED_DSH_SCHEDULE: unrelated_task},
-                'duplicate': {task_id: active, 'clone': dict(active, record={'title': '隔天更新'})},
-                'renamed duplicate': {task_id: active, 'clone': dict(active, record={'title': active['record']['title']})},
-                'unknown clone status': {task_id: active, 'clone': {'record': {'title': '隔天更新'}}},
-                'invalid active record': {task_id: active, 'clone': {'status': 'active', 'record': None}},
+                'active paused id': {task_id: dict(paused_task, status='active')},
+                'unknown status paused id': {task_id: {'record': paused_task['record']}},
+                'legacy present': {task_id: paused_task, summary.RETIRED_DSH_SCHEDULE: unrelated_task},
+                'active duplicate': {task_id: paused_task, 'clone': {'status': 'active', 'record': {'title': '隔天更新'}}},
+                'active renamed duplicate': {task_id: paused_task, 'clone': {'status': 'active', 'record': {'title': paused_task['record']['title']}}},
+                'unknown clone status': {task_id: paused_task, 'clone': {'record': {'title': '隔天更新'}}},
+                'invalid record': {task_id: paused_task, 'clone': {'status': 'paused', 'record': None}},
             }.items():
-                with self.subTest(case=case):
+                with self.subTest(dsh_case=case):
                     write_tasks(tasks)
                     assert_blocked()
 
-            write_tasks({task_id: active})
-            for state in ({'enabled': True}, {'enabled': 'false'}, {}):
-                with self.subTest(antigravity=state):
+            write_tasks({task_id: paused_task})
+            for state in (
+                {'enabled': False, 'resolvedPermissions': valid_resolved},
+                {'enabled': 'true', 'resolvedPermissions': valid_resolved},
+                {},
+                {'enabled': True},
+                {'enabled': True, 'resolvedPermissions': {'workspaceUris': [], 'accessGrants': ['command(pwsh)', 'command(python)']}},
+                {'enabled': True, 'resolvedPermissions': {'workspaceUris': ['file:///d%3A/agents/projects/unified'], 'accessGrants': ['command(pwsh)']}},
+            ):
+                with self.subTest(antigravity_state=state):
                     cfg_path.write_text(json.dumps({'sidecars': {summary.KNOWN_AGY_SIDECAR: state}}), encoding='utf-8')
                     assert_blocked()
             cfg_path.write_text(json.dumps({'sidecars': {
-                summary.KNOWN_AGY_SIDECAR: {'enabled': False}, unrelated.name: {'enabled': True},
+                summary.KNOWN_AGY_SIDECAR: {'enabled': True, 'resolvedPermissions': valid_resolved},
+            }}), encoding='utf-8')
+            for bad_case, bad_sc in {
+                'wrong builtin': dict(valid_sidecar, builtin='command'),
+                'wrong prompt': dict(valid_sidecar, args=[*valid_sidecar['args'][:-1], 'other']),
+                'multiline prompt': dict(valid_sidecar, args=[*valid_sidecar['args'][:-1], valid_sidecar['args'][-1] + '\nline2']),
+                'missing separator': dict(valid_sidecar, args=['CRON_TZ=Asia/Shanghai 0 2 * * 2,4,6', 'agentapi', 'new-conversation', valid_sidecar['args'][-1]]),
+            }.items():
+                with self.subTest(sidecar_case=bad_case):
+                    write_sidecar(bad_sc)
+                    assert_blocked()
+            write_sidecar(valid_sidecar)
+            cfg_path.write_text(json.dumps({'sidecars': {
+                summary.KNOWN_AGY_SIDECAR: {'enabled': True, 'resolvedPermissions': valid_resolved},
+                unrelated.name: {'enabled': True},
             }}), encoding='utf-8')
             (unrelated / 'sidecar.json').write_text('{"display_name":"更新 Codex 生态组件"}', encoding='utf-8')
             assert_blocked()
             cfg_path.write_text(json.dumps({'sidecars': {
-                summary.KNOWN_AGY_SIDECAR: {'enabled': False}, unrelated.name: {},
+                summary.KNOWN_AGY_SIDECAR: {'enabled': True, 'resolvedPermissions': valid_resolved},
+                unrelated.name: {},
             }}), encoding='utf-8')
             assert_blocked()
 

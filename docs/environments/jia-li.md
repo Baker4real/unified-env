@@ -169,9 +169,9 @@ intent: 记录家里设备的受控环境事实与差异
 - 2026-07-24 22:07 的当前验收先发现 `config` 单项 drift，随后通过 reconciler Repair 恢复；首轮 Repair 为 `ok=true`、`changed=true`、`driftCount=0`，证据位于 `D:\agents\run-evidence\host-hook-remediation\20260724T140626.793Z-c015fdca`。第二轮 Repair 为 `changed=false`，最终只读 Check 为 `ok=true`、`changed=false`、`driftCount=0`，8 项检查全部通过。后续操作前仍须重新运行 Check，不能把本条快照当作永久状态。
 - 只有 reconciler 可以修复受管 Serena section 与 hook registration；不得依据历史 evidence 或本文手工重建它们，也不得手工写入 `approval_policy` 或 `sandbox_mode`。若 Repair 结果的 `registrationProjection` 出现 `restartRequired=true`，完整退出并重启 Codex 应用后再做运行时验收。
 
-## Codex 生态组件更新（2026-12-12）
+## Codex 生态组件更新（2026-12-17）
 
-- 2026-12-12 按用户要求改由 DeepSeek Harness「更新全部 Skills 及相关组件」（`schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770`）独立调度，沿用每周二、四、六 02:00（Asia/Shanghai）。同一任务分别检查家里和办公室各宿主的 Skill 和配套组件，在各自设备上自动安装并验证符合条件的稳定更新。Google Antigravity「隔天更新」`codex-ecosystem-update` 保留定义、关闭开关，旧调度进程已退出。备份和核验记录见 `D:\agents\run-evidence\env-governance\20261212-dsh-takeover\`。
+- 2026-12-17 按用户要求迁回 Google Antigravity「隔天更新」（sidecar `codex-ecosystem-update`）独立调度，沿用每周二、四、六 02:00（Asia/Shanghai），完整迁移原 DSH 任务的双机（家里和办公室）与 DSH 插件独立更新描述；DeepSeek Harness「更新全部 Skills 及相关组件」（`schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770`）改为暂停，保留定义供回滚。备份和核验记录见 `D:\agents\run-evidence\env-governance\20261217-antigravity-takeover\`（2026-12-12 切至 DSH 的历史记录留在 `D:\agents\run-evidence\env-governance\20261212-dsh-takeover\`）。
 - 新会话按提示词真源 `D:\agents\projects\统一环境\docs\automation\daily-update-prompt.md` 在 `D:\agents\projects\统一环境` 执行更新并加载该项目规则。Codex Desktop 自动化 `codex` 保持 `PAUSED`，ZCode 的 `每日更新` 已从实时数据库删除，Windows 任务 `Cursor Daily Codex Ecosystem Update` 继续保持 Disabled。
 - 2026-11-09 执行面裁决前的阻塞证据：`D:\agents\run-evidence\daily-codex-ecosystem-update\20261109-211825\RESULT.md`；旧 Codex 接管迁移证据：`D:\agents\run-evidence\daily-update-scheduler-migration\20261011-codex-takeover\verification.json`。
 - 调度、证据入口和授权边界以 `D:\Codex\.codex\docs\agent-guidance\host-runbook.md` 的「Daily Codex Ecosystem Update」为准。

@@ -162,20 +162,52 @@ def runtime_recipe(component, expected):
 
 KNOWN_AGY_SIDECAR = 'codex-ecosystem-update'
 RETIRED_DSH_SCHEDULE = 'schedule-2a8292b0-5876-4d7c-a20a-080f98e18eab'
-ACTIVE_DSH_SCHEDULE = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
+PAUSED_DSH_SCHEDULE = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
+CANONICAL_PROMPT_PATH = 'D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md'
 KNOWN_CURSOR_TASK = 'Cursor Daily Codex Ecosystem Update'
 DAILY_UPDATE_SCOPE_RE = re.compile(
     r'daily-update-prompt\.md|daily-codex-ecosystem-update|隔天更新|更新 Codex 生态组件|更新全部\s*Skills\s*及相关组件', re.I)
 
 
-def is_update_executor(entry):
-    record = entry.get('record')
-    target = entry.get('target')
-    return (entry.get('status') == 'active'
-            and isinstance(target, dict) and target.get('kind') == 'new'
-            and isinstance(record, dict) and record.get('id') == ACTIVE_DSH_SCHEDULE
-            and record.get('kind') == 'rrule' and isinstance(record.get('prompt'), str)
-            and 'D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md' in record['prompt'])
+def is_antigravity_executor(sidecar_doc):
+    if not isinstance(sidecar_doc, dict) or sidecar_doc.get('builtin') != 'schedule':
+        return False
+    args = sidecar_doc.get('args')
+    if not isinstance(args, list) or len(args) < 5 or not all(isinstance(x, str) for x in args):
+        return False
+    if not args[0].strip() or 'agentapi' not in args[1:-2] or 'new-conversation' not in args[1:-1]:
+        return False
+    if '--' not in args[2:-1]:
+        return False
+    sep_idx = args.index('--')
+    if sep_idx != len(args) - 2:
+        return False
+    prompt = args[-1]
+    return bool(prompt.strip()) and '\n' not in prompt and '\r' not in prompt and CANONICAL_PROMPT_PATH in prompt
+
+
+def antigravity_permissions_synced(sidecar_doc, own_state):
+    perms = sidecar_doc.get('agent_permissions') if isinstance(sidecar_doc, dict) else None
+    if not isinstance(perms, dict):
+        return True, 0, 0
+    def_ws = perms.get('workspace_uris')
+    def_grants = perms.get('access_grants')
+    if def_ws is None and def_grants is None:
+        return True, 0, 0
+    if def_ws is not None and (not isinstance(def_ws, list) or not all(isinstance(x, str) for x in def_ws)):
+        return False, -1, 0
+    if def_grants is not None and (not isinstance(def_grants, list) or not all(isinstance(x, str) for x in def_grants)):
+        return False, 0, -1
+    resolved = own_state.get('resolvedPermissions') if isinstance(own_state, dict) else None
+    if not isinstance(resolved, dict):
+        return False, len(def_ws or ()), len(def_grants or ())
+    res_ws = resolved.get('workspaceUris') or []
+    res_grants = resolved.get('accessGrants') or []
+    if not isinstance(res_ws, list) or not isinstance(res_grants, list):
+        return False, len(def_ws or ()), len(def_grants or ())
+    missing_ws = sum(1 for item in (def_ws or ()) if item not in res_ws)
+    missing_grants = sum(1 for item in (def_grants or ()) if item not in res_grants)
+    return (missing_ws == 0 and missing_grants == 0), missing_ws, missing_grants
 
 
 def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_path,
@@ -184,10 +216,22 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
     sc_file = sidecars_dir / KNOWN_AGY_SIDECAR / 'sidecar.json'
     sc_exists = sc_file.is_file()
     sc_sha = hashlib.sha256(sc_file.read_bytes()).hexdigest() if sc_exists else None
+    sc_doc = None
+    agy_executor_valid = False
+    if sc_exists:
+        try:
+            sc_doc = json.loads(sc_file.read_text(encoding='utf-8'))
+            agy_executor_valid = is_antigravity_executor(sc_doc)
+        except (OSError, ValueError):
+            sc_doc = None
+            agy_executor_valid = False
     cfg = json.loads(pathlib.Path(antigravity_config_path).read_text(encoding='utf-8')) if pathlib.Path(antigravity_config_path).is_file() else {}
     sc_states = cfg.get('sidecars') if isinstance(cfg, dict) and isinstance(cfg.get('sidecars'), dict) else {}
     own_state = sc_states.get(KNOWN_AGY_SIDECAR) if isinstance(sc_states.get(KNOWN_AGY_SIDECAR), dict) else {}
     agy_enabled = own_state.get('enabled') if isinstance(own_state.get('enabled'), bool) else None
+    agy_perms_synced, missing_ws_count, missing_grant_count = (
+        antigravity_permissions_synced(sc_doc, own_state) if agy_executor_valid else (False, 0, 0)
+    )
     duplicate_agy = []
     unknown_agy = []
     if sidecars_dir.is_dir():
@@ -203,7 +247,8 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
                 duplicate_agy.append(child.name)
             elif enabled is not False:
                 unknown_agy.append(child.name)
-    agy_ok = sc_exists and agy_enabled is False and not duplicate_agy and not unknown_agy
+    agy_ok = (sc_exists and agy_executor_valid and agy_enabled is True
+              and agy_perms_synced and not duplicate_agy and not unknown_agy)
 
     dsh_tasks = {}
     if pathlib.Path(dsh_schedule_path).is_file():
@@ -215,8 +260,8 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
             raise ValueError('missing schedule tasks')
         dsh_tasks = tables['tasks']
     dsh_known_deleted = RETIRED_DSH_SCHEDULE not in dsh_tasks
-    executor = dsh_tasks.get(ACTIVE_DSH_SCHEDULE)
-    executor_active = isinstance(executor, dict) and is_update_executor(executor)
+    paused_entry = dsh_tasks.get(PAUSED_DSH_SCHEDULE)
+    paused_task_status = str(paused_entry.get('status') or 'UNKNOWN') if isinstance(paused_entry, dict) else 'ABSENT'
     dsh_same_scope_active = 0
     dsh_unknown = 0
     for tid, entry in dsh_tasks.items():
@@ -224,12 +269,12 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
             dsh_unknown += 1
             continue
         blob = json.dumps(entry['record'], ensure_ascii=False)
-        if tid in (RETIRED_DSH_SCHEDULE, ACTIVE_DSH_SCHEDULE) or DAILY_UPDATE_SCOPE_RE.search(blob):
+        if tid in (RETIRED_DSH_SCHEDULE, PAUSED_DSH_SCHEDULE) or DAILY_UPDATE_SCOPE_RE.search(blob):
             if entry.get('status') == 'active':
                 dsh_same_scope_active += 1
             elif entry.get('status') not in ('paused', 'ended'):
                 dsh_unknown += 1
-    dsh_ok = dsh_known_deleted and executor_active and dsh_same_scope_active == 1 and not dsh_unknown
+    dsh_ok = dsh_known_deleted and dsh_same_scope_active == 0 and not dsh_unknown
 
     codex_live_status = 'ABSENT'
     codex_other_enabled = 0
@@ -262,10 +307,15 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
     return dict(
         ok=overall_ok,
         status='unique-executor' if overall_ok else 'duplicate-daily-update',
-        antigravity=dict(sidecar_id=KNOWN_AGY_SIDECAR, sidecar_present=sc_exists, enabled=agy_enabled,
+        executor='antigravity',
+        antigravity=dict(sidecar_id=KNOWN_AGY_SIDECAR, sidecar_present=sc_exists,
+                         executor_valid=agy_executor_valid, enabled=agy_enabled,
+                         permissions_synced=agy_perms_synced,
+                         missing_workspace_count=missing_ws_count,
+                         missing_grant_count=missing_grant_count,
                          sidecar_sha256=sc_sha, duplicate_enabled=duplicate_agy, unknown_same_scope=unknown_agy),
         dsh=dict(task_count=len(dsh_tasks), known_task_deleted=dsh_known_deleted,
-                 executor_id=ACTIVE_DSH_SCHEDULE, executor_active=executor_active,
+                 paused_task_id=PAUSED_DSH_SCHEDULE, paused_task_status=paused_task_status,
                  active_same_scope_count=dsh_same_scope_active, unverified_count=dsh_unknown),
         codex_desktop=dict(live_status=codex_live_status, toml_status=codex_toml_status, other_enabled=codex_other_enabled),
         windows=dict(known_task=KNOWN_CURSOR_TASK, known_state=norm_cursor, matching_enabled=windows_enabled),

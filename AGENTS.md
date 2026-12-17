@@ -24,4 +24,4 @@
 
 ## 完成标准
 
-只有以下结果全部可证明时才报告完成：任务范围和授权未扩大；相关模块 ownership 与边界校验通过；目标成功路径及适用的失败路径已验证；写操作有前后状态和回滚证据；`git diff --check` 通过。未执行的 live 验收必须明确列为未验证，不得用 fixture、历史报告或进程存活代替。
+只有以下结果全部可证明时才报告完成：任务范围和授权未扩大；相关模块 ownership 与边界校验（`node scripts/Validate-ModuleBoundaries.cjs`，详见 `modules/README.md`「校验」）通过；目标成功路径及适用的失败路径已验证；写操作有前后状态和回滚证据；`git diff --check` 通过。未执行的 live 验收必须明确列为未验证，不得用 fixture、历史报告或进程存活代替。

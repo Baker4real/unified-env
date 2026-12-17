@@ -247,11 +247,11 @@ python scripts/daily-update/daily-update-resume.py index --run-directory <当次
 
 开始日更时只投影目标模块，不全文读取 manifest。`execution-gate` 只读核验以下条件，只有 `ok=true` 且 `status="unique-executor"` 才继续：
 
-- DSH `schedule.json` 中 `ACTIVE_DSH_SCHEDULE` 是唯一活动的同类任务，每次新建会话并引用受管提示词；`RETIRED_DSH_SCHEDULE` 已删除。两项 ID 定义在 `preflight-summary.py`，重建调度时须核实新 ID 并同步检查和测试。
-- Antigravity 的 `codex-ecosystem-update` 定义保留，`~/.gemini/config/config.json` 中该项 `enabled` 明确为 `false`，无其他已启用的同类 sidecar。
+- Antigravity 的 `codex-ecosystem-update` 定义有效（`"builtin": "schedule"`、单行 `args` 引导引用受管提示词），`~/.gemini/config/config.json` 中该项 `enabled` 明确为 `true` 且 `resolvedPermissions` 覆盖定义中的全部工作区与权限项，无其他已启用或状态不明的同类 sidecar。
+- DSH `schedule.json` 中 `PAUSED_DSH_SCHEDULE` 及所有同类任务均非 `active`（处于 `paused` / `ended` 或已移除，`active_same_scope_count == 0`、`unverified_count == 0`），`RETIRED_DSH_SCHEDULE` 已删除。两项 ID 定义在 `preflight-summary.py`，重建调度时须核实新 ID 并同步检查和测试。
 - Codex 数据库与 TOML 为 `PAUSED` 或已移除，Windows 计划任务 `Cursor Daily Codex Ecosystem Update` 为 `Disabled` 或已移除。
 
-切换或改名时先用 `schedule_view` 回读 ID、完整引导、时区、下次触发时间与目标会话，再核对原任务开关和原调度进程。`execution-gate` 校验本地配置，不证明后台进程已退出或定时更新已跑完。同类任务状态无法判定时检查 `antigravity.unknown_same_scope` 与 `dsh.unverified_count`；未知不能按停用处理。新会话的起始目录可以与业务目录不同，引导必须先切换目录再加载本项目规则。变更调度使用宿主工具，不直接写运行中的调度存储。
+切换或改名时分开核对定义、开关、调度运行态与到期投递。`execution-gate` 校验本地配置与权限同步，不证明调度器已实际启动（见宿主 `~/.gemini/antigravity/sidecar_data/<id>/logs/sidecar.log`）、旧宿主定时器已退出或定时更新已跑完。同类任务状态无法判定时检查 `antigravity.unknown_same_scope` 与 `dsh.unverified_count`；未知不能按停用处理。变更调度遵循各宿主工具/UI 边界：不在运行中的 DSH 进程存活时直接改写其 `schedule.json`，不绕过 Antigravity Automations 面板直接篡改 `enabled`。
 
 `proxy` 从本机监听、进程、Git 和用户配置取证。日更用 `proxy --verify`，它只向明确选出的回环代理发起受管 `Test-LoopbackProxy.ps1` 检查，首次失败后重新取证一次。`attempts` 保留每次结果。只在进程成功且 `ok=true`、`status=available`、`httpCode=204` 时使用返回的 `proxy`。不改配置，不用历史端口兜底。宿主 hooks 对账使用 `pwsh -NoProfile -File scripts/Invoke-CodexHostHookReconciliation.ps1 -Mode Check -Json`。
 
