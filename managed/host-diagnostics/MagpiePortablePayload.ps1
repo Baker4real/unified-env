@@ -82,10 +82,19 @@ try {
         $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner
         if ($owner.ReturnValue -eq 0 -and ($owner.Domain+'\'+$owner.User) -ieq $Request.interactiveUser) { $_ }
     })
-    if ($explorers.Count -ne 1) { throw 'Expected exactly one Explorer for the interactive user' }
+    if ($explorers.Count -lt 1) { throw 'Expected at least one Explorer for the interactive user' }
+    $explorerSessions = @($explorers | Select-Object -ExpandProperty SessionId -Unique)
+    if ($explorerSessions.Count -ne 1) { throw 'Expected interactive Explorer processes to share one session' }
     $explorer = $explorers[0]
-    $ownerSid = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid
-    if ($ownerSid.ReturnValue -ne 0 -or $ownerSid.Sid -notmatch '^S-1-5-[0-9-]+$') { throw 'Cannot resolve interactive user SID' }
+    $explorerSids = @(foreach ($exp in $explorers) {
+        $sidRes = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid
+        if ($sidRes.ReturnValue -ne 0 -or $sidRes.Sid -notmatch '^S-1-5-[0-9-]+$') { throw 'Cannot resolve interactive user SID' }
+        $sidRes.Sid
+    })
+    $uniqueSids = @($explorerSids | Select-Object -Unique)
+    if ($uniqueSids.Count -ne 1) { throw 'Interactive Explorer owner SIDs conflict' }
+    $ownerSid = [pscustomobject]@{ ReturnValue = 0; Sid = $uniqueSids[0] }
+    $explorerPids = @($explorers | ForEach-Object { [int]$_.ProcessId })
     $profiles = @(Get-CimInstance Win32_UserProfile -Filter "SID='$($ownerSid.Sid)'")
     if ($profiles.Count -ne 1 -or -not $profiles[0].LocalPath) { throw 'Cannot resolve interactive user profile' }
     $key = Get-Item -LiteralPath ("Registry::HKEY_USERS\$($ownerSid.Sid)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
@@ -123,7 +132,7 @@ try {
                 $parent = $parents[0]
                 $parentOwner = Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid
                 if ($parentOwner.ReturnValue -ne 0 -or $parentOwner.Sid -ne $ownerSid.Sid -or $parent.SessionId -ne $explorer.SessionId -or $parent.ProcessId -eq $proc.ProcessId) { throw 'Existing Magpie live parent owner/session conflict' }
-                if ($parent.ProcessId -eq $explorer.ProcessId -and $parent.Name -ieq 'explorer.exe') { $launchEvidence='interactive-explorer' }
+                if ($parent.ProcessId -in $explorerPids -and $parent.Name -ieq 'explorer.exe') { $launchEvidence='interactive-explorer' }
                 elseif ($parent.Name -ieq 'magpie.exe' -and $parent.ExecutablePath -and [IO.Path]::GetFullPath($parent.ExecutablePath) -ieq $exe) {
                     $parentLive = Get-Process -Id $parent.ProcessId
                     if ($parentLive.HasExited -or -not $parentLive.Responding -or $parentLive.StartTime.ToUniversalTime() -gt $live.StartTime.ToUniversalTime()) { throw 'Existing Magpie live parent health/start time conflict' }

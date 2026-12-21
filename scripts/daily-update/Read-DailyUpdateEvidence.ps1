@@ -216,7 +216,7 @@ function Read-DecisionSection([string]$Root) {
         if (-not $process.WaitForExit(15000)) { $process.Kill($true); throw 'Projection timeout.' }
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         [void]$stderrTask.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'Decision section projection failed.' }
+        if ($process.ExitCode -ne 0) { throw 'decision-section-projection-failed' }
         return ($stdout | ConvertFrom-Json -AsHashtable)
     } finally { $process.Dispose() }
 }
@@ -275,8 +275,14 @@ try {
     }
     Write-Output $json
 } catch {
-    [ordered]@{schema_version=1;ok=$false;status='invalid-receipt-or-budget';
+    $reason = if ($_.Exception.Message -eq 'decision-section-projection-failed') { 'decision-section-projection-failed' } else { 'receipt-or-budget-invalid' }
+    $nextAction = if ($reason -eq 'decision-section-projection-failed') {
+        'Ensure RESULT.md includes a markdown section titled 需要用户裁决, then retry.'
+    } else {
+        'Verify receipt files, scope hash, input path and budget.'
+    }
+    [ordered]@{schema_version=1;ok=$false;status='invalid-receipt-or-budget';reason=$reason;
         error_type=$_.Exception.GetType().Name;line=$_.InvocationInfo.ScriptLineNumber;
-        next_action='Verify receipt files, scope hash, input path and budget.'} | ConvertTo-Json -Compress
+        next_action=$nextAction} | ConvertTo-Json -Compress
     exit 2
 }

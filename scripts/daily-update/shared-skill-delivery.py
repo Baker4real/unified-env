@@ -104,8 +104,15 @@ class GuardedSkill:
         # An update is accepted for read-only verification. Mutating commands check `new_install`.
         self.source = ACTIVE / name
         rows = receipt['catalog_verification']['skills']
-        require(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-                and rows[0].get('name') == name and rows[0].get('path') == name, 'catalog-does-not-bind-skill')
+        bundled = receipt['decision'].get('bundled_skills') or []
+        require(isinstance(bundled, list) and all(isinstance(b, dict) and set(b) == {'path', 'name'} for b in bundled),
+                'catalog-does-not-bind-skill')
+        expected_bundled = [(f"{name}/{b['path']}", b['name']) for b in bundled]
+        require(isinstance(rows, list) and len(rows) == 1 + len(expected_bundled)
+                and all(isinstance(row, dict) for row in rows)
+                and rows[0].get('name') == name and rows[0].get('path') == name
+                and [(r.get('path'), r.get('name')) for r in rows[1:]] == expected_bundled,
+                'catalog-does-not-bind-skill')
         self.sha256 = rows[0]['skill_md_sha256']
         record = activated_record(receipt, name, self.sha256)
         self.seal = record['activated_payload_seal']
@@ -278,7 +285,8 @@ def menu_history(ledger):
 
     def names(value):
         require(isinstance(value, list) and all(isinstance(n, str) and re.fullmatch(
-            r'(?:\.system/)?[a-z0-9]+(?:-[a-z0-9]+)*', n) for n in value), 'invalid-ledger-skill-name')
+            r'(?:\.system/)?[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*', n) for n in value),
+            'invalid-ledger-skill-name')
         return [n.removeprefix('.system/') for n in value]
 
     require(isinstance(ledger, dict) and ledger.get('sources'), 'invalid-menu-ledger')

@@ -183,7 +183,7 @@ plan 在两棵运行时树备份及逐文件哈希一致后才生成；apply 先
 & 'D:/agents/projects/统一环境/scripts/daily-update/Read-DailyUpdateEvidence.ps1' -RunDirectory <当次目录> -PreviousRunDirectory <上次目录> -MaxTotalBytes 6000
 ~~~
 
-只接受 `D:/agents/run-evidence` 下的 scope manifest/checkpoint，核验绑定与哈希后投影变化项和 RESULT 的「需要用户裁决」。开始、恢复、交接时先用此入口，再按变化项读取具体证据；不是重跑组件或重复 stage 的授权。旧收据或证据无法验证时退出非零，按具体文件/章节窄读补齐，不把失败当空清单。预算不足会明示省略。
+只接受 `D:/agents/run-evidence` 下的 scope manifest/checkpoint，核验绑定与哈希后投影变化项和 RESULT 的「需要用户裁决」（若 `RESULT.md` 存在但缺少 `# 需要用户裁决` 标题，返回固定 `reason="decision-section-projection-failed"` 并经 `daily-update-resume.py` 透传）。开始、恢复、交接时先用此入口，再按变化项读取具体证据；不是重跑组件或重复 stage 的授权。旧收据或证据无法验证时退出非零，按具体文件/章节窄读补齐，不把失败当空清单。预算不足会明示省略。
 
 ## 8. 回归与复盘
 

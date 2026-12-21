@@ -865,6 +865,55 @@ else:
                 magpie.install(conflict)
             self.assertEqual(calls, ['skills/probe', 'skills/install'])
 
+    def test_guarded_skill_binds_declared_bundled_skills(self):
+        with self.scratch() as scratch:
+            root = pathlib.Path(scratch).resolve()
+            active = root / 'active'
+            skill = active / 'top-skill'
+            skill.mkdir(parents=True)
+            (skill / 'SKILL.md').write_text('body', encoding='utf-8')
+            tx_dir = root / 'evidence'
+            tx_dir.mkdir(parents=True)
+            manifest = tx_dir / 'manifest.json'
+            digest = delivery.file_hash(skill / 'SKILL.md')
+            payload = dict(
+                schema_version=1,
+                status='succeeded',
+                targets=['top-skill'],
+                target_scope='active',
+                active_root=str(active),
+                transaction_id='t' * 32,
+                decision=dict(
+                    decision='update',
+                    bundled_skills=[dict(path='subskills/a', name='sub-a')],
+                ),
+                directory_records=[dict(name='top-skill', active=str(skill), activated=True,
+                                        had_existing=True, activated_payload_seal='s')],
+                catalog_verification=dict(skills=[
+                    dict(path='top-skill', name='top-skill', skill_md_sha256=digest),
+                    dict(path='top-skill/subskills/a', name='sub-a', skill_md_sha256='x' * 64),
+                ]),
+            )
+            manifest.write_text(json.dumps(payload), encoding='utf-8')
+            with patch.object(delivery, 'ACTIVE', active), patch.object(delivery, 'EVIDENCE', root):
+                bound = delivery.GuardedSkill('top-skill', manifest, 'cordis', root, True, True)
+                self.assertEqual(bound.sha256, digest)
+                payload['catalog_verification']['skills'].pop()
+                manifest.write_text(json.dumps(payload), encoding='utf-8')
+                with self.assertRaisesRegex(delivery.DeliveryError, 'catalog-does-not-bind-skill'):
+                    delivery.GuardedSkill('top-skill', manifest, 'cordis', root, True, True)
+
+    def test_menu_history_accepts_bundled_skill_paths(self):
+        ledger = dict(
+            sources=[dict(id='pack', status='updated-with-local-overlay',
+                          skills=['top-skill', 'top-skill/subskills/brand-mark'],
+                          last_guarded_install='2026-12-21T00:00:00+00:00')],
+            deleted=[dict(name='retired-skill')],
+        )
+        retired, restored = delivery.menu_history(ledger)
+        self.assertEqual(retired, ['retired-skill'])
+        self.assertEqual(restored, [])
+
 
 if __name__ == '__main__':
     unittest.main()

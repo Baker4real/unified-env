@@ -152,6 +152,15 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(value['resume']['document_state'], str(state))
         self.assertNotIn('documents', result.stdout)
 
+    def test_index_surfaces_safe_reader_reason_when_result_lacks_decision_section(self):
+        (self.root / 'current' / 'RESULT.md').write_text('# 结果\n\n无裁决小节。\n', encoding='utf-8')
+        result = subprocess.run([sys.executable, '-B', str(CLI), 'index', '--run-directory', str(self.root / 'current'),
+            '--index-path', str(self.index)], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 2)
+        value = json.loads(result.stdout)
+        self.assertEqual(value['status'], 'invalid-index-or-receipt')
+        self.assertEqual(value['reason'], 'receipt-validation-failed:decision-section-projection-failed')
+
 
 if __name__ == '__main__':
     unittest.main()

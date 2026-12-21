@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import sys
 
@@ -11,6 +12,7 @@ _loader = importlib.util.spec_from_file_location('daily_step', BASE / 'daily-upd
 step = importlib.util.module_from_spec(_loader)
 _loader.loader.exec_module(step)
 READER = BASE / 'Read-DailyUpdateEvidence.ps1'
+SAFE_REASON = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*(?::[a-z0-9]+(?:-[a-z0-9]+)*)?$')
 
 
 class ProjectionTooSmall(ValueError):
@@ -25,7 +27,14 @@ def read_receipts(current, previous, budget=6000):
         argv += ['-PreviousRunDirectory', str(previous)]
     result = step.runtime.run_hidden(argv, timeout=40, env=env)
     if result['exit_code'] != 0:
-        raise ValueError('receipt-validation-failed')
+        detail = None
+        try:
+            err_doc = json.loads(result['stdout'].lstrip('\ufeff'))
+            if isinstance(err_doc, dict) and isinstance(err_doc.get('reason'), str) and SAFE_REASON.fullmatch(err_doc['reason']):
+                detail = err_doc['reason']
+        except (ValueError, TypeError):
+            detail = None
+        raise ValueError(f'receipt-validation-failed:{detail}' if detail else 'receipt-validation-failed')
     value = json.loads(result['stdout'].lstrip('\ufeff'))
     if value.get('ok') is not True:
         raise ValueError('invalid-receipt-result')
@@ -196,7 +205,12 @@ def main():
         print(json.dumps({'ok': False, 'status': 'budget-too-small', 'retry_max_total_bytes': 6000}))
         return 2
     except (ValueError, OSError, KeyError, TypeError) as error:
-        print(json.dumps({'ok': False, 'status': 'invalid-index-or-receipt', 'error_type': type(error).__name__}))
+        payload = {'ok': False, 'status': 'invalid-index-or-receipt', 'error_type': type(error).__name__}
+        if isinstance(error, ValueError):
+            code = str(error)
+            if SAFE_REASON.fullmatch(code):
+                payload['reason'] = code
+        print(json.dumps(payload))
         return 2
 
 

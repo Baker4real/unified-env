@@ -212,6 +212,17 @@ class EvidenceReaderTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(secret, result.stdout + result.stderr)
 
+    def test_result_md_without_decision_section_reports_fixed_reason(self):
+        path = self.receipt('missing-decision-heading', [{'id': 'a', 'status': 'processed', 'evidence': 'a.json'}])
+        (path / 'RESULT.md').write_text('# 结果\n\n仅有摘要，没有裁决标题。\n', encoding='utf-8')
+        result = self.invoke(path)
+        self.assertNotEqual(result.returncode, 0)
+        value = json.loads(result.stdout)
+        self.assertFalse(value['ok'])
+        self.assertEqual(value['status'], 'invalid-receipt-or-budget')
+        self.assertEqual(value['reason'], 'decision-section-projection-failed')
+        self.assertIn('需要用户裁决', value['next_action'])
+
 
 if __name__ == '__main__':
     unittest.main()

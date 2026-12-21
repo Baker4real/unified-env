@@ -54,7 +54,17 @@ function Get-CimInstance {
         'Win32_ComputerSystem' { [pscustomobject]@{UserName='FIXTURE-PC\DesktopUser'} }
         'Win32_UserProfile' { [pscustomobject]@{LocalPath=$env:MAGPIE_CASE_ROOT} }
         'Win32_Process' {
-            if ($Filter -eq "Name='explorer.exe'" -or $Filter -eq 'ProcessId=11') { [pscustomobject]@{Name='explorer.exe';ProcessId=11;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'} }
+            if ($Filter -eq "Name='explorer.exe'") {
+                if ($env:MAGPIE_CASE -eq 'running-multi-explorer') {
+                    @([pscustomobject]@{Name='explorer.exe';ProcessId=11;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'},[pscustomobject]@{Name='explorer.exe';ProcessId=12;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'})
+                } elseif ($env:MAGPIE_CASE -eq 'multi-explorer-cross-session') {
+                    @([pscustomobject]@{Name='explorer.exe';ProcessId=11;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'},[pscustomobject]@{Name='explorer.exe';ProcessId=12;SessionId=4;ExecutablePath='C:\Windows\explorer.exe'})
+                } else {
+                    [pscustomobject]@{Name='explorer.exe';ProcessId=11;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'}
+                }
+            }
+            elseif ($Filter -eq 'ProcessId=11') { [pscustomobject]@{Name='explorer.exe';ProcessId=11;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'} }
+            elseif ($Filter -eq 'ProcessId=12' -and $env:MAGPIE_CASE -eq 'running-multi-explorer') { [pscustomobject]@{Name='explorer.exe';ProcessId=12;SessionId=3;ExecutablePath='C:\Windows\explorer.exe'} }
             elseif ($Filter -eq 'ProcessId=27496' -and $env:MAGPIE_CASE -like 'running-update-live*') {
                 [pscustomobject]@{Name=if($env:MAGPIE_CASE -eq 'running-update-live-bad-name'){'cmd.exe'}else{'magpie.exe'};ProcessId=27496;SessionId=if($env:MAGPIE_CASE -eq 'running-update-live-bad-session'){0}else{3};ExecutablePath=if($env:MAGPIE_CASE -eq 'running-update-live-bad-path'){'D:\other\magpie.exe'}else{Join-Path $env:MAGPIE_CASE_ROOT 'app/magpie.exe'}}
             }
@@ -62,7 +72,7 @@ function Get-CimInstance {
                 if ($env:MAGPIE_CASE -like 'running-update*') {
                     [pscustomobject]@{Name='magpie.exe';ProcessId=14124;ParentProcessId=27496;SessionId=3;ExecutablePath=(Join-Path $env:MAGPIE_CASE_ROOT 'app/magpie.exe')}
                 } else {
-                    [pscustomobject]@{Name='magpie.exe';ProcessId=22;ParentProcessId=if($env:MAGPIE_CASE -eq 'running-wrong-parent'){99}else{11};SessionId=if($env:MAGPIE_CASE -eq 'running-wrong-session'){0}else{3};ExecutablePath=if($env:MAGPIE_CASE -eq 'running-wrong-path'){'D:\other\magpie.exe'}else{Join-Path $env:MAGPIE_CASE_ROOT 'app/magpie.exe'}}
+                    [pscustomobject]@{Name='magpie.exe';ProcessId=22;ParentProcessId=if($env:MAGPIE_CASE -eq 'running-wrong-parent'){99}elseif($env:MAGPIE_CASE -eq 'running-multi-explorer'){12}else{11};SessionId=if($env:MAGPIE_CASE -eq 'running-wrong-session'){0}else{3};ExecutablePath=if($env:MAGPIE_CASE -eq 'running-wrong-path'){'D:\other\magpie.exe'}else{Join-Path $env:MAGPIE_CASE_ROOT 'app/magpie.exe'}}
                 }
             }
         }
@@ -287,5 +297,11 @@ $setup=Invoke-Case Install success $missingLogRoot
 Assert ($setup.exitCode -eq 0) 'Missing-log fixture setup failed'
 $missingLog=Invoke-Case Verify running-update-exited $missingLogRoot
 Assert ($missingLog.exitCode -ne 0 -and $missingLog.report.error -eq 'Portable startup log is missing for exited parent' -and $missingLog.report.changes.Count -eq 0) 'Missing startup log must fail closed'
+$cases++
+$multiExp=Invoke-Case Verify running-multi-explorer $root
+Assert ($multiExp.exitCode -eq 0 -and $multiExp.report.processState -eq 'running-verified' -and $multiExp.report.processes[0].parentPid -eq 12 -and $multiExp.report.processes[0].launchEvidence -eq 'interactive-explorer' -and $multiExp.report.changes.Count -eq 0) "Same-session multi-explorer (shell + /factory) must pass: $($multiExp.stdout)"
+$cases++
+$crossSess=Invoke-Case Verify multi-explorer-cross-session $root
+Assert ($crossSess.exitCode -ne 0 -and $crossSess.report.error -eq 'Expected interactive Explorer processes to share one session' -and $crossSess.report.changes.Count -eq 0) "Cross-session explorers must fail closed: $($crossSess.stdout)"
 $cases++
 [ordered]@{status='passed';cases=$cases;evidence=$evidence}|ConvertTo-Json -Compress
