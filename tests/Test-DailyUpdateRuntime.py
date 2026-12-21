@@ -395,6 +395,54 @@ class DailyUpdateLedgerExportTests(unittest.TestCase):
             self.assertEqual((directory / 'lsremote-results.tsv').read_text(encoding='utf-8').splitlines(),
                              [f'example/active\tCHANGED\t{sha}\tmain\tupdated'])
 
+    def test_sweep_tagpin_reports_default_head_ahead_and_matching_tag(self):
+        bash = pathlib.Path('C:/Program Files/Git/bin/bash.exe') if sys.platform == 'win32' else shutil.which('bash')
+        if not bash or not pathlib.Path(bash).is_file():
+            self.skipTest('bash runtime is unavailable')
+        with tempfile.TemporaryDirectory(dir='D:/Codex/temp' if sys.platform == 'win32' else None) as tmp:
+            directory = pathlib.Path(tmp)
+            tag_sha = 'a' * 40
+            main_sha = 'b' * 40
+            (directory / 'ledger-github-sources.tsv').write_text(
+                f'example/ahead\tv1.3.2\t{tag_sha}\tretained-local\tactive\n'
+                f'example/synced\tv1.0.0\t{tag_sha}\tupdated\tactive\n'
+                f'example/nohead\tv2.0.0\t{tag_sha}\tupdated\tactive\n',
+                encoding='utf-8',
+            )
+            wrapper = (
+                f"git() {{\n"
+                f"  case \"$*\" in\n"
+                f"    'ls-remote https://github.com/example/ahead refs/tags/v1.3.2^{{}}') printf '%s\\trefs/tags/v1.3.2^{{}}\\n' '{tag_sha}' ;;\n"
+                f"    'ls-remote https://github.com/example/ahead HEAD refs/tags/*') printf '%s\\tHEAD\\n%s\\trefs/tags/v1.3.2\\n%s\\trefs/tags/v1.3.2^{{}}\\n' '{main_sha}' 'c' '{tag_sha}' ;;\n"
+                f"    'ls-remote https://github.com/example/synced refs/tags/v1.0.0^{{}}') printf '%s\\trefs/tags/v1.0.0^{{}}\\n' '{tag_sha}' ;;\n"
+                f"    'ls-remote https://github.com/example/synced HEAD refs/tags/*') printf '%s\\tHEAD\\n%s\\trefs/tags/v1.0.0\\n' '{tag_sha}' '{tag_sha}' ;;\n"
+                f"    'ls-remote https://github.com/example/nohead refs/tags/v2.0.0^{{}}') printf '%s\\trefs/tags/v2.0.0^{{}}\\n' '{tag_sha}' ;;\n"
+                f"    'ls-remote https://github.com/example/nohead HEAD refs/tags/*') printf '%s\\trefs/tags/v2.0.0\\n' '{tag_sha}' ;;\n"
+                f"    *) return 0 ;;\n"
+                f"  esac\n"
+                f"}}; export -f git; exec bash \"$@\""
+            )
+            result = subprocess.run([str(bash), '-c', wrapper, '_',
+                                     (ROOT / 'scripts/daily-update/sweep-lsremote.sh').as_posix(),
+                                     directory.as_posix()], timeout=15, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                (directory / 'lsremote-results.tsv').read_text(encoding='utf-8').splitlines(),
+                [
+                    f'example/ahead\tTAGPIN\t{tag_sha}\tv1.3.2\tretained-local',
+                    f'example/synced\tTAGPIN\t{tag_sha}\tv1.0.0\tupdated',
+                    f'example/nohead\tTAGPIN\t{tag_sha}\tv2.0.0\tupdated',
+                ],
+            )
+            self.assertEqual(
+                (directory / 'tags-check.tmp').read_text(encoding='utf-8').splitlines(),
+                [
+                    f'example/ahead\tTAGPIN\t{tag_sha}\tv1.3.2\tretained-local\tlatest_tag=v1.3.2\tdefault_head={main_sha}\thead_differs=yes',
+                    f'example/synced\tTAGPIN\t{tag_sha}\tv1.0.0\tupdated\tlatest_tag=v1.0.0\tdefault_head={tag_sha}\thead_differs=no',
+                    f'example/nohead\tTAGPIN\t{tag_sha}\tv2.0.0\tupdated\tlatest_tag=v2.0.0\tdefault_head=unknown\thead_differs=unknown',
+                ],
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

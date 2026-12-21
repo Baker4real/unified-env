@@ -75,9 +75,22 @@ while IFS= read -r row || [ -n "$row" ]; do
   else
     verdict="TAGPIN"
     [ "$head" != "$commit" ] && verdict="TAGPIN-DRIFT"
-    latest_tag=$(git ls-remote --tags "https://github.com/$repo" 2>>lsremote-errors.log \
-      | awk '{print $2}' | sed 's|refs/tags/||; s|\^{}$||' | grep -v '^pr-' | sort -Vu | tail -1)
-    printf '%s\t%s\t%s\t%s\t%s\tlatest_tag=%s\n' "$repo" "$verdict" "$head" "$ref" "$status" "$latest_tag" >> tags-check.tmp
+    remote_refs=$(git ls-remote "https://github.com/$repo" HEAD 'refs/tags/*' 2>>lsremote-errors.log)
+    default_head=$(printf '%s\n' "$remote_refs" | awk '{ sub(/\r$/, "") } $2 == "HEAD" { print $1; exit }')
+    latest_tag=$(printf '%s\n' "$remote_refs" \
+      | awk '{ sub(/\r$/, "") } $2 ~ /^refs\/tags\// { print $2 }' | sed 's|refs/tags/||; s|\^{}$||' | grep -v '^pr-' | sort -Vu | tail -1)
+    if [ -n "$default_head" ]; then
+      if [ "$default_head" = "$head" ]; then
+        head_differs="no"
+      else
+        head_differs="yes"
+      fi
+    else
+      default_head="unknown"
+      head_differs="unknown"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\tlatest_tag=%s\tdefault_head=%s\thead_differs=%s\n' \
+      "$repo" "$verdict" "$head" "$ref" "$status" "$latest_tag" "$default_head" "$head_differs" >> tags-check.tmp
     printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$verdict" "$head" "$ref" "$status" >> lsremote-results.tsv
   fi
 done < ledger-github-sources.tsv

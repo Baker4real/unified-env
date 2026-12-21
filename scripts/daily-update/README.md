@@ -101,7 +101,7 @@ $env:HTTPS_PROXY=$PROXY
 ```
 
 前置:`<outDir>` 已有 `ledger-github-sources.tsv`。输出 `lsremote-results.tsv`、
-`lsremote-errors.log`、`tags-check.tmp`;传入上次结果时另输出 `sweep-diff-output.txt`。
+`lsremote-errors.log`、`tags-check.tmp`（对 `TAGPIN` 来源在同一次 `ls-remote` 中额外记录 `default_head=<sha|unknown>` 与 `head_differs=<yes|no|unknown>`，便于识别上游默认分支已推进但尚未打新 tag 的情况，不改变 `TAGPIN` 稳定门禁与 `lsremote-results.tsv` 五列格式）;传入上次结果时另输出 `sweep-diff-output.txt`。
 `sweep-exclude.txt` 列出的 repo 键不请求网络，结果行为 `EXCLUDED`。只放非 GitHub
 必败源，真实上游失败须查清原因，不得排除。扫描器在联网前拒绝列数错误或含退役状态的 TSV。收到 `regenerate ledger-github-sources.tsv` 时重新生成当次输入。代理由环境变量传入。
 
