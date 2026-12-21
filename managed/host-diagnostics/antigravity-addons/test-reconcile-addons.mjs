@@ -340,6 +340,50 @@ async function verifyPatchedContextDistBehavior(distDir, tmpRoot) {
     if (prevAgDirEnv === undefined) delete process.env.AG_DIR;
     else process.env.AG_DIR = prevAgDirEnv;
   }
+
+  // 6. Real extracted dist/meter-enhance.js & dist/meter-context-unlock.js Electron host-path discovery
+  const hostAppRoot = await fsp.mkdtemp(path.join(tmpRoot, 'e2e-host-electron-'));
+  const hostExe = path.join(hostAppRoot, 'Antigravity.exe');
+  const hostLs = path.join(hostAppRoot, 'resources', 'bin', 'language_server.exe');
+  const isolatedLocal = path.join(hostAppRoot, 'isolated-local');
+  await fsp.mkdir(path.dirname(hostLs), { recursive: true });
+  await fsp.writeFile(hostExe, 'stub-exe');
+  await fsp.writeFile(hostLs, 'stub-host-ls');
+  const enhancePath = path.join(distDir, 'meter-enhance.js');
+  const unlockPath = path.join(distDir, 'meter-context-unlock.js');
+  delete cjsRequire.cache[cjsRequire.resolve(enhancePath)];
+  delete cjsRequire.cache[cjsRequire.resolve(unlockPath)];
+  const origExecDesc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  const origVersDesc = Object.getOwnPropertyDescriptor(process, 'versions');
+  try {
+    Object.defineProperty(process, 'execPath', { value: hostExe, configurable: true });
+    Object.defineProperty(process, 'versions', { value: { ...process.versions, electron: '35.0.0' }, configurable: true });
+    const patchedEnhance = cjsRequire(enhancePath);
+    const patchedUnlock = cjsRequire(unlockPath);
+    assert.equal(
+      patchedEnhance.resolveTargetBinaries({})[0].path,
+      hostLs,
+      'Real extracted dist/meter-enhance.js must prefer Electron host language_server.exe',
+    );
+    assert.equal(
+      patchedEnhance.resolveTargetBinaries({ localAppData: isolatedLocal, homeDir: hostAppRoot })[0].path,
+      path.join(isolatedLocal, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      'Real extracted dist/meter-enhance.js must respect explicit isolated localAppData',
+    );
+    assert.deepEqual(
+      patchedEnhance.resolveTargetBinaries({ backupDir: isolatedLocal }),
+      [],
+      'Real extracted dist/meter-enhance.js must fail closed on isolation signal without homeDir/localAppData',
+    );
+    assert.equal(
+      patchedUnlock.detectTargetBinary(),
+      hostLs,
+      'Real extracted dist/meter-context-unlock.js must prefer Electron host language_server.exe',
+    );
+  } finally {
+    if (origExecDesc) Object.defineProperty(process, 'execPath', origExecDesc);
+    if (origVersDesc) Object.defineProperty(process, 'versions', origVersDesc);
+  }
 }
 
 async function createTestRoot(mode) {
@@ -840,7 +884,32 @@ module.exports = {
     };
     assert.equal(loadUnlockInCtx({}).detectTargetBinary(), hostLs, 'Unlock detector must prefer Electron host language_server.exe');
     assert.equal(loadUnlockInCtx({ versions: {} }).detectTargetBinary(), fallbackLs, 'Non-Electron unlock detector must fall back to default paths');
-    console.log('UNIT PASS 6: 2.34+ context-viewer CSRF & Electron host-path patchers');
+
+    // verifyTitleOnlyRebuild ignores shifted offsets on untouched members and reports only content-changed files
+    const makeManifestAsar = (updatedAt, extraA = 'alpha', extraB = 'beta-unchanged') => {
+      const m = JSON.stringify({ version: '0.8.8', hostVersion: '2.42.0', updatedAt }, null, 2);
+      return buildSyntheticAsar({
+        'dist/a-growing.js': extraA,
+        'dist/b-untouched.js': extraB,
+        'dist/meter-manifest.json': m,
+      });
+    };
+    verifyTitleOnlyRebuild(
+      makeManifestAsar('2026-12-18T13:18:42.154Z'),
+      makeManifestAsar('2026-12-18T13:36:38.444Z'),
+    );
+    assert.throws(
+      () => verifyTitleOnlyRebuild(
+        makeManifestAsar('2026-12-18T13:18:42.154Z', 'alpha', 'beta-unchanged'),
+        makeManifestAsar('2026-12-18T13:36:38.444Z', 'alpha-extended-shifts-offset', 'beta-unchanged'),
+      ),
+      (err) => {
+        assert.match(err.message, /Unexpected ASAR change: dist\/a-growing\.js$/);
+        assert.doesNotMatch(err.message, /b-untouched/);
+        return true;
+      },
+    );
+    console.log('UNIT PASS 6: 2.34+ context-viewer CSRF, Electron host-path patchers & offset-agnostic ASAR diff');
 
     // Unit 7: applyUpdaterLayer behavioral fixture and anchor degradation
     const syntheticUpdaterJs = [
@@ -1382,10 +1451,28 @@ function verifyTitleOnlyRebuild(before, after) {
   assert.ok(old.replace(stamp, '') === next.replace(stamp, ''), `Unexpected ${manifest} change`);
   const expected = replaceMemberInAsar(before, manifest, () => next);
   if (expected.equals(after)) return;
-  const left = walkAsar(unpackAsar(expected).header);
-  const right = walkAsar(unpackAsar(after).header);
-  const changed = [...new Set([...left.keys(), ...right.keys()])].filter(name =>
-    JSON.stringify(left.get(name)) !== JSON.stringify(right.get(name)));
+  const leftUnpacked = unpackAsar(expected);
+  const rightUnpacked = unpackAsar(after);
+  const left = walkAsar(leftUnpacked.header);
+  const right = walkAsar(rightUnpacked.header);
+  const stripOffset = (entry) => {
+    if (!entry) return null;
+    const { offset: _offset, ...rest } = entry;
+    return rest;
+  };
+  const memberEqual = (name) => {
+    const l = left.get(name);
+    const r = right.get(name);
+    if (!l || !r) return false;
+    if (JSON.stringify(stripOffset(l)) !== JSON.stringify(stripOffset(r))) return false;
+    if (!l.unpacked && l.offset !== undefined && !r.unpacked && r.offset !== undefined) {
+      const lBytes = leftUnpacked.body.subarray(Number(l.offset), Number(l.offset) + l.size);
+      const rBytes = rightUnpacked.body.subarray(Number(r.offset), Number(r.offset) + r.size);
+      return lBytes.equals(rBytes);
+    }
+    return true;
+  };
+  const changed = [...new Set([...left.keys(), ...right.keys()])].filter((name) => !memberEqual(name));
   assert.fail(`Unexpected ASAR change: ${changed.slice(0, 5).join(', ') || 'archive bytes'}`);
 }
 

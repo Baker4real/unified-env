@@ -82,6 +82,8 @@ node .\scripts\Run-PowerShellTests.cjs --module host-safety --list
 | `scripts/lib/CodexSafeTreeDeleteStatusScan.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeleteStatusScan.cs` |
 | `scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` |
 | `scripts/lib/CodexHookHandleBoundIO.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+)?(class|struct|\S+\s+\w+\s*\()' scripts/lib/CodexHookHandleBoundIO.cs` |
+| `managed/host-diagnostics/antigravity-addons/reconcile-addons.mjs` | `rg -n '^(async )?function ' managed/host-diagnostics/antigravity-addons/reconcile-addons.mjs -M 300 --max-columns-preview` |
+| `managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs` | `rg -n '^(async )?function ' managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs -M 300 --max-columns-preview` |
 
 ## 依赖方向
 
