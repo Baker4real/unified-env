@@ -21,8 +21,10 @@ import {
   parseArgs,
   patchContextLocalApi,
   patchContextMeterCollector,
+  patchContextMeterEnhance,
   patchContextMeterRenderer,
   patchContextMeterStorage,
+  patchContextMeterUnlock,
   patchContextModulesConfig,
   patchNativeI18n,
   unpackAsar,
@@ -563,11 +565,13 @@ async function runUnitTests() {
     assert.throws(() => parseArgs(['status', '--bogus']), /Unknown argument/);
     console.log('UNIT PASS 5: parseArgs flag handling');
 
-    // Unit 6: 2.34+ context-viewer CSRF patchers fail closed on missing anchors and resolve authBootstrap / daemon_hub / legacy HTML
+    // Unit 6: 2.34+ context-viewer CSRF & host-path patchers fail closed on missing anchors and resolve authBootstrap / daemon_hub / legacy HTML / Electron host paths
     assert.throws(() => patchContextLocalApi('module.exports = {};'), /Anchor local-api:/);
     assert.throws(() => patchContextMeterCollector('module.exports = {};'), /Anchor meter-collector:/);
+    assert.throws(() => patchContextMeterEnhance('module.exports = {};'), /Anchor meter-enhance:/);
     assert.throws(() => patchContextMeterRenderer('console.log(1);'), /Anchor meter-renderer:/);
     assert.throws(() => patchContextMeterStorage('module.exports = {};'), /Anchor meter-storage:/);
+    assert.throws(() => patchContextMeterUnlock('module.exports = {};'), /Anchor meter-context-unlock:/);
     assert.throws(() => patchContextModulesConfig('module.exports = {};'), /Anchor modules-config:/);
 
     const syntheticLocalApi = `'use strict';
@@ -737,7 +741,106 @@ module.exports = {
       "    const csrf = typeof window !== 'undefined' ? window.__APP_CONFIG__?.csrfToken : null;\n",
     ).toString('utf8');
     assert.equal((patchedRenderer.match(/agy_session_csrf_token/g) || []).length, 2);
-    console.log('UNIT PASS 6: 2.34+ context-viewer CSRF patchers & authBootstrap/daemon_hub behavior');
+
+    // Host Electron execPath discovery for meter-enhance and meter-context-unlock
+    const hostAppRoot = await fsp.mkdtemp(path.join(tmpRoot, 'host-electron-app-'));
+    const hostExe = path.join(hostAppRoot, 'Antigravity.exe');
+    const hostLs = path.join(hostAppRoot, 'resources', 'bin', 'language_server.exe');
+    const fallbackLocalApp = path.join(hostAppRoot, 'fallback-local');
+    const fallbackLs = path.join(fallbackLocalApp, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe');
+    const isolatedLocalApp = path.join(hostAppRoot, 'isolated-local');
+    await fsp.mkdir(path.dirname(hostLs), { recursive: true });
+    await fsp.mkdir(path.dirname(fallbackLs), { recursive: true });
+    await fsp.writeFile(hostExe, 'stub-exe');
+    await fsp.writeFile(hostLs, 'stub-host-ls');
+    await fsp.writeFile(fallbackLs, 'stub-fallback-ls');
+
+    const syntheticEnhance = [
+      'function resolveStandaloneAgyPath(localAppData) { return path.join(localAppData, "agy.exe"); }',
+      'function resolveTargetBinaries(options = {}) {',
+      '  const hasIsolationSignal = Boolean(options.backupDir || options.enhanceBackupDir || options.stateDir || options.skipProcessCheck || process.env.NODE_TEST_CONTEXT);',
+      '  if (hasIsolationSignal && !(options.homeDir && options.localAppData)) return [];',
+      '  const platform = options.platform || process.platform;',
+      '  const home = options.homeDir || "C:\\\\Users\\\\fixture";',
+      '  if (platform !== "win32") return [];',
+      "  const localAppData = options.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');",
+      '',
+      "  const desktopPath = path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe');",
+      "  const standalonePath = resolveStandaloneAgyPath(localAppData, home, 'win32');",
+      "  const ideExtPath = path.join(localAppData, 'Programs', 'antigravity', 'resources', 'app', 'extensions', 'antigravity', 'bin', 'language_server_windows_x64.exe');",
+      '  return [{ id: "desktop", path: desktopPath }, { id: "cli", path: standalonePath }];',
+      '}',
+      'module.exports = { resolveTargetBinaries };',
+    ].join('\n');
+    const patchedEnhanceSrc = patchContextMeterEnhance(syntheticEnhance).toString('utf8');
+    const loadEnhanceInCtx = (procOverrides) => {
+      const mod = { exports: {} };
+      vm.runInNewContext(patchedEnhanceSrc, {
+        module: mod,
+        exports: mod.exports,
+        fs,
+        path,
+        process: {
+          platform: 'win32',
+          execPath: hostExe,
+          versions: { electron: '35.0.0' },
+          env: { LOCALAPPDATA: fallbackLocalApp },
+          ...procOverrides,
+        },
+      });
+      return mod.exports;
+    };
+    const enhanceElectron = loadEnhanceInCtx({});
+    assert.equal(enhanceElectron.resolveTargetBinaries({})[0].path, hostLs, 'Electron host language_server.exe should win over C: default');
+    assert.equal(
+      enhanceElectron.resolveTargetBinaries({ localAppData: isolatedLocalApp, homeDir: hostAppRoot })[0].path,
+      path.join(isolatedLocalApp, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      'Explicit isolated localAppData must not be bypassed by Electron execPath',
+    );
+    assert.deepEqual(Array.from(enhanceElectron.resolveTargetBinaries({ backupDir: isolatedLocalApp })), [], 'Isolation signal without homeDir/localAppData must still fail closed');
+    const enhancePlainNode = loadEnhanceInCtx({ versions: {} });
+    assert.equal(enhancePlainNode.resolveTargetBinaries({})[0].path, fallbackLs, 'Non-Electron runtime must keep default LOCALAPPDATA resolution');
+
+    const syntheticUnlock = [
+      'function detectTargetBinary(customPath) {',
+      '  if (customPath) return customPath;',
+      '  const home = "C:\\\\Users\\\\fixture";',
+      '  const candidates = [];',
+      "  if (process.platform === 'win32') {",
+      "    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');",
+      "    const programFiles = process.env.ProgramFiles || 'C:\\\\Program Files';",
+      '    candidates.push(',
+      "      path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'),",
+      "      path.join(programFiles, 'antigravity', 'resources', 'bin', 'language_server.exe'),",
+      "      path.join(programFiles, 'Google Antigravity', 'resources', 'bin', 'language_server.exe')",
+      '    );',
+      '  }',
+      '  for (const p of candidates) { if (fs.existsSync(p)) return p; }',
+      '  return null;',
+      '}',
+      'module.exports = { detectTargetBinary };',
+    ].join('\n');
+    const patchedUnlockSrc = patchContextMeterUnlock(syntheticUnlock).toString('utf8');
+    const loadUnlockInCtx = (procOverrides) => {
+      const mod = { exports: {} };
+      vm.runInNewContext(patchedUnlockSrc, {
+        module: mod,
+        exports: mod.exports,
+        fs,
+        path,
+        process: {
+          platform: 'win32',
+          execPath: hostExe,
+          versions: { electron: '35.0.0' },
+          env: { LOCALAPPDATA: fallbackLocalApp, ProgramFiles: path.join(hostAppRoot, 'no-pf') },
+          ...procOverrides,
+        },
+      });
+      return mod.exports;
+    };
+    assert.equal(loadUnlockInCtx({}).detectTargetBinary(), hostLs, 'Unlock detector must prefer Electron host language_server.exe');
+    assert.equal(loadUnlockInCtx({ versions: {} }).detectTargetBinary(), fallbackLs, 'Non-Electron unlock detector must fall back to default paths');
+    console.log('UNIT PASS 6: 2.34+ context-viewer CSRF & Electron host-path patchers');
 
     // Unit 7: applyUpdaterLayer behavioral fixture and anchor degradation
     const syntheticUpdaterJs = [
@@ -1054,6 +1157,39 @@ ${oldScheme}
   i18nCtx.window.__APP_CONFIG__.locale = 'zh-TW';
   i18nCtx.boot(null, null, (cfg) => { i18nCalls.push(cfg); return cfg; }, () => { throw new Error('MQe should not run'); });
   assert.deepEqual({ ...i18nCalls[1] }, { enabled: true, appConfigLocale: 'zh-TW' });
+
+  // Fixed-length binary patch outside embedded UI ZIP (e.g. meter-enhance title prompt) syncs languageServerSha256 without rewriting app.asar
+  const asarShaBeforeLsSync = sha256File(v241.asarPath);
+  const patchedPromptLs = buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody,
+  }, 'MZ\x90\x00patched-prompt-slot');
+  await fsp.writeFile(v241.lsPath, patchedPromptLs);
+  assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
+  assert.equal(runCli(['reconcile', '--dry-run', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
+  const syncedLs = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);
+  assert.equal(syncedLs.status, 'language-server-synced');
+  assert.equal(syncedLs.languageServerSha256, sha256(patchedPromptLs));
+  assert.equal(sha256File(v241.asarPath), asarShaBeforeLsSync, 'language-server-synced must not rewrite app.asar');
+  assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'up-to-date');
+
+  // Negative control: mutating embedded main.js inside language_server.exe must fail closed and keep active-build.json unchanged
+  const activeBeforeUiMutation = await fsp.readFile(path.join(v241.stateRoot, 'active-build.json'), 'utf8');
+  const mutatedUiLs = buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody.replace('xxx', 'yyy'),
+  }, 'MZ\x90\x00patched-prompt-slot');
+  await fsp.writeFile(v241.lsPath, mutatedUiLs);
+  assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
+  const refusedUiDrift = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);
+  assert.equal(refusedUiDrift.status, 'refused-language-server-ui-changed');
+  assert.ok(refusedUiDrift.expectedEmbeddedUiSha256 && refusedUiDrift.actualEmbeddedUiSha256);
+  assert.notEqual(refusedUiDrift.expectedEmbeddedUiSha256, refusedUiDrift.actualEmbeddedUiSha256);
+  assert.equal(await fsp.readFile(path.join(v241.stateRoot, 'active-build.json'), 'utf8'), activeBeforeUiMutation);
+  // Restore valid language_server.exe for subsequent legacy redirect check
+  await fsp.writeFile(v241.lsPath, patchedPromptLs);
 
   // Legacy HTTP redirect without query wildcard must be flagged language-degraded against ?v= index.html
   const legacyHttpScheme = `    electron_1.session.defaultSession.webRequest.onBeforeRequest(

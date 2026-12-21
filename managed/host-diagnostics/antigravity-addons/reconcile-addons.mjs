@@ -599,6 +599,28 @@ function patchConversationTitles(buffer) {
   return { uiBuffer: Buffer.from(bound), titleHooks };
 }
 
+async function extractEmbeddedUiFromHost({ appAsarPath, lsPath, checkCatalog = true }) {
+  let embedded = null;
+  const runtimeBundlePath = path.join(ZHCN_LIB_DIR, 'runtime-bundle.mjs');
+  if (fs.existsSync(runtimeBundlePath)) {
+    const prevPack = process.env.AGY_LANGUAGE_PACK;
+    process.env.AGY_LANGUAGE_PACK = ZHCN_PACK_DIR;
+    try {
+      const { readEmbeddedWindowsUi } = await import(pathToFileURL(runtimeBundlePath).href);
+      embedded = await readEmbeddedWindowsUi({ appAsarPath }, { log: () => {} });
+    } finally {
+      if (prevPack === undefined) delete process.env.AGY_LANGUAGE_PACK;
+      else process.env.AGY_LANGUAGE_PACK = prevPack;
+    }
+  }
+  const vendorValid = Boolean(embedded && embedded.source === 'embedded' && embedded.buffer && embedded.buffer.length >= MIN_UI_BUNDLE_BYTES);
+  const embeddedMeta = await inspectEmbeddedUiMetadata(lsPath, { extractMain: !vendorValid, checkCatalog });
+  if (!vendorValid && embeddedMeta.buffer) {
+    embedded = { buffer: embeddedMeta.buffer, source: 'embedded' };
+  }
+  return { embedded, embeddedMeta };
+}
+
 async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, origLoadingOverlay, constants, stateRoot, postQuitHookPath, stageDir }) {
   const fromLib = (name) => import(pathToFileURL(path.join(ZHCN_LIB_DIR, name)).href);
   const prevPack = process.env.AGY_LANGUAGE_PACK;
@@ -606,18 +628,12 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
   process.env.AGY_LANGUAGE_PACK = ZHCN_PACK_DIR;
   process.env.AGY_ZHCN_STATE_DIR = stageDir;
   try {
-    const { readEmbeddedWindowsUi } = await fromLib('runtime-bundle.mjs');
     const { loadDomTranslations } = await fromLib('translator.mjs');
     const { createLocalizedBundleWithProgress } = await fromLib('localize-progress.mjs');
     const { patchCustomSchemeSource, patchLoadingOverlaySource } = await fromLib('patcher-d-hosted.mjs');
 
     const lsPath = path.join(path.dirname(appAsarPath), 'bin', 'language_server.exe');
-    let embedded = await readEmbeddedWindowsUi({ appAsarPath }, { log: () => {} });
-    const vendorValid = Boolean(embedded && embedded.source === 'embedded' && embedded.buffer && embedded.buffer.length >= MIN_UI_BUNDLE_BYTES);
-    const embeddedMeta = await inspectEmbeddedUiMetadata(lsPath, { extractMain: !vendorValid, checkCatalog: true });
-    if (!vendorValid && embeddedMeta.buffer) {
-      embedded = { buffer: embeddedMeta.buffer, source: 'embedded' };
-    }
+    const { embedded, embeddedMeta } = await extractEmbeddedUiFromHost({ appAsarPath, lsPath, checkCatalog: true });
     if (!embedded || embedded.source !== 'embedded' || !embedded.buffer || embedded.buffer.length < MIN_UI_BUNDLE_BYTES) {
       const detail = embeddedMeta.reason ? `: ${embeddedMeta.reason}` : '';
       return { status: 'skipped', reason: `Embedded UI bundle could not be extracted from language_server.exe${detail}` };
@@ -1477,6 +1493,66 @@ function patchContextMeterRenderer(raw) {
   return Buffer.from(norm.replace(/\n/g, newline), 'utf8');
 }
 
+function patchContextMeterEnhance(raw) {
+  const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  let norm = text.replace(/\r\n/g, '\n');
+
+  const oldWinTargets = `  const localAppData = options.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+
+  const desktopPath = path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe');
+  const standalonePath = resolveStandaloneAgyPath(localAppData, home, 'win32');
+  const ideExtPath = path.join(localAppData, 'Programs', 'antigravity', 'resources', 'app', 'extensions', 'antigravity', 'bin', 'language_server_windows_x64.exe');`;
+
+  const newWinTargets = `  const localAppData = options.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const useHostExecDir = !hasIsolationSignal && !options.localAppData && !options.homeDir &&
+    process.platform === 'win32' && Boolean(process.versions && process.versions.electron && process.execPath);
+  const hostExecDir = useHostExecDir ? path.dirname(process.execPath) : '';
+  const hostDesktopPath = hostExecDir ? path.join(hostExecDir, 'resources', 'bin', 'language_server.exe') : '';
+  const hostIdeExtPath = hostExecDir ? path.join(hostExecDir, 'resources', 'app', 'extensions', 'antigravity', 'bin', 'language_server_windows_x64.exe') : '';
+
+  const desktopPath = (hostDesktopPath && fs.existsSync(hostDesktopPath))
+    ? hostDesktopPath
+    : path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe');
+  const standalonePath = resolveStandaloneAgyPath(localAppData, home, 'win32');
+  const ideExtPath = (hostIdeExtPath && fs.existsSync(hostIdeExtPath))
+    ? hostIdeExtPath
+    : path.join(localAppData, 'Programs', 'antigravity', 'resources', 'app', 'extensions', 'antigravity', 'bin', 'language_server_windows_x64.exe');`;
+
+  norm = replaceUniqueAnchor(norm, oldWinTargets, newWinTargets, 'meter-enhance:win-host-exec-path');
+  return Buffer.from(norm.replace(/\n/g, newline), 'utf8');
+}
+
+function patchContextMeterUnlock(raw) {
+  const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  let norm = text.replace(/\r\n/g, '\n');
+
+  const oldWinDetect = `  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\\\Program Files';
+    candidates.push(
+      path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      path.join(programFiles, 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      path.join(programFiles, 'Google Antigravity', 'resources', 'bin', 'language_server.exe')
+    );`;
+
+  const newWinDetect = `  if (process.platform === 'win32') {
+    if (process.versions && process.versions.electron && process.execPath) {
+      candidates.push(path.join(path.dirname(process.execPath), 'resources', 'bin', 'language_server.exe'));
+    }
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const programFiles = process.env.ProgramFiles || 'C:\\\\Program Files';
+    candidates.push(
+      path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      path.join(programFiles, 'antigravity', 'resources', 'bin', 'language_server.exe'),
+      path.join(programFiles, 'Google Antigravity', 'resources', 'bin', 'language_server.exe')
+    );`;
+
+  norm = replaceUniqueAnchor(norm, oldWinDetect, newWinDetect, 'meter-context-unlock:win-host-exec-path');
+  return Buffer.from(norm.replace(/\n/g, newline), 'utf8');
+}
+
 function detectHubLoadAnchor(utilsSource) {
   const explicitCandidates = [
     '    void loadHubWindowUrl(win, url, { skipBootstrapMint });',
@@ -1584,6 +1660,12 @@ async function applyContextViewerLayer({ hostVersion, origUtils, origPreload, st
     } else if (rel === 'meter-renderer.js') {
       raw = patchContextMeterRenderer(raw);
       verifyNodeSyntax(raw.toString('utf8'), stageDir, 'dist/meter-renderer.js');
+    } else if (rel === 'meter-enhance.js') {
+      raw = patchContextMeterEnhance(raw);
+      verifyNodeSyntax(raw.toString('utf8'), stageDir, 'dist/meter-enhance.js');
+    } else if (rel === 'meter-context-unlock.js') {
+      raw = patchContextMeterUnlock(raw);
+      verifyNodeSyntax(raw.toString('utf8'), stageDir, 'dist/meter-context-unlock.js');
     }
     additions.set(`dist/${rel}`, raw);
   }
@@ -2061,6 +2143,14 @@ async function inspectLive(opts) {
       }
     }
     state = languageIssue ? 'language-degraded' : 'up-to-date';
+  } else if (
+    active &&
+    active.combinedSha256 === currentAsarSha &&
+    lsSha &&
+    active.languageServerSha256 &&
+    active.languageServerSha256 !== lsSha
+  ) {
+    state = 'language-server-changed';
   } else if (markers.length > 0) {
     state = 'already-patched-untracked';
   }
@@ -2105,11 +2195,98 @@ async function cmdAdopt(opts) {
   return { status: 'adopted', activeBuild: record };
 }
 
+async function verifyLanguageServerEmbeddedUiUnchanged(info, stateRoot) {
+  const active = info.activeBuild;
+  const langLayer = active?.layers?.language;
+  if (!langLayer || langLayer.status !== 'applied' || typeof langLayer.embeddedUiSha256 !== 'string') {
+    return { ok: false, reason: 'Active build lacks verified language layer embeddedUiSha256 baseline' };
+  }
+  if (!info.markers.includes('desktop-zhcn') || !info.langUiExists) {
+    return { ok: false, reason: 'Desktop-zhcn marker or localized UI bundle missing' };
+  }
+  const langUiPath = path.join(stateRoot, `language-${info.version}`, 'agy_zhcn_ui_main.js');
+  const actualUiSha = await sha256File(langUiPath).catch(() => null);
+  if (!actualUiSha || actualUiSha !== langLayer.uiSha256) {
+    return { ok: false, reason: 'Localized UI bundle SHA-256 unavailable or mismatched' };
+  }
+  const lsPath = path.join(path.dirname(info.appAsarPath), 'bin', 'language_server.exe');
+  const schemeEntry = info.entries.get('dist/customScheme.js');
+  const constantsEntry = info.entries.get('dist/constants.js');
+  if (schemeEntry && !schemeEntry.unpacked) {
+    const scheme = getAsarMember(info.body, schemeEntry).toString('utf8');
+    const constants = constantsEntry && !constantsEntry.unpacked
+      ? getAsarMember(info.body, constantsEntry).toString('utf8')
+      : null;
+    const requiresQuery = !`\n${scheme}\n`.includes(`\n${MANAGED_REDIRECT}\n`) && fs.existsSync(lsPath)
+      ? (await inspectEmbeddedUiMetadata(lsPath, { extractMain: false, checkCatalog: false })).requiresQuery
+      : false;
+    const issue = languageLoaderIssue(scheme, constants, true, { requiresQuery });
+    if (issue) return { ok: false, reason: issue };
+  }
+  const { embedded, embeddedMeta } = await extractEmbeddedUiFromHost({
+    appAsarPath: info.appAsarPath,
+    lsPath,
+    checkCatalog: true,
+  });
+  if (!embedded || embedded.source !== 'embedded' || !embedded.buffer || embedded.buffer.length < MIN_UI_BUNDLE_BYTES) {
+    const detail = embeddedMeta.reason ? `: ${embeddedMeta.reason}` : '';
+    return { ok: false, reason: `Embedded UI bundle could not be extracted from language_server.exe${detail}` };
+  }
+  const actualEmbeddedSha = sha256(embedded.buffer);
+  if (actualEmbeddedSha !== langLayer.embeddedUiSha256) {
+    return {
+      ok: false,
+      reason: 'Embedded UI bundle SHA-256 changed in language_server.exe',
+      expectedEmbeddedUiSha256: langLayer.embeddedUiSha256,
+      actualEmbeddedUiSha256: actualEmbeddedSha,
+    };
+  }
+  return { ok: true, embeddedUiSha256: actualEmbeddedSha };
+}
+
 async function cmdReconcile(opts) {
   const info = await inspectLive(opts);
   if (!opts.fromBackup) {
     if (info.state === 'up-to-date' || info.state === 'language-degraded') {
       return { status: info.state, version: info.version, combinedSha256: info.currentAsarSha, markers: info.markers, languageIssue: info.languageIssue };
+    }
+    if (info.state === 'language-server-changed') {
+      if (!opts.apply || opts.stageOnly || opts.dryRun) {
+        return {
+          status: 'language-server-changed',
+          version: info.version,
+          combinedSha256: info.currentAsarSha,
+          languageServerSha256: info.languageServerSha256,
+          markers: info.markers,
+        };
+      }
+      const check = await verifyLanguageServerEmbeddedUiUnchanged(info, opts.stateRoot);
+      if (!check.ok) {
+        return {
+          status: 'refused-language-server-ui-changed',
+          version: info.version,
+          currentAsarSha: info.currentAsarSha,
+          languageServerSha256: info.languageServerSha256,
+          reason: check.reason,
+          expectedEmbeddedUiSha256: check.expectedEmbeddedUiSha256 ?? null,
+          actualEmbeddedUiSha256: check.actualEmbeddedUiSha256 ?? null,
+          markers: info.markers,
+        };
+      }
+      const synced = {
+        ...info.activeBuild,
+        languageServerSha256: info.languageServerSha256,
+        languageServerSyncedAt: new Date().toISOString(),
+      };
+      await writeFileAtomic(path.join(opts.stateRoot, 'active-build.json'), JSON.stringify(synced, null, 2) + '\n');
+      return {
+        status: 'language-server-synced',
+        version: info.version,
+        combinedSha256: info.currentAsarSha,
+        languageServerSha256: info.languageServerSha256,
+        embeddedUiSha256: check.embeddedUiSha256,
+        markers: info.markers,
+      };
     }
     if (info.state === 'pending-ready' && opts.apply && !opts.stageOnly && !opts.dryRun) {
       const pendingPath = path.join(opts.stateRoot, 'pending-app.asar');
@@ -2455,8 +2632,10 @@ export {
   parseArgs,
   patchContextLocalApi,
   patchContextMeterCollector,
+  patchContextMeterEnhance,
   patchContextMeterRenderer,
   patchContextMeterStorage,
+  patchContextMeterUnlock,
   patchContextModulesConfig,
   patchNativeI18n,
   unpackAsar,
