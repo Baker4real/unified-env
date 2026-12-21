@@ -555,7 +555,8 @@ function patchNativeI18n(buffer, { hasZhCnCatalog = false } = {}) {
   if (!source.includes('chrome.i18n.getMessage(') || !source.includes('"enable-i18n"')) {
     return { uiBuffer: buffer, nativeI18n: false };
   }
-  const i18nInit = /(\b[\w$]+\(\{enabled:)([\w$]+\([^()]*(?:\([^()]*\)[^()]*)*\))(,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|)(void 0)(\}\))/g;
+  // Antigravity 2.41.1 passes {enabled:fn(...),appConfigLocale:...}; 2.42.0 inserts ,storageService:aa() between them.
+  const i18nInit = /(\b[\w$]+\(\{enabled:)([\w$]+\([^()]*(?:\([^()]*\)[^()]*)*\))((?:,[\w$]+:[^,{}()]+(?:\([^()]*\))?)*,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|)(void 0)(\}\))/g;
   if (source.match(i18nInit)?.length !== 1) {
     return { uiBuffer: buffer, nativeI18n: false };
   }
@@ -695,6 +696,7 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       loadingOverlay: patchedOverlay,
       uiBuffer,
       titleHooks,
+      hasZhCnCatalog: Boolean(embeddedMeta.hasZhCnCatalog),
       nativeI18n,
       uiSha256: sha256(uiBuffer),
       embeddedUiSha256: sha256(embedded.buffer),
@@ -1490,6 +1492,125 @@ function patchContextMeterRenderer(raw) {
     'meter-renderer:fetchAvailableModels-csrf',
   );
 
+  // Trim the Config tab down to the standalone Auto Chinese Title controls while keeping all DOM IDs intact for scripts.
+  norm = replaceUniqueAnchor(
+    norm,
+    "    .ctx-settings-card-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}\n",
+    "    .ctx-settings-card-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}\n" +
+    "    #enhance-preset-card,#client-brand-lang-card,#proxy-notun-drawer,.tech-drawer:has(#btn-toggle-colors),#enhance-prompt-card .ctx-plain-help,#enhance-prompt-badge,#enhance-prompt-card .ctx-enhance-stat:has(#enhance-stat-prompt),#enhance-prompt-card .ctx-enhance-stat:has(#enhance-stat-slots),#enhance-tier-grid,#enhance-tier-matrix,#enhance-hallucination-note,#enhance-details-drawer{display:none!important}\n",
+    'meter-renderer:settings-title-only-css',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    `          <div id="enhance-global-result-actions" class="unlock-result-actions" hidden>
+            <button id="btn-enhance-restart-ls" class="unlock-btn unlock-btn-secondary" type="button"
+              data-i18n="enhance.btn.restartLs">重启语言服务</button>
+            <button id="btn-enhance-restart-host" class="unlock-btn unlock-btn-primary" type="button"
+              data-i18n="models.restartBtn">重启客户端使设置生效</button>
+          </div>`,
+    `          <div id="enhance-global-result-actions" class="unlock-result-actions" hidden>
+            <button id="btn-enhance-restart-host" class="unlock-btn unlock-btn-primary" type="button"
+              data-i18n="models.restartBtn">重启客户端使设置生效</button>
+          </div>`,
+    'meter-renderer:move-restart-ls-source',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    `        <div class="ctx-settings-card-actions">
+          <button id="btn-enhance-apply-prompt" class="unlock-btn unlock-btn-primary" type="button"
+            data-i18n="enhance.btn.applyPrompt">应用提示词与标题设置</button>
+          <button id="btn-enhance-refresh" class="unlock-btn unlock-btn-secondary" type="button"
+            data-i18n="models.btn.refreshStatus">刷新状态</button>
+        </div>`,
+    `        <div class="ctx-settings-card-actions">
+          <button id="btn-enhance-apply-prompt" class="unlock-btn unlock-btn-primary" type="button"
+            data-i18n="enhance.btn.applyPrompt">应用中文标题设置</button>
+          <button id="btn-enhance-restart-ls" class="unlock-btn unlock-btn-secondary" type="button"
+            data-i18n="enhance.btn.restartLs">重启语言服务</button>
+          <button id="btn-enhance-refresh" class="unlock-btn unlock-btn-secondary" type="button"
+            data-i18n="models.btn.refreshStatus">刷新状态</button>
+        </div>`,
+    'meter-renderer:move-restart-ls-target',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    "      'enhance.prompt.title': { 'zh-CN': '🧠 回答与工具使用规则', 'zh-TW': '🧠 回答與工具使用規則', en: '🧠 Response & Tool Usage Rules' },\n",
+    "      'enhance.prompt.title': { 'zh-CN': '💬 自动中文会话标题', 'zh-TW': '💬 自動中文工作階段標題', en: '💬 Auto Chinese Chat Titles' },\n",
+    'meter-renderer:title-only-card-heading',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    "      'enhance.btn.applyPrompt': { 'zh-CN': '应用提示词与标题设置', 'zh-TW': '套用提示詞與標題設定', en: 'Apply Prompt & Title Settings' },\n" +
+    "      'enhance.btn.applyPromptBusy': { 'zh-CN': '正在写入提示词…', 'zh-TW': '正在寫入提示詞…', en: 'Writing prompt settings…' },\n",
+    "      'enhance.btn.applyPrompt': { 'zh-CN': '应用中文标题设置', 'zh-TW': '套用中文標題設定', en: 'Apply Chinese Title Setting' },\n" +
+    "      'enhance.btn.applyPromptBusy': { 'zh-CN': '正在写入中文标题设置…', 'zh-TW': '正在寫入中文標題設定…', en: 'Writing Chinese title setting…' },\n",
+    'meter-renderer:title-only-apply-labels',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    "      'enhance.result.appliedNeedRestartLs': { 'zh-CN': '✔ 提示词与标题配置已保存并写入磁盘（{tier} / 中文标题：{title}）。需重启后台语言服务或重开客户端以加载新指令；标题实际效果由模型生成，不保证必定中文。', 'zh-TW': '✔ 提示詞與標題設定已儲存並寫入磁碟（{tier} / 中文標題：{title}）。需重啟後台語言服務或重開用戶端以載入新指令；標題實際效果由模型生成，不保證必定中文。', en: '✔ Prompt & title settings written & saved ({tier} / Title: {title}). Language server or client restart required to reload. Title output depends on model.' },\n" +
+    "      'enhance.result.alreadyApplied': { 'zh-CN': '✔ 当前已是目标状态（{tier} / 中文标题：{title}），配置已确认保存，无需重复写入或重启。', 'zh-TW': '✔ 目前已是目標狀態（{tier} / 中文標題：{title}），設定已確認儲存，無需重複寫入或重啟。', en: '✔ Already at target state ({tier} / Title: {title}). Settings verified and saved; no write or restart needed.' },\n",
+    "      'enhance.result.appliedNeedRestartLs': { 'zh-CN': '✔ 自动中文标题配置已写入磁盘（{title}）。请点击「重启语言服务」或重开客户端以生效。', 'zh-TW': '✔ 自動中文標題設定已寫入磁碟（{title}）。請點擊「重啟語言服務」或重開用戶端以生效。', en: '✔ Chinese title setting written ({title}). Click Restart Language Server or reopen Antigravity.' },\n" +
+    "      'enhance.result.alreadyApplied': { 'zh-CN': '✔ 自动中文标题已是目标状态（{title}），无需重复写入或重启。', 'zh-TW': '✔ 自動中文標題已是目標狀態（{title}），無需重複寫入或重啟。', en: '✔ Chinese title is already at target state ({title}); no write or restart needed.' },\n",
+    'meter-renderer:title-only-result-labels',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    `      const res = await invokeEnhanceApi('apply', {
+        promptTier: submittedTier,
+        chineseTitle: submittedTitle,
+        restartLanguageServer: false
+      });`,
+    `      const res = await invokeEnhanceApi('apply', {
+        chineseTitle: submittedTitle,
+        restartLanguageServer: false
+      });`,
+    'meter-renderer:title-only-apply-payload',
+  );
+
+  norm = replaceUniqueAnchor(
+    norm,
+    `      if (!res || !res.ok) {
+        const errPayload = res;
+        showEnhanceResultBox(false, () => t('enhance.result.lsRestartFail', { err: resolveSettingsErrorText(errPayload, 'msg.unknownErr') }));
+        return;
+      }
+      const killedCount = Array.isArray(res.killed) ? res.killed.length : (Number(res.killed) || 0);
+      hasPendingLsReload = false;
+      const hostRestartFlag = needsRestartAfterApply;
+      showEnhanceResultBox(true, () => t('enhance.result.lsRestarted', { killed: killedCount }), { needsLsRestart: false, needsHostRestart: hostRestartFlag });
+      await refreshEnhanceStatus(false);
+    } catch (e) {
+      const rawErr = e?.message;
+      showEnhanceResultBox(false, () => t('enhance.result.lsRestartFail', { err: translateBackendText(rawErr) || t('msg.unknownErr') }));`,
+    `      if (!res || !res.ok) {
+        const errPayload = res;
+        const resolveLsErr = () => t('enhance.result.lsRestartFail', { err: resolveSettingsErrorText(errPayload, 'msg.unknownErr') });
+        showEnhancePromptResult(false, resolveLsErr);
+        showEnhanceResultBox(false, resolveLsErr);
+        return;
+      }
+      const killedCount = Array.isArray(res.killed) ? res.killed.length : (Number(res.killed) || 0);
+      hasPendingLsReload = false;
+      const hostRestartFlag = needsRestartAfterApply;
+      const resolveLsOk = () => t('enhance.result.lsRestarted', { killed: killedCount });
+      showEnhancePromptResult(true, resolveLsOk);
+      showEnhanceResultBox(true, resolveLsOk, { needsLsRestart: false, needsHostRestart: hostRestartFlag });
+      await refreshEnhanceStatus(false);
+    } catch (e) {
+      const rawErr = e?.message;
+      const resolveLsCatchErr = () => t('enhance.result.lsRestartFail', { err: translateBackendText(rawErr) || t('msg.unknownErr') });
+      showEnhancePromptResult(false, resolveLsCatchErr);
+      showEnhanceResultBox(false, resolveLsCatchErr);`,
+    'meter-renderer:restart-ls-prompt-result',
+  );
+
   return Buffer.from(norm.replace(/\n/g, newline), 'utf8');
 }
 
@@ -2138,7 +2259,11 @@ async function inspectLive(opts) {
         const expected = active.layers?.language?.uiSha256;
         if (!languageIssue && active.layers?.language?.status === 'applied') {
           const actual = await sha256File(langUiPath).catch(() => null);
-          if (!actual || actual !== expected) languageIssue = 'Localized UI bundle SHA-256 unavailable or mismatched';
+          if (!actual || actual !== expected) {
+            languageIssue = 'Localized UI bundle SHA-256 unavailable or mismatched';
+          } else if (active.layers?.language?.hasZhCnCatalog === true && active.layers?.language?.nativeI18n !== true) {
+            languageIssue = 'Native zh-CN i18n catalog is present but native i18n bootstrap anchor did not match';
+          }
         }
       }
     }
@@ -2416,6 +2541,7 @@ async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntri
           version: langResult.version,
           stateDir: langResult.stateDir,
           titleHooks: langResult.titleHooks,
+          hasZhCnCatalog: Boolean(langResult.hasZhCnCatalog),
           nativeI18n: langResult.nativeI18n,
           uiSha256: langResult.uiSha256,
           embeddedUiSha256: langResult.embeddedUiSha256,

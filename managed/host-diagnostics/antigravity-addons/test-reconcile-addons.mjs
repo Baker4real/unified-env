@@ -253,10 +253,31 @@ async function verifyPatchedContextDistBehavior(distDir, tmpRoot) {
     await srv5.close();
   }
 
-  // 6. meter-renderer.js localStorage fallback present at both fetch sites
+  // 6. meter-renderer.js localStorage fallback + Config tab title-only trim invariants on real vendor file
   const rendererSrc = await fsp.readFile(path.join(distDir, 'meter-renderer.js'), 'utf8');
   const fallbackHits = rendererSrc.match(/agy_session_csrf_token/g) || [];
   assert.ok(fallbackHits.length >= 2, `expected >= 2 agy_session_csrf_token fallbacks, got ${fallbackHits.length}`);
+  assert.ok(
+    rendererSrc.includes('#enhance-preset-card,#client-brand-lang-card,#proxy-notun-drawer,.tech-drawer:has(#btn-toggle-colors)'),
+    'real meter-renderer.js missing title-only Config tab CSS hide rule',
+  );
+  assert.equal(
+    (rendererSrc.match(/id="btn-enhance-restart-ls"/g) || []).length,
+    1,
+    'real meter-renderer.js must keep exactly one relocated btn-enhance-restart-ls element',
+  );
+  assert.ok(rendererSrc.includes("'💬 自动中文会话标题'"), 'real meter-renderer.js missing trimmed card heading');
+  assert.ok(rendererSrc.includes("'应用中文标题设置'"), 'real meter-renderer.js missing trimmed apply button label');
+  assert.ok(
+    !rendererSrc.includes('promptTier: submittedTier'),
+    'real meter-renderer.js must omit promptTier from standalone Chinese title apply payload',
+  );
+  assert.ok(
+    rendererSrc.includes('showEnhancePromptResult(true, resolveLsOk)') &&
+      rendererSrc.includes('showEnhancePromptResult(false, resolveLsErr)') &&
+      rendererSrc.includes('showEnhancePromptResult(false, resolveLsCatchErr)'),
+    'real meter-renderer.js must mirror language server restart results into visible #enhance-prompt-result',
+  );
 
   // 7. Production default state-dir redirection (no override seam) + bounded corrupt quarantine + bounded ELV-89 backup
   const asarEnginePath = path.join(distDir, 'asar-engine.js');
@@ -780,11 +801,54 @@ module.exports = {
       await uSrv.close();
     }
 
-    const patchedRenderer = patchContextMeterRenderer(
-      "      const csrf = window.__APP_CONFIG__?.csrfToken; if (!csrf) throw new Error('后台尚未就绪');\n" +
-      "    const csrf = typeof window !== 'undefined' ? window.__APP_CONFIG__?.csrfToken : null;\n",
-    ).toString('utf8');
+    const syntheticRenderer = [
+      "      const csrf = window.__APP_CONFIG__?.csrfToken; if (!csrf) throw new Error('后台尚未就绪');",
+      "    const csrf = typeof window !== 'undefined' ? window.__APP_CONFIG__?.csrfToken : null;",
+      '    .ctx-settings-card-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}',
+      '          <div id="enhance-global-result-actions" class="unlock-result-actions" hidden>',
+      '            <button id="btn-enhance-restart-ls" class="unlock-btn unlock-btn-secondary" type="button"',
+      '              data-i18n="enhance.btn.restartLs">重启语言服务</button>',
+      '            <button id="btn-enhance-restart-host" class="unlock-btn unlock-btn-primary" type="button"',
+      '              data-i18n="models.restartBtn">重启客户端使设置生效</button>',
+      '          </div>',
+      '        <div class="ctx-settings-card-actions">',
+      '          <button id="btn-enhance-apply-prompt" class="unlock-btn unlock-btn-primary" type="button"',
+      '            data-i18n="enhance.btn.applyPrompt">应用提示词与标题设置</button>',
+      '          <button id="btn-enhance-refresh" class="unlock-btn unlock-btn-secondary" type="button"',
+      '            data-i18n="models.btn.refreshStatus">刷新状态</button>',
+      '        </div>',
+      "      'enhance.prompt.title': { 'zh-CN': '🧠 回答与工具使用规则', 'zh-TW': '🧠 回答與工具使用規則', en: '🧠 Response & Tool Usage Rules' },",
+      "      'enhance.btn.applyPrompt': { 'zh-CN': '应用提示词与标题设置', 'zh-TW': '套用提示詞與標題設定', en: 'Apply Prompt & Title Settings' },",
+      "      'enhance.btn.applyPromptBusy': { 'zh-CN': '正在写入提示词…', 'zh-TW': '正在寫入提示詞…', en: 'Writing prompt settings…' },",
+      "      'enhance.result.appliedNeedRestartLs': { 'zh-CN': '✔ 提示词与标题配置已保存并写入磁盘（{tier} / 中文标题：{title}）。需重启后台语言服务或重开客户端以加载新指令；标题实际效果由模型生成，不保证必定中文。', 'zh-TW': '✔ 提示詞與標題設定已儲存並寫入磁碟（{tier} / 中文標題：{title}）。需重啟後台語言服務或重開用戶端以載入新指令；標題實際效果由模型生成，不保證必定中文。', en: '✔ Prompt & title settings written & saved ({tier} / Title: {title}). Language server or client restart required to reload. Title output depends on model.' },",
+      "      'enhance.result.alreadyApplied': { 'zh-CN': '✔ 当前已是目标状态（{tier} / 中文标题：{title}），配置已确认保存，无需重复写入或重启。', 'zh-TW': '✔ 目前已是目標狀態（{tier} / 中文標題：{title}），設定已確認儲存，無需重複寫入或重啟。', en: '✔ Already at target state ({tier} / Title: {title}). Settings verified and saved; no write or restart needed.' },",
+      "      const res = await invokeEnhanceApi('apply', {",
+      '        promptTier: submittedTier,',
+      '        chineseTitle: submittedTitle,',
+      '        restartLanguageServer: false',
+      '      });',
+      '      if (!res || !res.ok) {',
+      '        const errPayload = res;',
+      "        showEnhanceResultBox(false, () => t('enhance.result.lsRestartFail', { err: resolveSettingsErrorText(errPayload, 'msg.unknownErr') }));",
+      '        return;',
+      '      }',
+      '      const killedCount = Array.isArray(res.killed) ? res.killed.length : (Number(res.killed) || 0);',
+      '      hasPendingLsReload = false;',
+      '      const hostRestartFlag = needsRestartAfterApply;',
+      "      showEnhanceResultBox(true, () => t('enhance.result.lsRestarted', { killed: killedCount }), { needsLsRestart: false, needsHostRestart: hostRestartFlag });",
+      '      await refreshEnhanceStatus(false);',
+      '    } catch (e) {',
+      '      const rawErr = e?.message;',
+      "      showEnhanceResultBox(false, () => t('enhance.result.lsRestartFail', { err: translateBackendText(rawErr) || t('msg.unknownErr') }));",
+      '',
+    ].join('\n');
+    const patchedRenderer = patchContextMeterRenderer(syntheticRenderer).toString('utf8');
     assert.equal((patchedRenderer.match(/agy_session_csrf_token/g) || []).length, 2);
+    assert.ok(patchedRenderer.includes('#enhance-preset-card,#client-brand-lang-card,#proxy-notun-drawer'));
+    assert.ok(patchedRenderer.includes('💬 自动中文会话标题'));
+    assert.equal((patchedRenderer.match(/id="btn-enhance-restart-ls"/g) || []).length, 1);
+    assert.ok(!patchedRenderer.includes('promptTier: submittedTier'), 'Title-only apply must not submit promptTier');
+    assert.ok(patchedRenderer.includes('showEnhancePromptResult(true, resolveLsOk)'));
 
     // Host Electron execPath discovery for meter-enhance and meter-context-unlock
     const hostAppRoot = await fsp.mkdtemp(path.join(tmpRoot, 'host-electron-app-'));
@@ -1204,6 +1268,7 @@ ${oldScheme}
   await fsp.writeFile(v241.asarPath, languageAsar('"use strict";', httpOrigin, '2.41.1'));
   const v241Built = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);
   assert.equal(v241Built.layers.language.status, 'applied', v241Built.layers.language.reason);
+  assert.equal(v241Built.layers.language.hasZhCnCatalog, true);
   assert.equal(v241Built.layers.language.nativeI18n, true);
   assert.deepEqual(v241Built.layers.language.titleHooks, { selector: true, watcher: true });
   verifyLanguageRedirect(unpackAsarMember(await fsp.readFile(v241.asarPath), 'dist/customScheme.js').toString('utf8'));
@@ -1302,9 +1367,48 @@ ${oldScheme}
   assert.equal(dupMeta.buffer, null);
   assert.match(dupMeta.reason, /Ambiguous/);
 
+  // Antigravity 2.42.0 inserts storageService:aa() between enabled and appConfigLocale
+  const i18nMainBody242 = [
+    'const labels = ["New Conversation", "Plugins", "Settings", "enable-i18n"];',
+    'const msg = () => chrome.i18n.getMessage("1718811010499054215");',
+    'function boot242(U, aa, x7e, b7e) { return x7e({enabled:b7e(U,aa),storageService:aa(),appConfigLocale:window.__APP_CONFIG__?.locale||void 0}); }',
+  ].join('\n');
+  const patched242Res = patchNativeI18n(Buffer.from(i18nMainBody242), { hasZhCnCatalog: true });
+  assert.equal(patched242Res.nativeI18n, true);
+  const patched242Str = patched242Res.uiBuffer.toString('utf8');
+  verifyNativeI18nInBundle(patched242Str, true);
+  assert.throws(() => verifyNativeI18nInBundle(patched242Str.replace('"zh-CN"', 'void 0'), true), /native zh-CN i18n/);
+  const calls242 = [];
+  const storageToken = { id: 'mock-storage' };
+  const ctx242 = vm.createContext({
+    window: { __APP_CONFIG__: {} },
+    chrome: { i18n: { getMessage: () => '置顶此对话' } },
+  });
+  vm.runInContext(patched242Str, ctx242);
+  ctx242.boot242(null, () => storageToken, (cfg) => { calls242.push(cfg); return cfg; }, () => { throw new Error('b7e should not run'); });
+  assert.deepEqual({ ...calls242[0] }, { enabled: true, storageService: storageToken, appConfigLocale: 'zh-CN' });
+
   // patchNativeI18n degrades cleanly when call shape drifts or catalog is absent
   assert.equal(patchNativeI18n(Buffer.from(i18nMainBody), { hasZhCnCatalog: false }).nativeI18n, false);
   assert.equal(patchNativeI18n(Buffer.from(i18nMainBody.replace('appConfigLocale:', 'otherLocale:')), { hasZhCnCatalog: true }).nativeI18n, false);
+
+  // End-to-end drift detection: when official i18n/zh-CN.json exists but patchNativeI18n fails to match,
+  // desktop-zhcn remains applied yet status surfaces language-degraded instead of silently reporting up-to-date.
+  const v243Drift = await setupFixture(tmpRoot, 'language-243-native-i18n-drift', false);
+  await fsp.writeFile(v243Drift.lsPath, buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody.replace('appConfigLocale:', 'otherLocale:'),
+  }));
+  await fsp.writeFile(v243Drift.asarPath, languageAsar('"use strict";', httpOrigin, '2.43.0'));
+  const v243Built = runCli(['reconcile', '--apply', ...v243Drift.commonArgs], v241Cli);
+  assert.equal(v243Built.layers.language.status, 'applied', v243Built.layers.language.reason);
+  assert.equal(v243Built.layers.language.hasZhCnCatalog, true);
+  assert.equal(v243Built.layers.language.nativeI18n, false);
+  const v243Status = runCli(['status', ...v243Drift.commonArgs], v241Cli);
+  assert.equal(v243Status.status, 'language-degraded', 'Drifted native i18n signature with zh-CN catalog must not report up-to-date');
+  assert.match(v243Status.languageIssue, /native i18n bootstrap anchor/i);
+
   assert.equal(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: false }), null);
   assert.match(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: true }), /query string/);
   console.log('FIXTURE PASS: 2.41+ embedded i18n extraction, ?v= query redirect, native zh-CN bootstrap and fail-closed gates');
@@ -1522,7 +1626,7 @@ function verifyOfflineTitleRefresh(bundle) {
 
 function verifyNativeI18nInBundle(bundle, expectedEnabled) {
   if (!expectedEnabled) return;
-  const calls = bundle.match(/\b[\w$]+\(\{enabled:!0,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|"zh-CN"\}\)/g);
+  const calls = bundle.match(/\b[\w$]+\(\{enabled:!0,(?:[\w$]+:[^,{}()]+(?:\([^()]*\))?,)*appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|"zh-CN"\}\)/g);
   assert.equal(calls?.length, 1, 'Expected exactly one synchronous native zh-CN i18n bootstrap call');
 }
 
@@ -1542,7 +1646,11 @@ function checkInstalledTitles() {
   assert.equal(settings.titleWriteBack, false);
   const bundleText = bundle.toString('utf8');
   verifyOfflineTitleRefresh(bundleText);
+  const hasZhCnCatalog = Boolean(record.layers?.language?.hasZhCnCatalog);
   const nativeI18n = Boolean(record.layers?.language?.nativeI18n);
+  if (hasZhCnCatalog) {
+    assert.equal(nativeI18n, true, 'Official i18n/zh-CN.json catalog is present; nativeI18n must be enabled');
+  }
   verifyNativeI18nInBundle(bundleText, nativeI18n);
   if (pending) {
     const current = fs.readFileSync('D:/Apps/Google.Antigravity/resources/app.asar');
