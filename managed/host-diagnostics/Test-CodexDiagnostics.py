@@ -88,6 +88,79 @@ class DiagnosticsTests(unittest.TestCase):
         os.utime(home / 'config.toml', (130, 130))
         self.assertIn('backend-predates-config', self.d.desktop_status(home, self.d.snapshot(home, self.inventory()))['failures'])
 
+    def test_desktop_verifier_tolerates_startup_volatile_pipe_write_only_when_semantic_matches(self):
+        home = self.fixture_home()
+        base_toml = (home / 'config.toml').read_text(encoding='utf-8')
+        conn = sqlite3.connect(home / 'thread_history_1.sqlite')
+        conn.execute('create table thread_turns (status text, started_at integer, completed_at integer)')
+        conn.commit()
+        conn.close()
+        pipe_old = r"\\.\pipe\codex-computer-use-11111111-2222-3333-4444-555555555555"
+        pipe_new = r"\\.\pipe\codex-computer-use-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        (home / 'config.toml').write_text(
+            base_toml + f"\n[mcp_servers.node_repl.env]\nSKY_CUA_NATIVE_PIPE_DIRECTORY = '{pipe_old}'\n",
+            encoding='utf-8',
+        )
+        os.utime(home / 'config.toml', (110, 110))
+        before = self.d.snapshot(home, self.inventory())
+        self.assertEqual(before['semantic_config_sha256'], self.d.semantic_config_hash(home))
+
+        # Desktop spawns codex.exe at t=120 and rotates ONLY the volatile pipe UUID at t=127.
+        (home / 'config.toml').write_text(
+            base_toml + f"\n[mcp_servers.node_repl.env]\nSKY_CUA_NATIVE_PIPE_DIRECTORY = '{pipe_new}'\n",
+            encoding='utf-8',
+        )
+        os.utime(home / 'config.toml', (127, 127))
+        after = self.d.snapshot(home, self.inventory())
+        self.assertNotEqual(before['config_sha256'], after['config_sha256'])
+        self.assertEqual(before['semantic_config_sha256'], after['semantic_config_sha256'])
+
+        ok_report = self.d.desktop_status(home, after, previous_pid=19, expected_semantic_hash=before['semantic_config_sha256'])
+        self.assertTrue(ok_report['ok'], ok_report)
+        self.assertTrue(ok_report['volatile_pipe_write_tolerated'])
+
+        # Strict raw hash or omitted semantic hash still fails closed.
+        raw_fail = self.d.desktop_status(home, after, previous_pid=19, expected_hash=before['config_sha256'])
+        self.assertFalse(raw_fail['ok'])
+        self.assertIn('config-changed', raw_fail['failures'])
+        self.assertIn('backend-predates-config', raw_fail['failures'])
+        no_semantic = self.d.desktop_status(home, after, previous_pid=19)
+        self.assertFalse(no_semantic['ok'])
+        self.assertIn('backend-predates-config', no_semantic['failures'])
+
+        # Write outside the 60s startup window still fails even when semantic hash matches.
+        os.utime(home / 'config.toml', (185, 185))
+        late_fail = self.d.desktop_status(home, self.d.snapshot(home, self.inventory()), previous_pid=19, expected_semantic_hash=before['semantic_config_sha256'])
+        self.assertFalse(late_fail['ok'])
+        self.assertIn('backend-predates-config', late_fail['failures'])
+
+        # Non-matching pipe path changes semantic hash and fails closed.
+        (home / 'config.toml').write_text(
+            base_toml + "\n[mcp_servers.node_repl.env]\nSKY_CUA_NATIVE_PIPE_DIRECTORY = 'C:/unexpected/path'\n",
+            encoding='utf-8',
+        )
+        os.utime(home / 'config.toml', (127, 127))
+        bad_pipe = self.d.snapshot(home, self.inventory())
+        self.assertNotEqual(before['semantic_config_sha256'], bad_pipe['semantic_config_sha256'])
+        bad_pipe_report = self.d.desktop_status(home, bad_pipe, previous_pid=19, expected_semantic_hash=before['semantic_config_sha256'])
+        self.assertFalse(bad_pipe_report['ok'])
+        self.assertIn('config-changed', bad_pipe_report['failures'])
+        self.assertIn('backend-predates-config', bad_pipe_report['failures'])
+
+        # Real semantic drift (e.g. memories model edit) inside the +7s window still fails closed.
+        (home / 'config.toml').write_text(
+            base_toml + f"\n[memories]\nconsolidation_model = 'ai/other'\n\n[mcp_servers.node_repl.env]\nSKY_CUA_NATIVE_PIPE_DIRECTORY = '{pipe_new}'\n",
+            encoding='utf-8',
+        )
+        os.utime(home / 'config.toml', (127, 127))
+        drift_snap = self.d.snapshot(home, self.inventory())
+        self.assertNotEqual(before['semantic_config_sha256'], drift_snap['semantic_config_sha256'])
+        drift_report = self.d.desktop_status(home, drift_snap, previous_pid=19, expected_semantic_hash=before['semantic_config_sha256'])
+        self.assertFalse(drift_report['ok'])
+        self.assertFalse(drift_report['volatile_pipe_write_tolerated'])
+        self.assertIn('config-changed', drift_report['failures'])
+        self.assertIn('backend-predates-config', drift_report['failures'])
+
     def test_native_protocol_probe_success_and_failures(self):
         home = self.fixture_home()
         peer = self.root / 'peer.py'

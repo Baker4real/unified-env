@@ -20,8 +20,66 @@ class DiagnosticError(Exception):
     """Only fixed reason codes cross the diagnostic output boundary."""
 
 
+VOLATILE_PIPE_RE = re.compile(r'^\\\\\.\\pipe\\codex-computer-use-[0-9a-fA-F-]{8,64}$')
+VOLATILE_PIPE_WINDOW_SECONDS = 60.0
+
+
 def config_hash(home):
     return hashlib.sha256((Path(home) / 'config.toml').read_bytes()).hexdigest()
+
+
+def _has_volatile_node_repl_pipe(config):
+    mcp = config.get('mcp_servers')
+    if not isinstance(mcp, dict):
+        return False
+    node_repl = mcp.get('node_repl')
+    if not isinstance(node_repl, dict):
+        return False
+    env = node_repl.get('env')
+    if not isinstance(env, dict):
+        return False
+    pipe = env.get('SKY_CUA_NATIVE_PIPE_DIRECTORY')
+    return isinstance(pipe, str) and bool(VOLATILE_PIPE_RE.fullmatch(pipe))
+
+
+def _strip_volatile_runtime_fields(config):
+    if not _has_volatile_node_repl_pipe(config):
+        return config
+    cleaned = dict(config)
+    mcp = dict(cleaned['mcp_servers'])
+    node_repl = dict(mcp['node_repl'])
+    env = dict(node_repl['env'])
+    env.pop('SKY_CUA_NATIVE_PIPE_DIRECTORY', None)
+    if env:
+        node_repl['env'] = env
+    else:
+        node_repl.pop('env', None)
+    if node_repl:
+        mcp['node_repl'] = node_repl
+    else:
+        mcp.pop('node_repl', None)
+    if mcp:
+        cleaned['mcp_servers'] = mcp
+    else:
+        cleaned.pop('mcp_servers', None)
+    return cleaned
+
+
+def _json_default(value):
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    raise TypeError(f'unsupported config value type: {type(value).__name__}')
+
+
+def semantic_config_hash_from_config(config):
+    normalized = _strip_volatile_runtime_fields(config)
+    payload = json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=_json_default).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()
+
+
+def semantic_config_hash(home):
+    raw = (Path(home) / 'config.toml').read_bytes()
+    return semantic_config_hash_from_config(tomllib.loads(raw.decode('utf-8-sig')))
 
 
 def endpoint(value):
@@ -69,7 +127,8 @@ def desktop_backend(inventory):
 def snapshot(home, inventory, profile=None):
     home = Path(home)
     raw = (home / 'config.toml').read_bytes()
-    config = tomllib.loads(raw.decode('utf-8-sig'))
+    raw_config = tomllib.loads(raw.decode('utf-8-sig'))
+    config = raw_config
     profile = profile or config.get('profile')
     if profile:
         overlay = config.get('profiles', {}).get(profile)
@@ -84,6 +143,7 @@ def snapshot(home, inventory, profile=None):
                   requires_openai_auth=settings.get('requires_openai_auth', False),
                   untrusted_as_tool_output=config.get('features', {}).get('untrusted_as_tool_output', True),
                   config_sha256=hashlib.sha256(raw).hexdigest(),
+                  semantic_config_sha256=semantic_config_hash_from_config(raw_config),
                   config_modified=(home / 'config.toml').stat().st_mtime,
                   backend=desktop_backend(inventory))
     if not isinstance(result['model'], str) or not result['model']:
@@ -116,16 +176,30 @@ $processes = @(Get-CimInstance Win32_Process -Filter "Name='codex.exe' OR Name='
 
 
 
-def desktop_status(home, observed, previous_pid=None, expected_hash=None):
+def desktop_status(home, observed, previous_pid=None, expected_hash=None, expected_semantic_hash=None):
     """Verify reload evidence without stopping any process or changing history."""
     failures = []
     backend = observed['backend']
     if previous_pid == backend['pid']:
         failures.append('backend-not-restarted')
-    if backend['started'] <= observed['config_modified']:
+    raw_bytes = (Path(home) / 'config.toml').read_bytes()
+    current_hash = hashlib.sha256(raw_bytes).hexdigest()
+    raw_config = tomllib.loads(raw_bytes.decode('utf-8-sig'))
+    current_semantic = semantic_config_hash_from_config(raw_config)
+    semantic_matches = bool(expected_semantic_hash and current_semantic == expected_semantic_hash)
+    pipe_write_delta = observed['config_modified'] - backend['started']
+    volatile_pipe_tolerated = (
+        semantic_matches
+        and _has_volatile_node_repl_pipe(raw_config)
+        and 0 <= pipe_write_delta <= VOLATILE_PIPE_WINDOW_SECONDS
+    )
+    if backend['started'] <= observed['config_modified'] and not volatile_pipe_tolerated:
         failures.append('backend-predates-config')
-    current_hash = config_hash(home)
-    if current_hash != observed['config_sha256'] or (expected_hash and current_hash != expected_hash):
+    if (
+        current_hash != observed['config_sha256']
+        or (expected_hash and current_hash != expected_hash)
+        or (expected_semantic_hash and not semantic_matches)
+    ):
         failures.append('config-changed')
     db_path = Path(home) / 'thread_history_1.sqlite'
     current, stale = None, None
@@ -139,6 +213,7 @@ def desktop_status(home, observed, previous_pid=None, expected_hash=None):
     except sqlite3.Error:
         failures.append('activity-unavailable')
     return dict(ok=not failures, failures=failures, backend=backend,
+                volatile_pipe_write_tolerated=volatile_pipe_tolerated,
                 current_turn_records=current, historical_open_records=stale,
                 activity_scope='history-since-backend-start; not proof that resumed work is idle')
 
@@ -316,6 +391,7 @@ def main(argv=None):
         if action == 'desktop-check':
             cmd.add_argument('--previous-pid', type=int)
             cmd.add_argument('--expected-config-sha256')
+            cmd.add_argument('--expected-semantic-sha256')
         if action == 'tool-roundtrip':
             cmd.add_argument('--timeout', type=float, default=90)
             cmd.add_argument('--expected-config-sha256')
@@ -331,7 +407,7 @@ def main(argv=None):
                     raise DiagnosticError('magpie-mode-target-mismatch')
                 observed['login_mode'] = magpie_login_mode(args.magpie_executable)
             if args.action == 'desktop-check':
-                report = desktop_status(args.codex_home, observed, args.previous_pid, args.expected_config_sha256)
+                report = desktop_status(args.codex_home, observed, args.previous_pid, args.expected_config_sha256, args.expected_semantic_sha256)
                 report['snapshot'] = observed
             elif args.action == 'tool-roundtrip':
                 if not 0 < args.timeout <= 300:

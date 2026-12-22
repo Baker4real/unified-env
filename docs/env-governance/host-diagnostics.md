@@ -76,14 +76,14 @@ intent: 定义诊断工具的源码归属、部署闭包、输出边界和验收
 ```powershell
 python -B D:/Codex/.codex/scripts/codex_diagnostics.py snapshot
 python -B D:/Codex/.codex/scripts/codex_diagnostics.py tool-roundtrip --expected-config-sha256 <本次快照哈希>
-python -B D:/Codex/.codex/scripts/codex_diagnostics.py desktop-check --previous-pid <重启前后端PID> --expected-config-sha256 <本次快照哈希>
+python -B D:/Codex/.codex/scripts/codex_diagnostics.py desktop-check --previous-pid <重启前后端PID> --expected-semantic-sha256 <本次语义快照哈希>
 ```
 
-`--codex-home` 默认取 `CODEX_HOME` 或当前用户的 `.codex`，`--profile` 可指定 profile。快照绑定当前 provider、模型、配置哈希和后端身份；端点移除认证、query、fragment，不读取认证文件、header 或附加页面正文。自定义供应商的 `login_mode` 默认 `unknown`；Magpie 可显式加 `--magpie-executable D:/Apps/Magpie/magpie.exe`，只读查询 `codex login` 并仅返回 `api` / `companion` / `chatgpt` 枚举，不从 `requires_openai_auth` 猜登录方式。桌面后端只接受当前注册的 `OpenAI.Codex` 应用在交互会话中的子进程，包含内置路径与官方本地缓存路径；没有唯一可核验后端时失败，不猜旧路径。
+`--codex-home` 默认取 `CODEX_HOME` 或当前用户的 `.codex`，`--profile` 可指定 profile。快照绑定当前 provider、模型、配置原始哈希（`config_sha256`）、语义配置哈希（`semantic_config_sha256`，仅剥离符合 `\\.\pipe\codex-computer-use-<id>` 的易失字段 `mcp_servers.node_repl.env.SKY_CUA_NATIVE_PIPE_DIRECTORY`）和后端身份；端点移除认证、query、fragment，不读取认证文件、header 或附加页面正文。自定义供应商的 `login_mode` 默认 `unknown`；Magpie 可显式加 `--magpie-executable D:/Apps/Magpie/magpie.exe`，只读查询 `codex login` 并仅返回 `api` / `companion` / `chatgpt` 枚举，不从 `requires_openai_auth` 猜登录方式。桌面后端只接受当前注册的 `OpenAI.Codex` 应用在交互会话中的子进程，包含内置路径与官方本地缓存路径；没有唯一可核验后端时失败，不猜旧路径。
 
 `tool-roundtrip` 使用快照中的真实程序、provider 和模型启动独立 app-server；不重写 live 配置，也不把旧供应商的临时覆盖带到新路由。只有轮次 completed、恰好一次有效工具调用（含 call ID）、附件参数正确、返回工具生成的随机回执、没有协议错误且前后配置哈希一致时退出 0。未调用工具、错参数、RPC 错误、提前 EOF、超时或配置漂移都退出 1。只创建 ephemeral 线程，诊断工具仅回传内存中的回执。进程启动和 thread/start 都使用临时覆盖关闭 shell、代码执行、多代理、apps、plugins、图像、artifact、hooks、网页搜索及当前配置中各 MCP 入口，不改变供应商或持久配置；其他执行 item 一经出现即失败。该命令会产生模型用量，不进入默认离线回归。
 
-`desktop-check` 不重启、不停止任何桌面进程。它核对旧 PID 已更换、后端启动晚于配置写入、期望配置哈希一致，并只读查询当前后端启动后的 `inProgress` 记录；旧记录另计，不因数周前的陈旧行否定重启。无当前记录不证明恢复中的旧任务空闲，不能据此自动终止进程。未知活动状态和不可信路径保持失败；有明确重启授权时，仍先核对当前实际工作。
+`desktop-check` 不重启、不停止任何桌面进程。它核对旧 PID 已更换、后端启动晚于配置写入、期望配置哈希一致，并只读查询当前后端启动后的 `inProgress` 记录；旧记录另计，不因数周前的陈旧行否定重启。Codex Desktop 26.1215+ 在拉起 `codex.exe` 约数秒后会刷新 `mcp_servers.node_repl.env.SKY_CUA_NATIVE_PIPE_DIRECTORY` 的命名管道 UUID；仅当传入 `--expected-semantic-sha256` 且语义哈希匹配、该字段值符合命名管道格式且写入位于后端启动后 60 秒窗口内时，`desktop-check` 才豁免该次启动写回（返回 `volatile_pipe_write_tolerated=true`），省略参数、传 `--expected-config-sha256` 严格校验、语义配置漂移、管道值不匹配或超时写入仍保持失败。无当前记录不证明恢复中的旧任务空闲，不能据此自动终止进程。未知活动状态和不可信路径保持失败；有明确重启授权时，仍先核对当前实际工作。
 
 `accept --result <结果JSON>` 只判定已记录的业务观察，不等于新做了 live 验收。CLI 退出码与 `ok` 一致；错误对象或结果字段未满足条件不能因“打印成功”而通过。
 

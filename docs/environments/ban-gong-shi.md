@@ -52,7 +52,7 @@ intent: 记录办公室设备的受控环境事实与差异
 
 2026-07-28 16:00+08:00 的当前登录会话复核结果：
 
-- Codex 配置中的 `features.memories`、`memories.generate_memories` 与 `memories.use_memories` 均已启用；现役配置只有一个 `[features]` 和一个 `[memories]` section。
+- Codex 配置中的 `features.memories`、`memories.generate_memories` 与 `memories.use_memories` 均已启用；现役配置只有一个 `[features]` 和一个 `[memories]` section。2026-12-22 按用户要求在 `[memories]` 补充 `consolidation_model = "ai/gpt-6.3-astra"`（保留 `extract_model` 未设，阶段一抽取继续走免费 ChatGPT `gpt-6-luna`），经 `codex.exe app-server` `config/read` 与 `magpie.exe codex memories` 回读核验，备份留在办公室 `D:\Codex\.codex\tmp\office-codex-403-20261222\before-memories\config.toml`（家里证据 `D:\agents\run-evidence\office-dsh-403-20261222\RESULT.md`）。
 - CC Switch 的 `launchOnStartup=true`、`silentStartup=true`，HKCU Run 项存在；进程运行在交互会话中且没有主窗口。
 - v2rayN 的 `AutoHideStartup=true`，`Codex Office v2rayN Autostart` 计划任务存在、启用且运行；`127.0.0.1:10808` 正在监听，进程没有主窗口。
 - UU 远程的 HKCU Run 项存在，`GameViewerService` 为 `Auto` 且 `Running`；交互进程没有主窗口。
@@ -173,7 +173,7 @@ $run.output | ConvertFrom-Json
 
 2026-11-13 从家里经正式 SSH 安装并验收，证据在家里 `D:\agents\run-evidence\office-dsh-magpie-image-20261113\`。
 
-- Magpie 是便携版，在 `D:\Apps\Magpie`，网关 `http://127.0.0.1:3425`。远端安装与更新走受管入口，说明见 [RemoteMagpiePortable.md](../../managed/host-diagnostics/RemoteMagpiePortable.md)，历次运行证据在家里 `D:\agents\run-evidence\remote-magpie-portable\`。
+- Magpie 是便携版，在 `D:\Apps\Magpie`，网关 `http://127.0.0.1:3425`。该目录仅有 `magpie.exe`、无 `magpie.com`（Python/Node 子进程捕获 stdout 须直接调 `D:\Apps\Magpie\magpie.exe`）。远端安装与更新走受管入口，说明见 [RemoteMagpiePortable.md](../../managed/host-diagnostics/RemoteMagpiePortable.md)，历次运行证据在家里 `D:\agents\run-evidence\remote-magpie-portable\`。
 - DeepSeek Harness 静默装在 `D:\Apps\DeepSeek Harness`（`/S /D=`），卸载项、桌面与开始菜单快捷方式都指向这里；2026-12-17 已由 `0.2.2-rc.2`（`nightly`）原地升级至 `0.3.0-rc.4`（`stable` 通道），自动在 desktop profile 补入 `@deepseek-ai/dsh-desktop-host`。desktop profile 的 pnpm `storeDir` 是 `D:/Codex/.codex/cache/pnpm-store`。初装默认模型经 `magpie dsh` 设为 `magpie/ai/gpt-6-astra`（现役默认模型见下节）。
 - DSH 扩展插件（as of 2026-12-17）均为本地 `link:` bundle：生图工作台 `dsh-gpt-image-playground` 指向独立发布目录 `D:\Codex\tools\dsh-workbench\releases\0.2.13-web-0.10.3`（适配器 `0.2.13` + Web `v0.10.3`，取代初装 npm `0.2.8`）；独立网关 `dsh-gpt-image-playground-magpie` 位于 `D:\agents\projects\dsh-plugins\` 下，已更新为 `0.2.4`（`ca6f9e3`）zip 快照，来源记在同目录 `OFFICE-SNAPSHOT.json`；跨机更新见该项目 `AGENTS.md`。
 - DSH 的 GUI 要跑在 Administrator 的交互会话里，从家里拉起见 `ssh-mesh.md`「远端脚本的写法」里的受管入口。
@@ -202,7 +202,7 @@ $samples = foreach ($i in 1, 2) {
 
 **目录与默认值分别核对**：若网关已有目标而 DSH 未同步，在 **设置 → 模型 → Magpie · Responses → 自定义设置 → 模型目录 → 获取可用模型** 勾选、更新并保存。随后单独核对默认模型和推理档位。[目录已同步但默认仍旧的示例](<D:/agents/run-evidence/replicator/office-astra63-20261212T1641/post-add.out.txt>)。修改后用两份新回执交给[核验器](../../managed/host-diagnostics/Confirm-OfficeDshModel.ps1)。`profile-and-gateway` 只证明配置和网关。验收新会话须在同一实例确认分配了新 DSH 会话 ID，再读模型和档位；复用空白会话要注明。真实推理另需请求成功的证据。
 
-**报 403 `set not to be served` 时**：先查报错里的模型绑在哪个会话。默认模型只作用于新会话，每个会话按自己日志里最后一条 `model/selection` 请求模型，没有这条就沿用建会话时的默认值。供应商已不再列出的模型，不按报错提示回 Magpie 重新勾选。处置时让用户在该会话的模型选择器改选。用户授权代改时，先停 DSH 并备份，再在会话日志末尾追加一条 `model/selection`（`seq` 接续），把 `storages/session_projcache/sessions/<会话 ID>.json` 移入证据目录，最后按 `ssh-mesh.md` 的交互式计划任务拉起 DSH。改了默认值的 DSH 要重启，运行中是否热加载未验证。[2026-12-14 处置记录](<D:/agents/run-evidence/replicator/office-dsh-default-model-20261214/RESULT.md>)。
+**报 403 `set not to be served` 时**：先查 Magpie `app.log` 确认调用方（区分 DSH 与 `codex's call`），再查报错里的模型绑在哪个会话。对 DSH，默认模型只作用于新会话，每个会话按自己日志里最后一条 `model/selection` 请求模型，没有这条就沿用建会话时的默认值；供应商已不再列出的模型，不按报错提示回 Magpie 重新勾选。处置时让用户在该会话的模型选择器改选；用户授权代改时，先停 DSH 并备份，再在会话日志末尾追加一条 `model/selection`（`seq` 接续），把 `storages/session_projcache/sessions/<会话 ID>.json` 移入证据目录，最后按 `ssh-mesh.md` 的交互式计划任务拉起 DSH。改了默认值的 DSH 要重启，运行中是否热加载未验证。[2026-12-14 处置记录](<D:/agents/run-evidence/replicator/office-dsh-default-model-20261214/RESULT.md>)。对 Codex Desktop，旧线程绑定已下线模型且不在 `model/list` 时，`webview.asar` 会将选择器回退显示为「自定义」；用户授权代改时，停 Codex Desktop 并备份 `state_5.sqlite*`、`thread_history_1.sqlite*`、`.codex-global-state.sqlite`、`config.toml` 与目标 rollout，经离线 `codex.exe app-server` 的 `thread/resume` + `thread/settings/update` 切换模型并清理 `composer-recent-model-configurations-v1` 失效项，再经 `Start-RemoteInteractiveApp.ps1 -AppUserModelId OpenAI.Codex_2p2nqsd0c76g0!App` 在交互会话 1 拉起，并用 `codex_diagnostics.py desktop-check --expected-semantic-sha256` 验收（[2026-12-22 处置记录](<D:/agents/run-evidence/office-dsh-403-20261222/RESULT.md>)，办公室回滚点 `D:\Codex\.codex\tmp\office-codex-403-20261222\before\`）。
 
 需要查 DSH 文档时，先读办公室安装包里 `@deepseek-ai/dsh/package.json` 的版本，再用 ASAR 只读检索列出该包的 `docs/user/guide`，从实际条目读取供应商章节。参见 [ASAR 只读检索](../env-governance/gui-session.md#asar-只读检索)。
 
