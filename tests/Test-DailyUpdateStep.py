@@ -177,11 +177,12 @@ class StepTests(unittest.TestCase):
             path.mkdir(parents=True)
             (path / 'SKILL.md').write_text('fixture', encoding='utf-8')
 
-        def probe(names):
+        def probe(names, extra_args=()):
             config.write_text(json.dumps({'skills': [{'name': name} for name in names]}), encoding='utf-8')
             result = subprocess.run([
                 shutil.which('pwsh'), '-NoProfile', '-File', str(ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'),
                 '-LibraryPath', str(config), '-LibrarySkillsDir', str(library), '-ActiveRoot', str(active),
+                *extra_args,
             ], capture_output=True, check=True)
             return json.loads(result.stdout)['library']
 
@@ -189,6 +190,7 @@ class StepTests(unittest.TestCase):
         self.assertEqual(clean['status'], 'ok')
         self.assertEqual(clean['active_skill_count'], 1)
         self.assertEqual(clean['system_skill_count'], 1)
+        self.assertEqual(probe(['shared'], ('-Json',)), clean)
         for names, field in [(['shared', 'shared'], 'duplicate_registrations'),
                              (['shared', 'stale'], 'stale_registrations')]:
             with self.subTest(names=names):

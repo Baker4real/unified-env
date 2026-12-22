@@ -68,9 +68,9 @@ for ($index = 0; $index -lt 11; $index++) {
 }
 [IO.File]::WriteAllLines($logPath, $logLines, $utf8)
 
-function Invoke-MeshEntry([string]$DiagnosticLogPath) {
+function Invoke-MeshEntry([string]$DiagnosticLogPath, [string[]]$ExtraArgs = @()) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $entry, '-LogPath', $DiagnosticLogPath)) { $psi.ArgumentList.Add($argument) }
+    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $entry, '-LogPath', $DiagnosticLogPath) + $ExtraArgs)) { $psi.ArgumentList.Add($argument) }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
@@ -115,4 +115,8 @@ $missing = Invoke-MeshEntry $missingLog
 $missingReport = $missing.stdout | ConvertFrom-Json -ErrorAction Stop
 if ($missing.exitCode -ne 0 -or $missingReport.log.logStatus -ne 'not-found' -or $null -ne $missingReport.log.derpEofCount -or $null -ne $missingReport.log.handshakeFailureCount) { throw 'A missing daemon log was presented as a clean scan' }
 
-[ordered]@{ status = 'passed'; cases = 3; evidence = $evidence } | ConvertTo-Json -Compress
+$jsonSwitch = Invoke-MeshEntry $missingLog @('-Json')
+$jsonSwitchReport = $jsonSwitch.stdout | ConvertFrom-Json -ErrorAction Stop
+if ($jsonSwitch.exitCode -ne 0 -or $jsonSwitchReport.status -ne 'completed' -or $jsonSwitchReport.peers.Count -ne 2) { throw 'Compatibility -Json switch failed on Get-TailscaleMeshDiagnostic.ps1' }
+
+[ordered]@{ status = 'passed'; cases = 4; evidence = $evidence } | ConvertTo-Json -Compress

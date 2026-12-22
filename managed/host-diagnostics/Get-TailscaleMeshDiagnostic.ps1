@@ -4,7 +4,8 @@ param(
     [ValidateCount(1, 16)]
     [ValidateNotNullOrEmpty()]
     [string[]]$TargetHost = @('minmin-guai-office', 'zi-xi-shi'),
-    [string]$LogPath
+    [string]$LogPath,
+    [switch]$Json
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
