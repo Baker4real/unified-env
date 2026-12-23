@@ -62,9 +62,9 @@ python -B -I 'D:\Codex\tools\asar-extract\asar_extract.py' grep 'D:\Apps\Google.
 pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCustomizationStatus.ps1 -LanguageOnly -WaitSeconds 5
 ```
 
-- `reconciler.status=language-degraded` 时先读 `languageIssue`（提取失败会附带内嵌 ZIP/标记/`i18n/zh-CN.json` 的具体根因），同时可查 `reconciler.skippedLayers` 确认其他层（如 `wsl`）是否降级。核对语言层是否跳过、中文包能否读出且与构建记录的 SHA-256 一致，以及主窗口地址是否命中加载规则。旧的 `adopt` 记录没有中文包指纹，不能据此证明内容完整。
+- `reconciler.status=language-degraded` 时先读 `languageIssue`（提取失败会附带内嵌 ZIP/标记/`i18n/zh-CN.json` 的具体根因；若同时触发 `language-server-changed`，`status` 与 `reconcile --dry-run` 仍保留 `languageIssue` 与 `skippedLayers`），同时可查 `reconciler.skippedLayers` 确认其他层（如 `wsl`）是否降级。核对语言层是否跳过、中文包能否读出且与构建记录的 SHA-256 一致，以及主窗口地址是否命中加载规则。旧的 `adopt` 记录没有中文包指纹，不能据此证明内容完整。
 - `up-to-date` 表示磁盘检查通过，`pending-ready` 表示有包待生效。两者都不能证明窗口已显示中文。只有窗口检查返回 `status=verified`、`language=zh-CN` 才通过。`en` 或 `mixed` 表示读到英文或混合控件；`unknown` 时查看 `reason`，先确认已打开唯一主窗口并展开侧栏。不要为验证自动关闭用户窗口。
-- Antigravity 2.39 的 `WINDOW_ORIGIN` 是 HTTPS，2.40 改为 HTTP；2.41.1 将前端文案迁至内嵌 `i18n/<locale>.json`（由 `enable-i18n` 门控，`main.js` 不再含 `"Automations"` 静态字面量），且 `index.html` 改为 `<script src="/main.js?v=<hash>">`。对账器在 vendor `runtime-bundle.mjs` 未命中时回退到受管 ZIP 校验提取（核验 `main.js` 唯一性、CRC32、`chrome.i18n.getMessage(` 标记与同包 `i18n/zh-CN.json`），同步启用原生 `zh-CN` i18n（兼容 2.41.1 与 2.42.0 含 `storageService` 的初始化调用形态，记录于 `layers.language.hasZhCnCatalog` / `layers.language.nativeI18n`；若官方包存在 `i18n/zh-CN.json` 但原生 i18n 入口失配，`status` 会立即报 `language-degraded` 而非静默报告 `up-to-date`）并保留 `desktop-zhcn` 覆盖层与标题翻译，同时在 `dist/customScheme.js` 仅对 `127.0.0.1` 的 HTTP/HTTPS `/main.js*` 注册重定向并在回调内精确校验 `pathname === '/main.js'`。若将来入口或地址改变，先核对官方 `dist/constants.js`、`dist/customScheme.js` 与内嵌 `index.html` 的实际注册，再扩展测试。不要扩大到任意主机或全部脚本。
+- Antigravity 2.39 的 `WINDOW_ORIGIN` 是 HTTPS，2.40 改为 HTTP；2.41.1 将前端文案迁至内嵌 `i18n/<locale>.json`（由 `enable-i18n` 门控，`main.js` 不再含 `"Automations"` 静态字面量），且 `index.html` 改为 `<script src="/main.js?v=<hash>">`。对账器在 vendor `runtime-bundle.mjs` 未命中时回退到受管 ZIP 校验提取（核验 `main.js` 唯一性、CRC32、`chrome.i18n.getMessage(` 标记与同包 `i18n/zh-CN.json`），同步启用原生 `zh-CN` i18n（兼容 2.41.1、2.42.0 含 `storageService` 以及 2.43.0 `enabled` 变量 + `autoSwitchMode` 尾参形态，并拦截运行期 `setEnabled(false)` 防止实验开关回退英文；记录于 `layers.language.hasZhCnCatalog` / `layers.language.nativeI18n`；若官方包存在 `i18n/zh-CN.json` 但原生 i18n 入口失配，`status` 会立即报 `language-degraded` 而非静默报告 `up-to-date`）并保留 `desktop-zhcn` 覆盖层与标题翻译，同时在 `dist/customScheme.js` 仅对 `127.0.0.1` 的 HTTP/HTTPS `/main.js*` 注册重定向并在回调内精确校验 `pathname === '/main.js'`。若将来入口或地址改变，先核对官方 `dist/constants.js`、`dist/customScheme.js` 与内嵌 `index.html` 的实际注册，再扩展测试。不要扩大到任意主机或全部脚本。
 
 恢复前确认 `updateTarget.ready`、同版本官方备份及哈希，保留现有组合包与状态。普通 `Apply` 保留已跟踪的降级包，避免在旧补丁上重复叠加。经授权部署修复后，运行上方 `Rebuild -StageOnly`，检查 `appliedLayers` 和 `skippedLayers`，确认其他层不丢失。用户保存工作并正常退出后从原快捷方式启动，再复查磁盘和窗口。只有在接受撤下全部叠加层时才使用 `Rollback`。
 
@@ -76,7 +76,7 @@ pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCust
 node ./managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs --check-titles
 ```
 
-`offlineTitles=passed` 表示已按构建记录校验中文包，并在离线环境执行了标题选择器、监听绑定与刷新去重；当构建记录含 `nativeI18n=true` 时同步校验包内存在唯一的同步原生 `zh-CN` 初始化入口。`pending-ready` 检查待生效包，`up-to-date` 检查磁盘上的现役包。窗口是否已切换需在用户正常退出并通过受管启动器重开后确认。用 `Fixing UI bugs` 检查能否显示「修复界面问题」。已有中文、协调器默认名和词典规则未覆盖的标题保留原文。
+`offlineTitles=passed` 表示已按构建记录校验中文包，并在离线环境执行了标题选择器、监听绑定与刷新去重；当构建记录含 `nativeI18n=true` 时同步校验包内存在唯一的同步原生 `zh-CN` 初始化入口与 `setEnabled(false)` 防回退守卫。`pending-ready` 检查待生效包，`up-to-date` 检查磁盘上的现役包。窗口是否已切换需在用户正常退出并通过受管启动器重开后确认。用 `Fixing UI bugs` 检查能否显示「修复界面问题」。已有中文、协调器默认名和词典规则未覆盖的标题保留原文。
 
 若这项检查失败，先核实对应版本的 `settings.json`。离线验收要求 `onlineTranslate`、`titleWriteBack` 均为 `false`。后者控制持久化改名，显示译文无需开启它。再查 `layers.language.titleHooks`，`selector` 对应标题提取，`watcher` 对应新会话更新。旧记录缺字段时以实际包的检查为准。升级改变代码结构后，在 `patchConversationTitles` 和 `verifyLanguageLoader` 中同步适配，不直接改生成包。
 

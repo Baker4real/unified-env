@@ -1300,7 +1300,9 @@ ${oldScheme}
     'main.js': i18nMainBody,
   }, 'MZ\x90\x00patched-prompt-slot');
   await fsp.writeFile(v241.lsPath, patchedPromptLs);
-  assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
+  const lsChangedStatus = runCli(['status', ...v241.commonArgs], v241Cli);
+  assert.equal(lsChangedStatus.status, 'language-server-changed');
+  assert.equal(lsChangedStatus.languageIssue ?? null, null, 'Healthy active build must not report a languageIssue on language-server-changed');
   assert.equal(runCli(['reconcile', '--dry-run', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
   const syncedLs = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);
   assert.equal(syncedLs.status, 'language-server-synced');
@@ -1388,6 +1390,53 @@ ${oldScheme}
   ctx242.boot242(null, () => storageToken, (cfg) => { calls242.push(cfg); return cfg; }, () => { throw new Error('b7e should not run'); });
   assert.deepEqual({ ...calls242[0] }, { enabled: true, storageService: storageToken, appConfigLocale: 'zh-CN' });
 
+  // Antigravity 2.43.0 passes enabled:fa (Promise variable), appends autoSwitchMode:"post_tos",
+  // and wires a reactive experiment watcher that may invoke controller.setEnabled(false, storage).
+  const i18nMainBody243 = [
+    'const labels = ["New Conversation", "Plugins", "Settings", "enable-i18n"];',
+    'const msg = () => chrome.i18n.getMessage("9040540959938526107");',
+    'function boot243(U, aa, q7e, U6e) { let fa=U6e(U,aa,!1); let ua=q7e({enabled:fa,storageService:aa(),appConfigLocale:window.__APP_CONFIG__?.locale||void 0,autoSwitchMode:"post_tos"}); return ua; }',
+  ].join('\n');
+  const patched243Res = patchNativeI18n(Buffer.from(i18nMainBody243), { hasZhCnCatalog: true });
+  assert.equal(patched243Res.nativeI18n, true);
+  const patched243Str = patched243Res.uiBuffer.toString('utf8');
+  verifyNativeI18nInBundle(patched243Str, true);
+  assert.throws(() => verifyNativeI18nInBundle(patched243Str.replace('"zh-CN"', 'void 0'), true), /native zh-CN i18n/);
+  assert.throws(() => verifyNativeI18nInBundle(patched243Str.replace('__i18n.setEnabled=', '__i18n.other='), true), /disable guard/);
+  const calls243 = [];
+  const setEnabledCalls243 = [];
+  const ctx243 = vm.createContext({
+    window: { __APP_CONFIG__: {} },
+    chrome: { i18n: { getMessage: () => '归档此对话' } },
+  });
+  vm.runInContext(patched243Str, ctx243);
+  const controller243 = ctx243.boot243(
+    null,
+    () => storageToken,
+    (cfg) => {
+      calls243.push(cfg);
+      return {
+        get locale() { return cfg.appConfigLocale; },
+        setEnabled(enabled, storage) {
+          setEnabledCalls243.push({ enabled, storage });
+          return Promise.resolve(enabled);
+        },
+      };
+    },
+    () => Promise.resolve(false),
+  );
+  assert.deepEqual({ ...calls243[0] }, {
+    enabled: true,
+    storageService: storageToken,
+    appConfigLocale: 'zh-CN',
+    autoSwitchMode: 'post_tos',
+  });
+  assert.equal(controller243.locale, 'zh-CN');
+  assert.equal(await controller243.setEnabled(false, storageToken), false);
+  assert.equal(setEnabledCalls243.length, 0, 'Reactive setEnabled(false) must not disable forced native zh-CN i18n');
+  assert.equal(await controller243.setEnabled(true, storageToken), true);
+  assert.deepEqual(setEnabledCalls243, [{ enabled: true, storage: storageToken }]);
+
   // patchNativeI18n degrades cleanly when call shape drifts or catalog is absent
   assert.equal(patchNativeI18n(Buffer.from(i18nMainBody), { hasZhCnCatalog: false }).nativeI18n, false);
   assert.equal(patchNativeI18n(Buffer.from(i18nMainBody.replace('appConfigLocale:', 'otherLocale:')), { hasZhCnCatalog: true }).nativeI18n, false);
@@ -1408,6 +1457,19 @@ ${oldScheme}
   const v243Status = runCli(['status', ...v243Drift.commonArgs], v241Cli);
   assert.equal(v243Status.status, 'language-degraded', 'Drifted native i18n signature with zh-CN catalog must not report up-to-date');
   assert.match(v243Status.languageIssue, /native i18n bootstrap anchor/i);
+
+  // Subsequent equal-length language_server.exe patch must not hide an existing languageIssue behind language-server-changed.
+  await fsp.writeFile(v243Drift.lsPath, buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody.replace('appConfigLocale:', 'otherLocale:'),
+  }, 'MZ\x90\x00patched-prompt-slot'));
+  const v243LsChanged = runCli(['status', ...v243Drift.commonArgs], v241Cli);
+  assert.equal(v243LsChanged.status, 'language-server-changed');
+  assert.match(v243LsChanged.languageIssue || '', /native i18n bootstrap anchor/i);
+  const v243DryRun = runCli(['reconcile', '--dry-run', ...v243Drift.commonArgs], v241Cli);
+  assert.equal(v243DryRun.status, 'language-server-changed');
+  assert.match(v243DryRun.languageIssue || '', /native i18n bootstrap anchor/i);
 
   assert.equal(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: false }), null);
   assert.match(languageLoaderIssue(legacyHttpScheme, httpOrigin, true, { requiresQuery: true }), /query string/);
@@ -1626,14 +1688,25 @@ function verifyOfflineTitleRefresh(bundle) {
 
 function verifyNativeI18nInBundle(bundle, expectedEnabled) {
   if (!expectedEnabled) return;
-  const calls = bundle.match(/\b[\w$]+\(\{enabled:!0,(?:[\w$]+:[^,{}()]+(?:\([^()]*\))?,)*appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|"zh-CN"\}\)/g);
+  const prop = String.raw`,[\w$]+:(?:"[^"]*"|'[^']*'|[^,{}()]+(?:\([^()]*\))?)`;
+  const calls = bundle.match(new RegExp(
+    String.raw`\b[\w$]+\(\{enabled:!0(?:${prop})*,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|"zh-CN"(?:${prop})*\}\)`,
+    'g',
+  ));
   assert.equal(calls?.length, 1, 'Expected exactly one synchronous native zh-CN i18n bootstrap call');
+  assert.ok(
+    bundle.includes('__i18n.setEnabled=(__en,__st)=>__en?__orig.call(__i18n,__en,__st):Promise.resolve(!1)'),
+    'Expected native i18n reactive disable guard in bundle',
+  );
 }
 
 function checkInstalledTitles() {
   const status = runCli(['status'], path.join(VENDOR_ROOT, 'reconcile-addons.mjs'));
   const pending = status.status === 'pending-ready';
-  assert.ok(pending || status.status === 'up-to-date', status.languageIssue || status.status);
+  assert.ok(
+    pending || status.status === 'up-to-date',
+    status.languageIssue ? `${status.status}: ${status.languageIssue}` : status.status,
+  );
   const state = path.join(VENDOR_ROOT, 'state');
   const record = JSON.parse(fs.readFileSync(path.join(state, pending ? 'pending-apply.json' : 'active-build.json'), 'utf8'));
   assert.equal(record.version, status.version);

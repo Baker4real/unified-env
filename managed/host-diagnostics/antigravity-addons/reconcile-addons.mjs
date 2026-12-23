@@ -549,18 +549,31 @@ async function inspectEmbeddedUiMetadata(lsPath, { extractMain = false, checkCat
 // Antigravity 2.41+ ships official i18n/zh-CN.json behind the enable-i18n flag.
 // Enabling it synchronously avoids waiting on remote Mendel flags and localizes
 // chrome.i18n.getMessage() strings before the first React render.
+const I18N_OPTION_PROP = String.raw`,[\w$]+:(?:"[^"]*"|'[^']*'|[^,{}()]+(?:\([^()]*\))?)`;
+const NATIVE_I18N_SET_ENABLED_GUARD =
+  '((__i18n,__orig)=>(__i18n&&typeof(__orig=__i18n.setEnabled)==="function"&&(__i18n.setEnabled=(__en,__st)=>__en?__orig.call(__i18n,__en,__st):Promise.resolve(!1)),__i18n))';
+
 function patchNativeI18n(buffer, { hasZhCnCatalog = false } = {}) {
   if (!hasZhCnCatalog) return { uiBuffer: buffer, nativeI18n: false };
   const source = buffer.toString('utf8');
   if (!source.includes('chrome.i18n.getMessage(') || !source.includes('"enable-i18n"')) {
     return { uiBuffer: buffer, nativeI18n: false };
   }
-  // Antigravity 2.41.1 passes {enabled:fn(...),appConfigLocale:...}; 2.42.0 inserts ,storageService:aa() between them.
-  const i18nInit = /(\b[\w$]+\(\{enabled:)([\w$]+\([^()]*(?:\([^()]*\)[^()]*)*\))((?:,[\w$]+:[^,{}()]+(?:\([^()]*\))?)*,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|)(void 0)(\}\))/g;
+  // Antigravity 2.41.1 passes {enabled:fn(...),appConfigLocale:...}; 2.42.0 inserts ,storageService:aa();
+  // 2.43.0 passes an identifier enabled:fa, appends ,autoSwitchMode:"post_tos", and attaches a reactive
+  // watcher that may call controller.setEnabled(false, storage) when remote enable-i18n is off.
+  const i18nInit = new RegExp(
+    String.raw`(\b[\w$]+\(\{enabled:)([\w$]+(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?)((?:${I18N_OPTION_PROP})*,appConfigLocale:window\.__APP_CONFIG__\?\.locale\|\|)(void 0)((?:${I18N_OPTION_PROP})*\}\))`,
+    'g',
+  );
   if (source.match(i18nInit)?.length !== 1) {
     return { uiBuffer: buffer, nativeI18n: false };
   }
-  const patched = source.replace(i18nInit, '$1!0$3"zh-CN"$5');
+  const patched = source.replace(
+    i18nInit,
+    (_m, open, _enabledExpr, mid, _voidZero, close) =>
+      `${NATIVE_I18N_SET_ENABLED_GUARD}(${open}!0${mid}"zh-CN"${close})`,
+  );
   return { uiBuffer: Buffer.from(patched, 'utf8'), nativeI18n: true };
 }
 
@@ -2234,6 +2247,14 @@ async function inspectLive(opts) {
   let state = 'needs-reconcile';
   let languageIssue;
   const pendingTargetSha = pending ? (pending.replaceTargetSha256 || pending.officialSha256) : null;
+  const activeMatchesAsar = Boolean(active && active.combinedSha256 === currentAsarSha);
+  const activeMatchesLive = Boolean(activeMatchesAsar && active.languageServerSha256 === lsSha);
+  const activeMatchesLsChanged = Boolean(
+    activeMatchesAsar &&
+    lsSha &&
+    active.languageServerSha256 &&
+    active.languageServerSha256 !== lsSha
+  );
   if (
     pending &&
     pendingAsarExists &&
@@ -2242,7 +2263,7 @@ async function inspectLive(opts) {
     pending.reconcilerSha256 === reconcilerSha256
   ) {
     state = 'pending-ready';
-  } else if (active && active.combinedSha256 === currentAsarSha && active.languageServerSha256 === lsSha) {
+  } else if (activeMatchesLive || activeMatchesLsChanged) {
     if (entries.has('dist/customScheme.js') || entries.has('dist/constants.js')) {
       if (!markers.includes('desktop-zhcn') || active.layers?.language?.status === 'skipped') {
         languageIssue = active.layers?.language?.reason || 'Desktop-zhcn loader missing';
@@ -2267,21 +2288,14 @@ async function inspectLive(opts) {
         }
       }
     }
-    state = languageIssue ? 'language-degraded' : 'up-to-date';
-  } else if (
-    active &&
-    active.combinedSha256 === currentAsarSha &&
-    lsSha &&
-    active.languageServerSha256 &&
-    active.languageServerSha256 !== lsSha
-  ) {
-    state = 'language-server-changed';
+    state = activeMatchesLive
+      ? (languageIssue ? 'language-degraded' : 'up-to-date')
+      : 'language-server-changed';
   } else if (markers.length > 0) {
     state = 'already-patched-untracked';
   }
 
-  const activeMatchesLive = Boolean(active && active.combinedSha256 === currentAsarSha && active.languageServerSha256 === lsSha);
-  const skippedLayers = activeMatchesLive && Array.isArray(active.skippedLayers) ? active.skippedLayers : [];
+  const skippedLayers = (activeMatchesLive || activeMatchesLsChanged) && Array.isArray(active.skippedLayers) ? active.skippedLayers : [];
 
   return {
     state,
@@ -2383,6 +2397,7 @@ async function cmdReconcile(opts) {
           combinedSha256: info.currentAsarSha,
           languageServerSha256: info.languageServerSha256,
           markers: info.markers,
+          languageIssue: info.languageIssue,
         };
       }
       const check = await verifyLanguageServerEmbeddedUiUnchanged(info, opts.stateRoot);
