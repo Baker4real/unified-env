@@ -5,7 +5,7 @@ third-party code. List the archive once, extract only the bundles you need, then
 
   python -B -I asar_extract.py list <app.asar> [--grep REGEX] [--min-size BYTES] [--max-files N] [--json]
   python -B -I asar_extract.py grep <app.asar> <regex> [--paths REGEX] [--context CHARS] [--max-per-file N]
-  python -B -I asar_extract.py extract <app.asar> <path-in-asar>... --out <empty dir>
+  python -B -I asar_extract.py extract --out <empty dir> <app.asar> <path-in-asar>...
 
 `grep` names the file each match is in, which `rg -a` over the whole archive cannot; narrow it
 with --paths (e.g. '^out/') to skip node_modules. Prefer an exact discovered bundle
