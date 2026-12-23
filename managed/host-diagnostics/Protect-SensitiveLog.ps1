@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$LiteralPath,
     [ValidateRange(1,10000)][int]$Tail = 200,
     [ValidateRange(1,1000)][int]$MaxLines = 40,
+    [Alias('MaxTotalBytes')]
     [ValidateRange(256,65536)][int]$MaxBytes = 6000,
     [datetime]$Since
 )

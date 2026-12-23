@@ -114,6 +114,7 @@ intent: 记录家里设备的受控环境事实与差异
 - `DISPLAY1`、`DISPLAY2` 等编号会随拓扑重排，不能作为端口的持久身份。诊断时应使用 Windows CCD 的 target device path 与 `outputTechnology` 区分 DP/HDMI。微信或 CC Switch 点击后无主界面时，先检查顶层窗口的 monitor、`WINDOWPLACEMENT`、DWM cloaked 状态和恢复矩形，把窗口恢复到当前活动工作区后再调整显示拓扑。
 - 更改拓扑前必须保存完整 CCD path/mode 基线和精确回滚数据；先临时应用并确认画面稳定，再持久化。若屏幕枚举只出现 `WinDisc` / GameViewer 虚拟显示，或 `GetDisplayConfigBufferSizes` 返回零路径，说明虚拟显示层正在干扰物理拓扑查询，此时不得写入持久显示配置。
 - 历史记录：2026-07-18 曾验收 DP 主路径 `3840 × 2160 @ 165 Hz`（当时 HDMI target 保留但不活动），2026-12-15 已由上述 HDMI 2.1 主路径替代；后续操作仍须现场查询 live CCD，不以历史验收代替当前状态。
+- 2026-12-23 长开机 DWM 泄漏二次复发治理与前置预警：连续运行 `18.04` 天后 `Odyssey G7` HDMI 2.1 在 `VIDEOIDLE=300 s` 下近 24 h 仍触发 14 次 `Kernel-PnP 1010` 意外移除并伴随 50 次 `LiveKernelEvent 1a8/1b8`，`dwm.exe` 再度膨胀至 `54.5 GB` WDDM 显存计数；单次提权重建 `dwm.exe` 后静置 6 s 增量为 `0.00 MB`。已将平衡方案交流超时调长为 `VIDEOIDLE=1800 s`（30 min）、`STANDBYIDLE=3600 s`（60 min），将 `QQLiveService` 设为 `Manual` 并通过 `StartupApproved\Run` 禁用 `EADM`、`MicrosoftEdgeAutoLaunch_*`、`BaiduYunGuanjia` 与计划任务 `\Ubisoft\Ubisoft Connect Background Update`（保留 `aura-lights-off.lnk` 及其他必需项），并部署无窗口只读预警脚本 `D:\Codex\tools\host-health-watchdog\check_host_health.py`（计划任务 `\Codex Host Health Watchdog`，已过 `Get-ConsoleLaunchAudit.ps1` 零发现验收）。证据见 `D:\agents\run-evidence\frostpunk-fix-20261223\evidence.md`。
 
 ## Aura 风扇灯自动关闭
 

@@ -31,6 +31,8 @@ $results += [pscustomobject]@{ case = 'exemption-limited-to-long-token-rule'; pa
 $results += [pscustomobject]@{ case = 'source-unchanged'; passed = ((Get-FileHash -LiteralPath $log -Algorithm SHA256).Hash -eq $before) }
 $limited = & $entry -LiteralPath $log -Tail 100 -MaxLines 1 -MaxBytes 256 | ConvertFrom-Json
 $results += [pscustomobject]@{ case = 'bounded-projection'; passed = ($limited.returnedRows -le 1 -and $limited.utf8Bytes -le 256 -and $limited.truncated) }
+$aliased = & $entry -LiteralPath $log -Tail 100 -MaxLines 1 -MaxTotalBytes 256 | ConvertFrom-Json
+$results += [pscustomobject]@{ case = 'max-total-bytes-alias'; passed = ($aliased.returnedRows -le 1 -and $aliased.utf8Bytes -le 256 -and $aliased.truncated) }
 $ipLog = Join-Path $root 'ip-input.txt'
 [IO.File]::WriteAllLines($ipLog, @(
     ' * HTTP API     127.0.0.1:12000 build 10.0.22631.4317',
