@@ -36,7 +36,7 @@ class FinalizeTests(unittest.TestCase):
         self.now = dt.datetime.now(dt.UTC)
 
     def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed',
-                include_office=True, include_dsh=True, required='health'):
+                include_office=True, include_dsh=True, include_home_network=True, required='health'):
         start = (started_at or self.now).astimezone(TAIPEI)
         run = self.collection / (start.strftime('%Y%m%d-%H%M%S') + '-' + label)
         run.mkdir()
@@ -61,6 +61,13 @@ class FinalizeTests(unittest.TestCase):
                                  'version': '0.33.0', 'latest': '0.33.0', 'verified': True}]})
                 units.append({'id': unit_id, 'status': 'processed', 'evidence': [file],
                               'checks': [{'path': file, 'equals': {'ok': True, 'status': 'verified'}}]})
+        if include_home_network:
+            manifest['required_units'].append('home-network-patrol')
+            put(run / 'home-network-patrol.json', {
+                'schema_version': 1, 'mode': 'read-only', 'ok': True, 'status': 'healthy',
+                'summary': {'devices_checked': 3, 'devices_ok': 3, 'critical_count': 0, 'warning_count': 0}})
+            units.append({'id': 'home-network-patrol', 'status': 'processed', 'evidence': ['home-network-patrol.json'],
+                          'checks': [{'path': 'home-network-patrol.json', 'equals': {'ok': True, 'mode': 'read-only'}}]})
         if include_office:
             manifest['required_units'].append('office-inventory')
             put(run / 'office-inventory.json', {
@@ -76,7 +83,7 @@ class FinalizeTests(unittest.TestCase):
         return run
 
     def checkpoint(self, run, digest, counts=None, completed_at=None, status='completed'):
-        counts = counts or {'processed': 4, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
+        counts = counts or {'processed': 5, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         put(run / 'scope-checkpoint.json', {'finalize_schema_version': 1,
             'scope_manifest': 'scope-manifest.json', 'scope_manifest_sha256': digest, 'status': status,
             'counts': counts, 'scope_total': sum(counts.values()), 'completed_at': (completed_at or self.now).isoformat()})
@@ -121,6 +128,36 @@ class FinalizeTests(unittest.TestCase):
         run = self.receipt('no-dsh', include_dsh=False)
         self.index(run)
         self.assertEqual(self.assert_refused(run)['reason'], 'dsh-inventory-required')
+
+    def test_home_network_patrol_cannot_be_omitted_from_a_successful_run(self):
+        run = self.receipt('no-home-net', include_home_network=False)
+        self.index(run)
+        self.assertEqual(self.assert_refused(run)['reason'], 'home-network-patrol-required')
+        self.assertFalse(self.latest.exists())
+
+    def test_home_network_patrol_proof_must_verify_read_only_and_zero_criticals(self):
+        run = self.receipt('home-net-proof')
+        path = run / 'home-network-patrol.json'
+        proof = json.loads(path.read_bytes())
+        put(path, {**proof, 'mode': 'write'})
+        self.index(run, replace=True)
+        self.assertEqual(self.assert_refused(run)['reason'], 'business-predicate-mismatch')
+        for change in (
+            {'schema_version': 2},
+            {'status': 'unknown-ok'},
+            {'summary': {'devices_checked': 3, 'devices_ok': 2, 'critical_count': 0, 'warning_count': 0}},
+            {'summary': {'devices_checked': 3, 'devices_ok': 3, 'critical_count': 1, 'warning_count': 0}},
+        ):
+            with self.subTest(change=change):
+                put(path, {**proof, **change})
+                self.index(run, replace=True)
+                self.assertEqual(self.assert_refused(run)['reason'], 'home-network-patrol-unverified')
+                self.assertFalse(self.latest.exists())
+        put(path, dict(proof, status='warn'))
+        self.index(run, replace=True)
+        result, value = self.finalize(run)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(value['status'], 'published')
 
     def test_dsh_inventory_checks_both_versions_and_disabled_plugins(self):
         run = self.receipt('dsh')
@@ -256,7 +293,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(value['status'], 'published')
         self.assertEqual(value['local_date'], self.now.astimezone(TAIPEI).date().isoformat())
-        self.assertEqual(value['counts'], {'processed': 4, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
+        self.assertEqual(value['counts'], {'processed': 5, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
         expected = (first / 'RESULT.md').read_bytes()
         self.assertEqual(self.latest.read_bytes(), expected)
         original_mtime = self.latest.stat().st_mtime_ns

@@ -260,6 +260,31 @@ def validate_dsh_inventory(run, name, json_evidence, checked_paths):
                     and row.get('live') is row['enabled'], reason)
 
 
+HOME_NETWORK_UNIT = 'home-network-patrol'
+
+
+def validate_home_network_patrol(run, json_evidence, checked_paths):
+    reason = 'home-network-patrol-unverified'
+    candidates = [
+        run.output_path('home-network-patrol-after.json'),
+        run.output_path('home-network-patrol.json'),
+    ]
+    proof = None
+    for path in candidates:
+        if path in checked_paths and isinstance(json_evidence.get(path), dict):
+            proof = json_evidence[path]
+            break
+    require(proof is not None and int_equals(proof.get('schema_version'), 1)
+            and proof.get('mode') == 'read-only'
+            and proof.get('ok') is True
+            and proof.get('status') in ('healthy', 'warn'), reason)
+    summary = proof.get('summary')
+    require(isinstance(summary, dict)
+            and int_equals(summary.get('devices_checked'), 3)
+            and int_equals(summary.get('devices_ok'), 3)
+            and int_equals(summary.get('critical_count'), 0), reason)
+
+
 def validate_units(run, manifest, read_bound, completed):
     require(isinstance(manifest, dict), 'invalid-manifest')
     required = manifest.get('required_units')
@@ -269,6 +294,7 @@ def validate_units(run, manifest, read_bound, completed):
             'invalid-unit-scope')
     require('office-inventory' in required, 'office-inventory-required')
     require(all(key in required for key in DSH_INVENTORIES), 'dsh-inventory-required')
+    require(HOME_NETWORK_UNIT in required, 'home-network-patrol-required')
     names = required + optional
     require(all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names),
             'invalid-unit-scope')
@@ -310,6 +336,8 @@ def validate_units(run, manifest, read_bound, completed):
             validate_office_inventory(run, json_evidence, checked_paths)
         if name in DSH_INVENTORIES:
             validate_dsh_inventory(run, name, json_evidence, checked_paths)
+        if name == HOME_NETWORK_UNIT:
+            validate_home_network_patrol(run, json_evidence, checked_paths)
         if name == 'codex-plugins' and outcome == 'processed':
             validate_codex_plugin_adoption(json_evidence, checked_paths)
         counts[outcome] += 1

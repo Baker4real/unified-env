@@ -276,6 +276,10 @@ python scripts/daily-update/preflight-summary.py runtime-command --component npm
 
 该摘要不替代逐项证据。缺少必查单位返回 `office-inventory-required`；只附文件而未检查或摘要与本轮不符时返回 `office-inventory-unverified`。保留当次报告，补齐真实检查后再发布，不回填历史数据。
 
+### 家庭网络巡检
+
+`required_units` 同时列入 `home-network-patrol`，把通过验收的巡检收据（未修复为 `home-network-patrol.json`，自主修复后为 `home-network-patrol-after.json` 并保留基线文件）列入 `evidence` 和 `checks`（`equals` 至少核对 `ok: true`、`mode: "read-only"`）。缺单位返回 `home-network-patrol-required`，校验不通过返回 `home-network-patrol-unverified`。顶层须满足 `schema_version: 1`、`mode: "read-only"`、`ok: true`、`status` 为 `"healthy"` 或 `"warn"`，且 `summary` 中 `devices_checked == 3`、`devices_ok == 3`、`critical_count == 0`。
+
 ### DSH 插件清单
 
 `required_units` 同时列入 `home-dsh-plugins` 和 `office-dsh-plugins`，每个单位把同名 `.json` 一并列入 `evidence` 和 `checks`，`equals` 核对 `ok: true`、`status: "verified"`。按当次设备和 desktop profile 生成，不能复用上轮收据。缺单位返回 `dsh-inventory-required`，核对不通过返回 `dsh-inventory-unverified`。
