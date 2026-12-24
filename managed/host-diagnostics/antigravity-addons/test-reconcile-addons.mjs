@@ -21,6 +21,7 @@ import {
   parseArgs,
   patchContextLocalApi,
   patchContextMeterCollector,
+  patchContextMeterCore,
   patchContextMeterEnhance,
   patchContextMeterRenderer,
   patchContextMeterStorage,
@@ -28,6 +29,7 @@ import {
   patchContextModulesConfig,
   patchNativeI18n,
   unpackAsar,
+  verifyContextQuotaMatchingBehavior,
   walkAsar,
 } from './reconcile-addons.mjs';
 
@@ -277,6 +279,117 @@ async function verifyPatchedContextDistBehavior(distDir, tmpRoot) {
       rendererSrc.includes('showEnhancePromptResult(false, resolveLsErr)') &&
       rendererSrc.includes('showEnhancePromptResult(false, resolveLsCatchErr)'),
     'real meter-renderer.js must mirror language server restart results into visible #enhance-prompt-result',
+  );
+
+  // 6b. Real extracted dist/meter-core.js + dist/meter-renderer.js zh-CN effort & unified Gemini Models pool matching
+  const corePath = path.join(distDir, 'meter-core.js');
+  delete cjsRequire.cache[cjsRequire.resolve(corePath)];
+  const patchedCore = cjsRequire(corePath);
+  const unifiedQuotaSnap = patchedCore.buildModelQuotaSnapshot({
+    userStatusRes: {
+      userStatus: {
+        cascadeModelConfigData: {
+          clientModelConfigs: [
+            { label: 'Gemini Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' }, quotaInfo: { remainingFraction: 0.96 } },
+            { label: 'Gemini Carbon (High)', modelId: 'gemini-4-carbon-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M427' }, quotaInfo: { remainingFraction: 0.96 } },
+            { label: 'Gemini Helium (XHigh)', modelId: 'gemini-helium-xhigh', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M559' }, quotaInfo: { remainingFraction: 0.96 } },
+            { label: 'Gemini Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M525' }, quotaInfo: { remainingFraction: 0.96 } },
+            { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M402' }, quotaInfo: { remainingFraction: 0 } },
+          ],
+        },
+      },
+    },
+    quotaSummaryRes: {
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen',
+            buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.46 }],
+          },
+          {
+            displayName: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5',
+            buckets: [{ bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0 }],
+          },
+        ],
+      },
+    },
+    currentModel: 'Gemini Neon 极高',
+    fetchMeta: { fetchedAtMs: Date.now() },
+  });
+  assert.equal(unifiedQuotaSnap.activeStatus, 'available', 'real meter-core.js must match Gemini Neon 极高');
+  assert.equal(unifiedQuotaSnap.badge.text, '46%');
+  assert.equal(unifiedQuotaSnap.currentModel?.productLabel, 'Gemini Neon');
+
+  const extractStart = rendererSrc.indexOf('  function extractHostSelectedModel() {');
+  const extractEnd = rendererSrc.indexOf('\n  function buildInterceptorContext(', extractStart);
+  assert.ok(extractStart > 0 && extractEnd > extractStart, 'real meter-renderer.js extractHostSelectedModel slice missing');
+  const matchStart = rendererSrc.indexOf('    // 针对实时切换后的会话模型重新匹配池与模型');
+  const matchEnd = rendererSrc.indexOf('\n    const lastOkMs = quotaState.lastSuccessAtMs', matchStart);
+  assert.ok(matchStart > 0 && matchEnd > matchStart, 'real meter-renderer.js quota matching slice missing');
+  const extractSrc = rendererSrc.slice(extractStart, extractEnd);
+  const matchSrc = rendererSrc.slice(matchStart, matchEnd);
+  const liveConfigs = [
+    { label: 'Gemini Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' } },
+    { label: 'Gemini Helium (XHigh)', modelId: 'gemini-helium-xhigh', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M559' } },
+    { label: 'Gemini Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M525' } },
+    { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M402' } },
+  ];
+  const runRealExtractAndMatch = (text, attrs = {}, pools = unifiedQuotaSnap.pools, configs = liveConfigs) => {
+    const trigger = {
+      textContent: text,
+      getAttribute: (k) => attrs[k] ?? null,
+      querySelector: () => null,
+      cloneNode: () => ({ textContent: text, querySelectorAll: () => [] }),
+      getBoundingClientRect: () => ({ width: 120, height: 28 }),
+      closest: () => null,
+    };
+    const eCtx = {
+      document: { querySelectorAll: () => [trigger] },
+      host: null,
+      state: { cascadeModelConfigs: configs, scan: null },
+      resolveStableModelId: patchedCore.resolveStableModelId,
+      resolveStableModelKeyClient: (x) => patchedCore.resolveStableModelId(x, configs),
+      groupProductSafe: (x) => patchedCore.groupModelProduct(x),
+      result: null,
+    };
+    vm.runInNewContext(`${extractSrc}\nresult = extractHostSelectedModel();`, eCtx);
+    if (!eCtx.result) return { extracted: null, matchedPool: null, matchedModel: null };
+    const mCtx = { currentModelInput: eCtx.result, updatedPools: pools, core: patchedCore, matchedPool: null, matchedModel: null };
+    vm.runInNewContext(`${matchSrc}\nthis.matchedPool = matchedPool; this.matchedModel = matchedModel;`, mCtx);
+    return { extracted: eCtx.result, matchedPool: mCtx.matchedPool, matchedModel: mCtx.matchedModel };
+  };
+  const neonZh = runRealExtractAndMatch('Gemini Neon 极高 · 1M');
+  assert.equal(neonZh.extracted.modelId, 'model_placeholder_m535');
+  assert.equal(neonZh.extracted.productKey, 'product:google:gemini-neon');
+  assert.equal(neonZh.matchedPool?.title, 'Gemini Models');
+  assert.equal(neonZh.matchedModel?.productLabel, 'Gemini Neon');
+  const neonEnExtra = runRealExtractAndMatch('Gemini Neon Extra');
+  assert.equal(neonEnExtra.extracted.modelId, 'model_placeholder_m535');
+  assert.equal(neonEnExtra.matchedPool?.title, 'Gemini Models');
+  const hydroZh = runRealExtractAndMatch('Gemini Hydrogen 高', {}, unifiedQuotaSnap.pools, []);
+  assert.equal(hydroZh.matchedPool?.title, 'Gemini Models');
+  const orchDefault = runRealExtractAndMatch('Orchestrator Default (Gemini Pro)', {}, unifiedQuotaSnap.pools, []);
+  assert.equal(orchDefault.matchedPool?.title, 'Gemini Models');
+  const unselected = runRealExtractAndMatch('未选择模型', { 'data-model-selected': 'false' });
+  assert.equal(unselected.extracted, null);
+  const splitNegative = runRealExtractAndMatch('Gemini Neon 极高', {}, [
+    { poolKey: 'shared_gemini_carbon', title: 'Gemini Carbon', models: [] },
+    { poolKey: 'shared_gemini_main', title: 'Gemini Hydrogen', models: [] },
+  ], []);
+  assert.equal(splitNegative.matchedPool, null, 'split Gemini pools must fail closed for unmatched Gemini family');
+  const nonGeminiNegative = runRealExtractAndMatch('Mystery Model 高', {}, unifiedQuotaSnap.pools, []);
+  assert.equal(nonGeminiNegative.matchedPool, null, 'non-Gemini unknown model must not fall back into Gemini Models');
+  // Build-time gate itself must pass on real patched files and reject unpatched vendor files
+  verifyContextQuotaMatchingBehavior(await fsp.readFile(corePath, 'utf8'), rendererSrc);
+  assert.throws(
+    () => verifyContextQuotaMatchingBehavior(
+      fs.readFileSync(path.join(VENDOR_ROOT, 'context-viewer-v0.8.8/meter-core.js'), 'utf8'),
+      fs.readFileSync(path.join(VENDOR_ROOT, 'context-viewer-v0.8.8/meter-renderer.js'), 'utf8'),
+    ),
+    /Context quota behavioral gate failed/,
+    'build-time gate must fail closed on unpatched context-viewer vendor files',
   );
 
   // 7. Production default state-dir redirection (no override seam) + bounded corrupt quarantine + bounded ELV-89 backup
@@ -633,6 +746,7 @@ async function runUnitTests() {
     // Unit 6: 2.34+ context-viewer CSRF & host-path patchers fail closed on missing anchors and resolve authBootstrap / daemon_hub / legacy HTML / Electron host paths
     assert.throws(() => patchContextLocalApi('module.exports = {};'), /Anchor local-api:/);
     assert.throws(() => patchContextMeterCollector('module.exports = {};'), /Anchor meter-collector:/);
+    assert.throws(() => patchContextMeterCore('module.exports = {};'), /Anchor meter-core:/);
     assert.throws(() => patchContextMeterEnhance('module.exports = {};'), /Anchor meter-enhance:/);
     assert.throws(() => patchContextMeterRenderer('console.log(1);'), /Anchor meter-renderer:/);
     assert.throws(() => patchContextMeterStorage('module.exports = {};'), /Anchor meter-storage:/);
@@ -840,6 +954,75 @@ module.exports = {
       '    } catch (e) {',
       '      const rawErr = e?.message;',
       "      showEnhanceResultBox(false, () => t('enhance.result.lsRestartFail', { err: translateBackendText(rawErr) || t('msg.unknownErr') }));",
+      '    if (!trigger) return null;',
+      '',
+      '    let effort = null;',
+      "    const effortEl = trigger.querySelector?.('[data-testid=\"model-selector-effort-option\"]')",
+      "      || trigger.querySelector?.('[data-effort]');",
+      '    if (effortEl) {',
+      "      effort = effortEl.getAttribute?.('data-effort') || effortEl.textContent?.trim() || null;",
+      '    }',
+      '',
+      '    const clone = trigger.cloneNode ? trigger.cloneNode(true) : trigger;',
+      "    const svgs = clone.querySelectorAll ? clone.querySelectorAll('svg, [aria-hidden=\"true\"]') : [];",
+      '    if (svgs && svgs.forEach) svgs.forEach(s => s.remove());',
+      "    const rawText = (clone.textContent || '').trim();",
+      '    if (!rawText) return null;',
+      '',
+      '    const effortCaseMap = {',
+      "      'extra high': 'Extra High',",
+      "      xhigh: 'XHigh',",
+      "      low: 'Low',",
+      "      medium: 'Medium',",
+      "      high: 'High',",
+      "      extra: 'Extra',",
+      "      minimal: 'Minimal',",
+      "      max: 'Max'",
+      '    };',
+      '    let baseText = rawText;',
+      '    const mParen = rawText.match(/^(.*?)\\s*\\((Extra High|XHigh|Low|Medium|High|Extra|Minimal|Max)\\)\\s*$/i);',
+      '    if (mParen) {',
+      '      baseText = mParen[1].trim() || rawText;',
+      '      if (!effort) effort = mParen[2];',
+      '    } else {',
+      '      const mTrail = rawText.match(/^(.*?)\\s+(Extra High|XHigh|Low|Medium|High|Minimal|Max)\\s*$/i);',
+      '      if (mTrail) {',
+      '        baseText = mTrail[1].trim() || rawText;',
+      '        if (!effort) effort = mTrail[2];',
+      '      }',
+      '    }',
+      "    const normEffort = effort ? (effortCaseMap[String(effort).trim().toLowerCase()] || effort) : null;",
+      "    const parenLabel = (normEffort && baseText && !baseText.includes('(')) ? `${baseText} (${normEffort})` : rawText;",
+      '',
+      '    const configs = state.cascadeModelConfigs || state.scan?.cascadeModelConfigs || [];',
+      '    const resolveCand = (cand) => cand',
+      "      ? (resolveStableModelKeyClient(cand) || (typeof resolveStableModelId === 'function' ? resolveStableModelId(cand, configs) : null))",
+      '      : null;',
+      '    const stableId = resolveCand(parenLabel) || resolveCand(rawText) || resolveCand(baseText);',
+      '      // 2. 次级按共享额度池键归并当前账号目录内的模型',
+      '      if (!matchedPool && core?.getSharedQuotaGroupKey) {',
+      '        const probeInput = {',
+      '          modelId: membersList[0]?.modelId || product.productKey,',
+      "          label: product.productLabel || membersList[0]?.label || ''",
+      '        };',
+      '        const gKey = core.getSharedQuotaGroupKey(probeInput);',
+      '        if (gKey) {',
+      '          matchedPool = pools.find(p => p.poolKey === gKey) || null;',
+      '        }',
+      '      }',
+      '          if (m.productKey && currentModelInput?.productKey && m.productKey === currentModelInput.productKey) {',
+      '            matchedPool = p;',
+      '            matchedModel = m;',
+      '            break;',
+      '          }',
+      '        }',
+      '        if (matchedPool) break;',
+      '      }',
+      '      if (!matchedPool && core?.getSharedQuotaGroupKey) {',
+      '        const gKey = core.getSharedQuotaGroupKey(currentModelInput);',
+      '        matchedPool = updatedPools.find(p => p.poolKey === gKey) || null;',
+      '        if (matchedPool) matchedModel = matchedPool.models?.[0] || null;',
+      '      }',
       '',
     ].join('\n');
     const patchedRenderer = patchContextMeterRenderer(syntheticRenderer).toString('utf8');
@@ -849,6 +1032,125 @@ module.exports = {
     assert.equal((patchedRenderer.match(/id="btn-enhance-restart-ls"/g) || []).length, 1);
     assert.ok(!patchedRenderer.includes('promptTier: submittedTier'), 'Title-only apply must not submit promptTier');
     assert.ok(patchedRenderer.includes('showEnhancePromptResult(true, resolveLsOk)'));
+    assert.ok(patchedRenderer.includes("'极高': 'XHigh'"));
+    assert.ok(patchedRenderer.includes("data-model-selected') === 'false'"));
+    assert.equal((patchedRenderer.match(/geminiPools\.length === 1/g) || []).length, 2);
+
+    const syntheticCore = [
+      'function getModelPoolKey(raw) {',
+      "  if (!raw) return 'unknown';",
+      "  const text = typeof raw === 'object' ? [raw.modelId, raw.model, raw.label, raw.poolKey].filter(Boolean).join(' ') : String(raw);",
+      "  const s = String(text || '').toLowerCase().trim();",
+      "  if (!s) return 'unknown';",
+      "    if (s.includes('carbon') || s.includes('gemini-4-carbon') || s.includes('m670')) {",
+      "      return 'gemini-4-carbon';",
+      '    }',
+      '    // 优先匹配 Argon / Orchestrator (Argon)，允许裸 gemini-pro-orchestrator 与已知变体但不吞并未知后缀',
+      "    if (s.includes('argon') || s.includes('gemini-4-argon') || s.includes('m668') || /\\bgemini-pro-orchestrator(?:-(?:argon|g1(?:-pro)?))?(?![a-z0-9-])/.test(s)) {",
+      "      return 'gemini-4-argon';",
+      '    }',
+      "    if (s.includes('hydrogen') || s.includes('gemini-4-hydrogen')) {",
+      "      return 'gemini-4-hydrogen';",
+      '    }',
+      "  return s.replace(/[^a-z0-9_-]/g, '') || 'unknown';",
+      '}',
+      'function getSharedQuotaGroupKey(raw) {',
+      '  const pk = getModelPoolKey(raw);',
+      "  if (pk === 'gemini-4-hydrogen') return 'shared_gemini_main';",
+      "    if (pk === 'gemini-4-argon') return 'shared_gemini_argon';",
+      "    if (pk === 'gemini-4-carbon') return 'shared_gemini_carbon';",
+      "    return pk && pk !== 'unknown' ? `shared_${pk}` : 'unknown';",
+      '}',
+      '  // 力度档位白名单（按长度降序排列，防止 Extra High / XHigh 被部分匹配为 High/Extra）',
+      "  const EFFORT_WHITELIST = ['Extra High', 'XHigh', 'Low', 'Medium', 'High', 'Extra', 'Minimal', 'Max'];",
+      '  // 预编译档位解析正则，避免 groupModelProduct 高频调用时重复编译 RegExp',
+      "  const EFFORT_REGEX_PARTS = EFFORT_WHITELIST.map(e => e.replace(/\\s+/g, '\\\\s+')).join('|');",
+      "  const EFFORT_PAREN_RE = new RegExp(`^(.+?)\\\\s*[\\\\(（](${EFFORT_REGEX_PARTS})[\\\\)）]\\\\s*$`, 'i');",
+      "  const EFFORT_SUFFIX_RE = new RegExp(`^(.+?)\\\\s+(${EFFORT_REGEX_PARTS})\\\\s*$`, 'i');",
+      '  function normalizeEffortValue(raw) {',
+      "    if (typeof raw !== 'string') return null;",
+      "    const s = raw.trim().replace(/[_-]+/g, ' ').replace(/\\s+/g, ' ').toLowerCase();",
+      '    if (!s) return null;',
+      "    if (s === 'x high' || s === 'xhigh') return 'XHigh';",
+      '    for (const item of EFFORT_WHITELIST) { if (item.toLowerCase() === s) return item; }',
+      '    return null;',
+      '  }',
+      '  function normalizeModelLookupName(v) { return String(v || "").toLowerCase().replace(/[^a-z0-9\\u4e00-\\u9fa5]+/g, ""); }',
+      '  function groupModelProduct(config) {',
+      "    let productLabel = String(typeof config === 'string' ? config : (config?.label || config?.modelId || '')).trim();",
+      '    let effort = null;',
+      '    const parenRe = EFFORT_PAREN_RE;',
+      '    const suffixRe = EFFORT_SUFFIX_RE;',
+      '    if (productLabel) {',
+      '      const mParen = productLabel.match(parenRe);',
+      '      if (mParen) { productLabel = mParen[1].trim(); effort = normalizeEffortValue(mParen[2]); }',
+      '      else { const mSuffix = productLabel.match(suffixRe); if (mSuffix) { productLabel = mSuffix[1].trim(); effort = normalizeEffortValue(mSuffix[2]); } }',
+      '    }',
+      "    const slug = productLabel.toLowerCase().replace(/[^a-z0-9.\\u4e00-\\u9fa5]+/g, '-').replace(/^-+|-+$/g, '');",
+      '    return { productKey: `product:google:${slug}`, productLabel, effort };',
+      '  }',
+      '  function findMatched(pools, targetInput) {',
+      "      const targetStr = typeof targetInput === 'object' ? String(targetInput.modelId || targetInput.label || '') : String(targetInput || '');",
+      '      const tLower = targetStr.trim().toLowerCase();',
+      "      const tStripped = tLower.replace(/^model_/, '');",
+      '      const tNorm = normalizeModelLookupName(targetStr);',
+      '',
+      '      for (const pool of pools) {',
+      '        for (const m of pool.models) {',
+      '          const allIds = [...m.modelIds, ...m.aliases].map(x => x.toLowerCase());',
+      "          if (allIds.some(id => id === tLower || id.replace(/^model_/, '') === tStripped)) {",
+      '            return { pool, model: m };',
+      '          }',
+      '          if (tNorm && normalizeModelLookupName(m.productLabel) === tNorm) {',
+      '            return { pool, model: m };',
+      '          }',
+      '        }',
+      '      }',
+      '      const fallbackGroup = getSharedQuotaGroupKey(targetInput);',
+      '      const byGroup = pools.find(p => p.poolKey === fallbackGroup);',
+      '      if (byGroup) {',
+      '        return { pool: byGroup, model: byGroup.models[0] || null };',
+      '      }',
+      '      return { pool: null, model: null };',
+      '  }',
+      '  module.exports = { getModelPoolKey, getSharedQuotaGroupKey, normalizeEffortValue, groupModelProduct, findMatched };',
+    ].join('\n');
+    const patchedCoreSrc = patchContextMeterCore(syntheticCore).toString('utf8');
+    const coreMod = { exports: {} };
+    vm.runInNewContext(patchedCoreSrc, { module: coreMod, exports: coreMod.exports });
+    assert.equal(coreMod.exports.getModelPoolKey('Gemini Neon 极高'), 'gemini-4-neon');
+    assert.equal(coreMod.exports.getSharedQuotaGroupKey('Gemini Neon 极高'), 'shared_gemini_neon');
+    assert.equal(coreMod.exports.getSharedQuotaGroupKey('Gemini Helium 极高'), 'shared_gemini_helium');
+    assert.equal(coreMod.exports.normalizeEffortValue('极高'), 'XHigh');
+    assert.equal(coreMod.exports.normalizeEffortValue('最大'), 'Max');
+    assert.equal(coreMod.exports.normalizeEffortValue('无'), 'None');
+    assert.deepEqual({ ...coreMod.exports.groupModelProduct('Gemini Neon 极高 · 1M') }, {
+      productKey: 'product:google:gemini-neon',
+      productLabel: 'Gemini Neon',
+      effort: 'XHigh',
+    });
+    const unifiedPools = [
+      {
+        poolKey: 'shared_gemini_carbon',
+        title: 'Gemini Models',
+        models: [
+          { productKey: 'product:google:gemini-neon', productLabel: 'Gemini Neon', modelIds: ['gemini-4-neon-xhigh'], aliases: [] },
+        ],
+      },
+      { poolKey: 'shared_3p_pool', title: 'Claude and GPT models', models: [] },
+    ];
+    assert.equal(coreMod.exports.findMatched(unifiedPools, 'Gemini Neon 极高').pool?.title, 'Gemini Models');
+    assert.equal(coreMod.exports.findMatched(unifiedPools, 'Gemini Hydrogen 高').pool?.title, 'Gemini Models');
+    assert.equal(coreMod.exports.findMatched(unifiedPools, 'Orchestrator Default (Gemini Pro)').pool?.title, 'Gemini Models');
+    assert.equal(coreMod.exports.findMatched(unifiedPools, 'Mystery Model 高').pool, null);
+    assert.equal(
+      coreMod.exports.findMatched([
+        { poolKey: 'shared_gemini_carbon', title: 'Gemini Carbon', models: [] },
+        { poolKey: 'shared_gemini_main', title: 'Gemini Hydrogen', models: [] },
+      ], 'Gemini Helium 极高').pool,
+      null,
+      'Split Gemini pools must fail closed rather than guessing a pool',
+    );
 
     // Host Electron execPath discovery for meter-enhance and meter-context-unlock
     const hostAppRoot = await fsp.mkdtemp(path.join(tmpRoot, 'host-electron-app-'));
