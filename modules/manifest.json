@@ -764,7 +764,10 @@
         "scripts/daily-update/check-skill-preflight.py",
         "scripts/daily-update/check-retired-skill.py",
         "scripts/daily-update/inventory-skill-backups.py",
-        "scripts/daily-update/shared-skill-delivery.py"
+        "scripts/daily-update/shared-skill-delivery.py",
+        "scripts/daily-update/storage-hygiene.py",
+        "scripts/daily-update/Invoke-OfficeStorageAudit.ps1",
+        "scripts/daily-update/Invoke-OfficeStorageCleanup.ps1"
       ],
       "dependsOn": ["host-safety", "skill-supply-chain", "dev-environment"],
       "transitionalDependencies": [],
@@ -801,7 +804,8 @@
             "tests/Test-DailyUpdateHttpMetadata.py",
             "tests/Test-ElevatedUpdateContract.py",
             "tests/Test-PostUpdateCloseout.py",
-            "tests/Test-DailyReportSummary.py"
+            "tests/Test-DailyReportSummary.py",
+            "tests/Test-DailyStorageCleanup.py"
           ],
           "node": [
             "tests/Test-DeviceDocRetiredPaths.cjs"

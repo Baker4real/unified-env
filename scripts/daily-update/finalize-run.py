@@ -261,6 +261,40 @@ def validate_dsh_inventory(run, name, json_evidence, checked_paths):
 
 
 HOME_NETWORK_UNIT = 'home-network-patrol'
+STORAGE_CLEANUP_UNITS = {'home-storage-cleanup': 'home', 'office-storage-cleanup': 'office'}
+
+
+def validate_storage_cleanup(run, name, json_evidence, checked_paths):
+    reason = 'storage-cleanup-unverified'
+    expected_target = STORAGE_CLEANUP_UNITS[name]
+    path = run.output_path(name + '.json')
+    proof = json_evidence.get(path)
+    require(path in checked_paths and isinstance(proof, dict)
+            and int_equals(proof.get('schema_version'), 1)
+            and proof.get('run_id') == run.root.name
+            and proof.get('target') == expected_target
+            and proof.get('mode') == 'apply'
+            and proof.get('ok') is True
+            and proof.get('status') in ('clean', 'cleaned', 'warn')
+            and proof.get('identity_verified') is True
+            and proof.get('protected_paths_untouched') is True, reason)
+    freed = proof.get('freed_bytes')
+    require(type(freed) is int and freed >= 0, reason)
+    volumes = proof.get('volumes')
+    require(isinstance(volumes, list) and len(volumes) >= 2, reason)
+    vol_drives = {str(v.get('drive') or '').upper() for v in volumes if isinstance(v, dict) and v.get('drive')}
+    require(len(vol_drives) == len(volumes) and {'C', 'D'}.issubset(vol_drives), reason)
+    allowed = proof.get('allowed_empty_drives')
+    require(isinstance(allowed, list) and len(allowed) == len(set(allowed))
+            and all(isinstance(dl, str) and len(dl) == 1 and dl.isalpha() for dl in allowed)
+            and {dl.upper() for dl in allowed} == vol_drives, reason)
+    bins = proof.get('recycle_bins')
+    require(isinstance(bins, dict), reason)
+    for dl in allowed:
+        binfo = bins.get(dl)
+        require(isinstance(binfo, dict)
+                and binfo.get('status') in ('emptied', 'already-empty')
+                and int_equals(binfo.get('after_bytes'), 0), reason)
 
 
 def validate_home_network_patrol(run, json_evidence, checked_paths):
@@ -295,6 +329,7 @@ def validate_units(run, manifest, read_bound, completed):
     require('office-inventory' in required, 'office-inventory-required')
     require(all(key in required for key in DSH_INVENTORIES), 'dsh-inventory-required')
     require(HOME_NETWORK_UNIT in required, 'home-network-patrol-required')
+    require(all(key in required for key in STORAGE_CLEANUP_UNITS), 'storage-cleanup-required')
     names = required + optional
     require(all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names),
             'invalid-unit-scope')
@@ -338,6 +373,8 @@ def validate_units(run, manifest, read_bound, completed):
             validate_dsh_inventory(run, name, json_evidence, checked_paths)
         if name == HOME_NETWORK_UNIT:
             validate_home_network_patrol(run, json_evidence, checked_paths)
+        if name in STORAGE_CLEANUP_UNITS:
+            validate_storage_cleanup(run, name, json_evidence, checked_paths)
         if name == 'codex-plugins' and outcome == 'processed':
             validate_codex_plugin_adoption(json_evidence, checked_paths)
         counts[outcome] += 1

@@ -36,7 +36,7 @@ class FinalizeTests(unittest.TestCase):
         self.now = dt.datetime.now(dt.UTC)
 
     def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed',
-                include_office=True, include_dsh=True, include_home_network=True, required='health'):
+                include_office=True, include_dsh=True, include_home_network=True, include_storage=True, required='health'):
         start = (started_at or self.now).astimezone(TAIPEI)
         run = self.collection / (start.strftime('%Y%m%d-%H%M%S') + '-' + label)
         run.mkdir()
@@ -68,6 +68,26 @@ class FinalizeTests(unittest.TestCase):
                 'summary': {'devices_checked': 3, 'devices_ok': 3, 'critical_count': 0, 'warning_count': 0}})
             units.append({'id': 'home-network-patrol', 'status': 'processed', 'evidence': ['home-network-patrol.json'],
                           'checks': [{'path': 'home-network-patrol.json', 'equals': {'ok': True, 'mode': 'read-only'}}]})
+        if include_storage:
+            for target, drives in (('home', ['C', 'D', 'E', 'F', 'G']), ('office', ['C', 'D', 'E'])):
+                unit_id = f'{target}-storage-cleanup'
+                manifest['required_units'].append(unit_id)
+                file = unit_id + '.json'
+                put(run / file, {
+                    'schema_version': 1, 'run_id': run.name, 'target': target, 'mode': 'apply',
+                    'ok': True, 'status': 'clean', 'identity_verified': True,
+                    'protected_paths_untouched': True, 'allowed_empty_drives': drives,
+                    'freed_bytes': 0,
+                    'recycle_bins': {
+                        dl: {'status': 'already-empty', 'after_bytes': 0, 'after_items': 0}
+                        for dl in drives
+                    },
+                    'volumes': [
+                        {'drive': dl, 'total_bytes': 200, 'free_before_bytes': 40, 'free_after_bytes': 40, 'net_gain_bytes': 0}
+                        for dl in drives
+                    ]})
+                units.append({'id': unit_id, 'status': 'processed', 'evidence': [file],
+                              'checks': [{'path': file, 'equals': {'ok': True, 'mode': 'apply'}}]})
         if include_office:
             manifest['required_units'].append('office-inventory')
             put(run / 'office-inventory.json', {
@@ -83,7 +103,7 @@ class FinalizeTests(unittest.TestCase):
         return run
 
     def checkpoint(self, run, digest, counts=None, completed_at=None, status='completed'):
-        counts = counts or {'processed': 5, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
+        counts = counts or {'processed': 7, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         put(run / 'scope-checkpoint.json', {'finalize_schema_version': 1,
             'scope_manifest': 'scope-manifest.json', 'scope_manifest_sha256': digest, 'status': status,
             'counts': counts, 'scope_total': sum(counts.values()), 'completed_at': (completed_at or self.now).isoformat()})
@@ -154,6 +174,43 @@ class FinalizeTests(unittest.TestCase):
                 self.assertEqual(self.assert_refused(run)['reason'], 'home-network-patrol-unverified')
                 self.assertFalse(self.latest.exists())
         put(path, dict(proof, status='warn'))
+        self.index(run, replace=True)
+        result, value = self.finalize(run)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(value['status'], 'published')
+
+    def test_storage_cleanup_cannot_be_omitted_from_a_successful_run(self):
+        run = self.receipt('no-storage', include_storage=False)
+        self.index(run)
+        self.assertEqual(self.assert_refused(run)['reason'], 'storage-cleanup-required')
+        self.assertFalse(self.latest.exists())
+
+    def test_storage_cleanup_proof_enforces_schema_all_fixed_drives_and_empty_bins(self):
+        run = self.receipt('storage-proof')
+        path = run / 'home-storage-cleanup.json'
+        proof = json.loads(path.read_bytes())
+        put(path, {**proof, 'mode': 'audit'})
+        self.index(run, replace=True)
+        self.assertEqual(self.assert_refused(run)['reason'], 'business-predicate-mismatch')
+        for change in (
+            {'schema_version': 2},
+            {'target': 'office'},
+            {'run_id': 'wrong-run'},
+            {'status': 'unknown-ok'},
+            {'identity_verified': False},
+            {'protected_paths_untouched': False},
+            {'allowed_empty_drives': ['C', 'D']},
+            {'allowed_empty_drives': ['C', 'D', 'E', 'F', 'G', 'H']},
+            {'freed_bytes': -1},
+            {'volumes': [{'drive': 'C'}]},
+            {'recycle_bins': {**proof['recycle_bins'], 'F': {'status': 'emptied', 'after_bytes': 123}}},
+        ):
+            with self.subTest(change=change):
+                put(path, {**proof, **change})
+                self.index(run, replace=True)
+                self.assertEqual(self.assert_refused(run)['reason'], 'storage-cleanup-unverified')
+                self.assertFalse(self.latest.exists())
+        put(path, dict(proof, status='warn', freed_bytes=1024))
         self.index(run, replace=True)
         result, value = self.finalize(run)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -293,7 +350,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(value['status'], 'published')
         self.assertEqual(value['local_date'], self.now.astimezone(TAIPEI).date().isoformat())
-        self.assertEqual(value['counts'], {'processed': 5, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
+        self.assertEqual(value['counts'], {'processed': 7, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
         expected = (first / 'RESULT.md').read_bytes()
         self.assertEqual(self.latest.read_bytes(), expected)
         original_mtime = self.latest.stat().st_mtime_ns

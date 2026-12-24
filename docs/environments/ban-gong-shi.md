@@ -247,3 +247,7 @@ $samples = foreach ($i in 1, 2) {
 
 - 8 个 `D:\Codex\tools\bin\*.cmd`（`git`、`node`、`python`、`python3`、`python3.15`、`python315`、`python3.14`、`python314`）升级为原生 PE `.exe + .shim`（默认 `python`/`python3` 指向 `Python 3.15.3`，仅保留必需的 `npm.cmd`/`npx.cmd`）；5 个活跃 `Codex Office *` 计划任务升级为 `python315-official\pythonw.exe` + `hidden-console-launcher.py` + `PowerShell\7.7.1\pwsh.exe`；注销 3 个一次性历史任务（`CodexOfficeSystemWhoami20260709T134120`、`CodexOfficeWuauservEnable20260709T134120`、`Codex Office Win11 Upgrade Stage`）。
 - 退役并回收 `D:\Codex\.codex\scripts\invoke-safe-tree-delete.cmd` 与 `install-skill-guarded.cmd`（统一保留 `.ps1` 现役入口），办公室 `Invoke-RemotePython.ps1` 升级至 `python315-official`；退役 3 个历史兼容包装技能（`clean-git-worktree`、`initialize-project-code-intel`、`repeat-workflow-packager`），canonical `catalog.json` `94/94` 通过、严格闭包 `0` 发现、Magpie `library.json` `79/79` 零残留。办公室回滚包位于 `D:\Codex\.codex\backups_state\modernize-20261224\`，家里验收证据见 `D:\agents\run-evidence\legacy-tech-modernization\20261224-155500\`。
+
+### 2026-12-24 办公室三盘清理与自动化纳管补充审计
+
+- 经受管 SSH 与本机 `Invoke-ManagedRecycle.ps1` 完成 `C:`/`D:`/`E:` 三块固定 NTFS 盘的绿灯缓存、旧版剪映/WPS 及历史维护留档清理并受管清空三盘回收站，实测净释放 **`+40.16 GiB`**（`C:` `+13.86 GiB`、`D:` `+22.36 GiB`、`E:` `+3.94 GiB`），外接 U 盘 `F:` 未触碰，运行中 WPS/QQLive 锁定的 4 项缓存（`589.22 MiB`）跳过留证；同步纳入家里 `codex-ecosystem-update` 每轮全固定盘自动清理（`scripts/daily-update/Invoke-OfficeStorageAudit.ps1` / `Invoke-OfficeStorageCleanup.ps1`），证据见家里 `D:\agents\run-evidence\office-storage-audit-20261224\SUMMARY.md`。

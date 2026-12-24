@@ -280,6 +280,10 @@ python scripts/daily-update/preflight-summary.py runtime-command --component npm
 
 `required_units` 同时列入 `home-network-patrol`，把通过验收的巡检收据（未修复为 `home-network-patrol.json`，自主修复后为 `home-network-patrol-after.json` 并保留基线文件）列入 `evidence` 和 `checks`（`equals` 至少核对 `ok: true`、`mode: "read-only"`）。缺单位返回 `home-network-patrol-required`，校验不通过返回 `home-network-patrol-unverified`。顶层须满足 `schema_version: 1`、`mode: "read-only"`、`ok: true`、`status` 为 `"healthy"` 或 `"warn"`，且 `summary` 中 `devices_checked == 3`、`devices_ok == 3`、`critical_count == 0`。
 
+### 双机硬盘垃圾清理
+
+`required_units` 同时列入 `home-storage-cleanup` 和 `office-storage-cleanup`，分别由 `python -B scripts/daily-update/storage-hygiene.py home --run-directory <当次目录> --mode apply` 与 `python -B scripts/daily-update/storage-hygiene.py office --run-directory <当次目录> --mode apply` 生成 `home-storage-cleanup.json` 与 `office-storage-cleanup.json`，并列入对应单位的 `evidence` 和 `checks`（`equals` 至少核对 `ok: true`、`mode: "apply"`）。办公室侧写操作经 `Invoke-RemoteStep.ps1 -Target office -WriteOperation` 执行 `Invoke-OfficeStorageCleanup.ps1`（只读干跑走 `Invoke-OfficeStorageAudit.ps1`）。缺单位返回 `storage-cleanup-required`，校验不通过返回 `storage-cleanup-unverified`。顶层须满足 `schema_version: 1`、`run_id` 匹配当次目录、`target` 匹配 `home`/`office`、`mode: "apply"`、`ok: true`、`status` 为 `"clean"`/`"cleaned"`/`"warn"`、`identity_verified: true`、`protected_paths_untouched: true`、`freed_bytes` 为非负整数；`volumes` 覆盖本机全部本地固定 NTFS 盘（家里 `C/D/E/F/G`、办公室 `C/D/E`，自动排除外接 U 盘）且至少含 `C`/`D`；`allowed_empty_drives` 必须与 `volumes` 的盘符集合完全一致，已空的盘在只读 `EmptyCheck` 后直接跳过避免无谓写入，且每个盘的 `recycle_bins.<盘>.status` 为 `"emptied"` 或 `"already-empty"` 且 `after_bytes == 0`。
+
 ### DSH 插件清单
 
 `required_units` 同时列入 `home-dsh-plugins` 和 `office-dsh-plugins`，每个单位把同名 `.json` 一并列入 `evidence` 和 `checks`，`equals` 核对 `ok: true`、`status: "verified"`。按当次设备和 desktop profile 生成，不能复用上轮收据。缺单位返回 `dsh-inventory-required`，核对不通过返回 `dsh-inventory-unverified`。
