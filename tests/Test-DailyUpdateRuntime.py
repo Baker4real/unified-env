@@ -172,8 +172,15 @@ function server(name, mode) {
   });
 }
 cp.spawn = (exe, args, options) => {
-  if (exe !== 'cmd.exe') throw Error('unexpected process');
-  const name = args.includes('start-mcp-server') ? 'serena' : 'codegraph';
+  const isSerena = args.includes('start-mcp-server');
+  if (isSerena) {
+    if (!/(?:^|[\\/])pwsh\.exe$/i.test(exe) || !args.includes('-File') || !args.some(a => /start-serena-mcp\.ps1$/i.test(a))) {
+      throw Error('unexpected serena process');
+    }
+  } else if (exe !== 'cmd.exe') {
+    throw Error('unexpected process');
+  }
+  const name = isSerena ? 'serena' : 'codegraph';
   return original(process.execPath, ['-e', `(${server})('${name}', '${process.env.MCP_FIXTURE}')`], options);
 };
 '''
