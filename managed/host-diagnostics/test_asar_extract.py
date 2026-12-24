@@ -66,5 +66,74 @@ class BoundedGrep(unittest.TestCase):
                 self.assertEqual(tool.cmd_grep(args), 1)
 
 
+def _write_asar(path, entries):
+    files = {}
+    body = bytearray()
+    for name, content in entries.items():
+        data = content if isinstance(content, bytes) else content.encode('utf-8')
+        parts = name.split('/')
+        node = files
+        for part in parts[:-1]:
+            node = node.setdefault(part, {'files': {}})['files']
+        node[parts[-1]] = {'size': len(data), 'offset': str(len(body))}
+        body.extend(data)
+    raw = json.dumps({'files': files}).encode('utf-8')
+    string = struct.pack('<I', len(raw)) + raw
+    string += b'\0' * (-len(string) % 4)
+    pickle = struct.pack('<I', len(string)) + string
+    path.write_bytes(struct.pack('<II', 4, len(pickle)) + pickle + bytes(body))
+
+
+class BoundedDiff(unittest.TestCase):
+    def test_diff_handles_bak_extension_same_size_edits_and_bounds(self):
+        with tempfile.TemporaryDirectory() as root:
+            old_bak = pathlib.Path(root) / 'app.asar.0.3.0-rc.4.bak'
+            new_asar = pathlib.Path(root) / 'app.asar'
+            _write_asar(old_bak, {
+                'pkg/package.json': '{"version":"1"}',
+                'pkg/same.js': 'same',
+                'pkg/same-size.js': 'abc1',
+                'pkg/resized.js': 'short',
+                'pkg/removed.js': 'gone',
+                'other/skip.js': 'x',
+            })
+            _write_asar(new_asar, {
+                'pkg/package.json': '{"version":"2"}',
+                'pkg/same.js': 'same',
+                'pkg/same-size.js': 'abc2',
+                'pkg/resized.js': 'much-longer',
+                'pkg/added.js': 'new',
+                'other/skip.js': 'y',
+            })
+            command = [sys.executable, '-B', '-I', str(pathlib.Path(tool.__file__).resolve()), 'diff', str(old_bak), str(new_asar)]
+            report = subprocess.run(
+                command + ['--paths', '^pkg/', '--skip-package-json', '--json'],
+                capture_output=True,
+                check=True,
+            )
+            data = json.loads(report.stdout)
+            self.assertFalse(data['identical'])
+            self.assertEqual(data['addedCount'], 1)
+            self.assertEqual(data['removedCount'], 1)
+            self.assertEqual(data['modifiedCount'], 2)
+            self.assertEqual(data['unchangedCount'], 1)
+            self.assertEqual(data['omittedChanges'], 0)
+            by_path = {row['path']: row for row in data['changes']}
+            self.assertEqual(by_path['pkg/same-size.js'], {'status': 'M', 'path': 'pkg/same-size.js', 'oldSize': 4, 'newSize': 4})
+            self.assertEqual(by_path['pkg/resized.js'], {'status': 'M', 'path': 'pkg/resized.js', 'oldSize': 5, 'newSize': 11})
+            self.assertEqual(by_path['pkg/added.js']['status'], 'A')
+            self.assertEqual(by_path['pkg/removed.js']['status'], 'D')
+
+            bounded = subprocess.run(
+                command + ['--max-files', '2', '--max-output-bytes', '800', '--json'],
+                capture_output=True,
+                check=True,
+            )
+            self.assertLessEqual(len(bounded.stdout), 800)
+            bounded_data = json.loads(bounded.stdout)
+            self.assertEqual(len(bounded_data['changes']), 2)
+            self.assertEqual(bounded_data['omittedChanges'], bounded_data['totalChanges'] - 2)
+
+
 if __name__ == '__main__':
     unittest.main()

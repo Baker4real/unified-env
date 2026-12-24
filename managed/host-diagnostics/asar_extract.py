@@ -6,6 +6,7 @@ third-party code. List the archive once, extract only the bundles you need, then
   python -B -I asar_extract.py list <app.asar> [--grep REGEX] [--min-size BYTES] [--max-files N] [--json]
   python -B -I asar_extract.py grep <app.asar> <regex> [--paths REGEX] [--context CHARS] [--max-per-file N]
   python -B -I asar_extract.py extract --out <empty dir> <app.asar> <path-in-asar>...
+  python -B -I asar_extract.py diff <old.asar> <new.asar> [--paths REGEX] [--skip-package-json] [--max-files N] [--json]
 
 `grep` names the file each match is in, which `rg -a` over the whole archive cannot; narrow it
 with --paths (e.g. '^out/') to skip node_modules. Prefer an exact discovered bundle
@@ -185,6 +186,81 @@ def cmd_extract(args):
     return 1 if failed else 0
 
 
+def cmd_diff(args):
+    budget = args.max_output_bytes
+    if not (800 <= budget <= 16000 and 1 <= args.max_files <= 200):
+        raise ValueError('Invalid bounded diff options')
+    old_header, old_base = read_header(args.old_asar)
+    new_header, new_base = read_header(args.new_asar)
+    pattern = re.compile(args.paths) if args.paths else None
+
+    def collect(header):
+        items = {}
+        for inner, entry in walk(header):
+            if pattern and not pattern.search(inner):
+                continue
+            if args.skip_package_json and (inner == 'package.json' or inner.endswith('/package.json')):
+                continue
+            items[inner] = entry
+        return items
+
+    old_map = collect(old_header)
+    new_map = collect(new_header)
+    added = removed = modified = unchanged = 0
+    rows, used = [], 0
+    with open(args.old_asar, 'rb') as f_old, open(args.new_asar, 'rb') as f_new:
+        for inner in sorted(set(old_map) | set(new_map)):
+            oe = old_map.get(inner)
+            ne = new_map.get(inner)
+            status = None
+            old_size = int(oe.get('size', 0)) if oe is not None else None
+            new_size = int(ne.get('size', 0)) if ne is not None else None
+            if oe is None:
+                added += 1
+                status = 'A'
+            elif ne is None:
+                removed += 1
+                status = 'D'
+            elif old_size != new_size or bool(oe.get('unpacked')) != bool(ne.get('unpacked')):
+                modified += 1
+                status = 'M'
+            else:
+                ob = read_entry(f_old, args.old_asar, old_base, inner, oe)
+                nb = read_entry(f_new, args.new_asar, new_base, inner, ne)
+                if ob != nb:
+                    modified += 1
+                    status = 'M'
+                else:
+                    unchanged += 1
+            if status is None or len(rows) >= args.max_files:
+                continue
+            row = {'status': status, 'path': inner, 'oldSize': old_size, 'newSize': new_size}
+            row_bytes = len(json.dumps(row, ensure_ascii=False).encode('utf-8')) + 2
+            if used + row_bytes <= budget - 320:
+                rows.append(row)
+                used += row_bytes
+    total_changes = added + removed + modified
+    result = {
+        'identical': total_changes == 0,
+        'addedCount': added,
+        'removedCount': removed,
+        'modifiedCount': modified,
+        'unchangedCount': unchanged,
+        'totalChanges': total_changes,
+        'omittedChanges': total_changes - len(rows),
+        'outputBudgetBytes': budget,
+        'changes': rows,
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        for row in rows:
+            sz = f"{row['oldSize']}->{row['newSize']}" if row['status'] == 'M' else str(row['newSize'] if row['status'] == 'A' else row['oldSize'])
+            print(f"{row['status']} {row['path']} ({sz})")
+        print(f"added={added} removed={removed} modified={modified} unchanged={unchanged} shown={len(rows)} omitted={total_changes - len(rows)}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -208,12 +284,22 @@ def main():
     p_extract.add_argument('asar')
     p_extract.add_argument('paths', nargs='+')
     p_extract.add_argument('--out', required=True)
+    p_diff = sub.add_parser('diff', help='compare two ASAR archives (any extension, e.g. .bak vs .asar) with bounded output')
+    p_diff.add_argument('old_asar')
+    p_diff.add_argument('new_asar')
+    p_diff.add_argument('--paths', help='only files whose path matches this regex')
+    p_diff.add_argument('--skip-package-json', action='store_true', help='skip package.json entries when scanning version bumps')
+    p_diff.add_argument('--max-files', type=int, default=60, help='maximum changed entries to display, 1..200')
+    p_diff.add_argument('--max-output-bytes', type=int, default=6000, help='total UTF-8 output byte budget, 800..16000')
+    p_diff.add_argument('--json', action='store_true', help='bounded change list and exact counts')
     args = parser.parse_args()
     if args.command == 'list':
         cmd_list(args)
         return 0
     if args.command == 'grep':
         return cmd_grep(args)
+    if args.command == 'diff':
+        return cmd_diff(args)
     return cmd_extract(args)
 
 
