@@ -89,9 +89,9 @@ async function smoke(name, cmd, args, env, timeoutMs) {
 }
 
 (async () => {
-  const serena = await smoke('serena', 'cmd.exe',
-    ['/c', 'D:\\Codex\\.codex\\scripts\\start-serena-mcp.cmd', 'start-mcp-server',
-     '--context=D:\\Codex\\.serena\\contexts\\codex-file-tools.yml', '--project-from-cwd',
+  const serena = await smoke('serena', 'D:\\Codex\\tools\\PowerShell\\current\\pwsh.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'D:\\Codex\\.codex\\scripts\\start-serena-mcp.ps1',
+     'start-mcp-server', '--context=D:\\Codex\\.serena\\contexts\\codex-file-tools.yml', '--project-from-cwd',
      '--enable-web-dashboard=true', '--open-web-dashboard=false'],
     {}, 120000);
   const cg = await smoke('codegraph', 'cmd.exe',

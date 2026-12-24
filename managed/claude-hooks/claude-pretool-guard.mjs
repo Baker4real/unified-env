@@ -130,9 +130,9 @@ const HAND_OFF_TOOL = 'mcp__handoff-status__hand_off'
 const RECURSIVE_DELETE_PATTERNS = [
   // PowerShell Remove-Item and its aliases with -Recurse (or an unambiguous prefix such as -r / -rec).
   // `git rm -r` only unstages paths, so it is excluded here and below.
-  /(?<!\bgit\s+)\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b[^\n;|&]*?\s-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\b/i,
+  /(?<!\bgit\s+)(?<![$.-])\b(?:remove-item|ri|rm|del|erase|rd|rmdir)\b[^\n;|&]*?\s-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?\b/i,
   // POSIX rm with a recursive flag (-r, -rf, -fr, -R, --recursive).
-  /(?<!\bgit\s+)\brm\s+(?:-[a-z]*r[a-z]*|--recursive)\b/i,
+  /(?<!\bgit\s+)(?<![$.-])\brm\s+(?:-[dfirvpx]*r[dfirvpx]*|--recursive)\b/i,
   // cmd.exe rmdir / rd /s and del /s.
   /\b(?:rmdir|rd)\s+\/s\b/i,
   /\bdel\b[^\n;|&]*\s\/s\b/i,
@@ -2034,6 +2034,9 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'node -e "fs.rmSync(p, { recursive: true })"', true],
     ['Bash', 'rm -rf node_modules', true],
     ['Bash', 'rm -fr dist', true],
+    ['Bash', 'rm -R dist', true],
+    ['PowerShell', 'Get-FileHash -LiteralPath $rm -Algorithm SHA256', false],
+    ['PowerShell', '$rd = Get-ChildItem -Recurse D:\\x', false],
     ['Bash', 'python -c "import shutil; shutil.rmtree(p)"', true],
     ['PowerShell', 'Remove-Item -LiteralPath D:\\x\\a.txt', true],
     ['PowerShell', "foreach ($ref in 'a', 'b') { $tmp = New-TemporaryFile; Remove-Item -LiteralPath $tmp.FullName -Confirm:$false }", true],

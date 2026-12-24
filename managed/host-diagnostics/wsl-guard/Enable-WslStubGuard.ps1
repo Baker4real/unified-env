@@ -14,12 +14,23 @@ if (-not $isAdmin) {
     throw 'Administrator privileges are required to configure HKLM Image File Execution Options.'
 }
 
-$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-$vbs = 'D:\Codex\tools\wsl-guard\wsl-disabled.vbs'
-if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw "Missing wscript.exe: $wscript" }
-if (-not (Test-Path -LiteralPath $vbs -PathType Leaf)) { throw "Missing guard script: $vbs" }
+$exe = 'D:\Codex\tools\wsl-guard\wsl-disabled.exe'
+$cs = 'D:\Codex\tools\wsl-guard\wsl-disabled.cs'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $cs -PathType Leaf)) {
+        throw "Missing guard executable ($exe) and source ($cs)"
+    }
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
+        throw "Missing csc.exe: $csc"
+    }
+    & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$exe" $cs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        throw "Failed to compile wsl-disabled.exe (rc=$LASTEXITCODE)"
+    }
+}
 
-$debuggerValue = "`"$wscript`" //B //NoLogo `"$vbs`""
+$debuggerValue = "`"$exe`""
 $keys = @(
     'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe',
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'

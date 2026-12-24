@@ -101,13 +101,13 @@ $env:HTTPS_PROXY=$PROXY
 ```
 
 前置:`<outDir>` 已有 `ledger-github-sources.tsv`。输出 `lsremote-results.tsv`、
-`lsremote-errors.log`、`tags-check.tmp`（对 `TAGPIN` 来源在同一次 `ls-remote` 中额外记录 `default_head=<sha|unknown>` 与 `head_differs=<yes|no|unknown>`，便于识别上游默认分支已推进但尚未打新 tag 的情况，不改变 `TAGPIN` 稳定门禁与 `lsremote-results.tsv` 五列格式）;传入上次结果时另输出 `sweep-diff-output.txt`。
+`lsremote-errors.log`、`tags-check.tmp`（对仍登记为 `TAGPIN` 的来源在同一次 `ls-remote` 中额外记录 `default_head=<sha|unknown>` 与 `head_differs=<yes|no|unknown>`，便于识别上游默认分支已推进但尚未打新 tag 的情况，不改变 `lsremote-results.tsv` 五列格式；现役 Skill 来源更新时优先将账本 `ref` 切至默认分支 `main`/`master` 持续跟踪，并继续兼顾正式大版本发布）;传入上次结果时另输出 `sweep-diff-output.txt`。
 `sweep-exclude.txt` 列出的 repo 键不请求网络，结果行为 `EXCLUDED`。只放非 GitHub
 必败源，真实上游失败须查清原因，不得排除。扫描器在联网前拒绝列数错误或含退役状态的 TSV。收到 `regenerate ledger-github-sources.tsv` 时重新生成当次输入。代理由环境变量传入。
 
 ### impeccable 稳定通道
 
-最高标签和版本标题只供定位。运行 `python -B -I scripts/daily-update/impeccable-channel.py`，检查官网技能和 beta 指针、npm 发布通道、GitHub 正式发布、精确标签及提交签名。`--version X.Y.Z` 额外要求候选等于稳定指针。上游转正时可能保留旧的 beta 标题，`title_mentions_beta` 仅提示复核。要求退出 0、`mode=live`、`ok=true`、`status=stable`、`signature=verified`，用返回的 `tag` 和 `commit` 做后续目录对比。来源冲突或缺证据则停该项。`--fixture` 仅用于测试。引擎和 OpenDesign 仍须分别核对。
+最高标签和版本标题只供定位。运行 `python -B -I scripts/daily-update/impeccable-channel.py`，检查官网技能和 beta 指针、npm 发布通道、GitHub 正式发布、精确标签及提交签名。`--version X.Y.Z` 额外要求候选等于稳定指针。上游转正时可能保留旧的 beta 标题，`title_mentions_beta` 仅提示复核。正式发布要求退出 0、`mode=live`、`ok=true`、`status=stable`、`signature=verified`，用返回的 `tag` 和 `commit` 做目录对比；同时另查 `main` 默认分支的 `.agents/skills/impeccable` 与 `skill/` 变更（若 `.agents/skills/impeccable` 未随 `main` 构建或依赖未发布引擎校验清单，则保持正式发布基线并记录原因）。来源冲突或缺证据则停该项。`--fixture` 仅用于测试。引擎和 OpenDesign 仍须分别核对。
 
 ## 3. sweep-diff.cjs(纯本地,sweep 传入 prev 时已自动调用)
 ```
@@ -311,7 +311,7 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 - `improve-animations` 只映射 `skills/find-animation-opportunities` 到 `references/opportunities/guide.md`，复用 owner 根的 `CHOREOGRAPH.md` 和 `CHOREOGRAPH-RECIPES.md`。
 - `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。
 - `animate` 将 `skills/animation-vocabulary` 映射到 `references/vocabulary.md`。
-- `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留手动路由和第一阶段正文，第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
+- `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留六阶段路由和第一阶段正文（调用策略与上游保持一致），第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
 
 暂存器对两个提交核对兄弟 `SKILL.md` 的名称，去掉开头的 frontmatter 和空行，正文连同标题按目标路径三方合并，保留本地相对链接。兄弟资源不自动覆盖；缺文件、改名、资源变更（`reference-resources-changed` 附变化路径）、合并冲突或 Markdown 出现旧路由（`reference-route-review-required`）时停止，复核原始差异和调用关系。`verify` 和复用都会重新核对映射，旧收据不匹配时换新运行目录，不覆盖原收据。
 
@@ -323,9 +323,9 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 `skills/unslop` 的精简规则由 `writing-for-agents` 维护。更新时保留规则编号，检查 `technical-writing` 能直接读取同一份指南。先分发指南，再将调用方指向共享根内的现役文件，保证逐个暂存时也能解析引用。
 
-方法有变化时，在存续技能的完整审阅副本里按用途合并，保留授权边界、触发方式和各自上游身份，逐项受管更新并核验。反向更新 Matt 时重放这些本地规则。只有全部差异已核实、存续方已验收后，才可通过 `ask-matt` 的受管更新推进映射中的独立基线。缺映射、证据不全或冲突时保留原基线，报告缺口。两套来源各自保留提交记录。
+方法有变化时，必须在存续技能的完整审阅副本里把 `pstack` 上游更新内容融合进去，保留授权边界、与上游一致的调用策略和各自上游身份，逐项受管更新并核验。反向更新 Matt 时重放并同步这些融合规则。只有全部差异已核实、存续方已验收后，才可通过 `ask-matt` 的受管更新推进映射中的独立基线。缺映射、证据不全或冲突时保留原基线，报告缺口。两套来源各自保留提交记录。
 
-**跨源按需参考**：每轮单独读取 `impeccable/reference/opendesign/source.json`，用其中记录的 `nexu-io/open-design` 正式 tag 和精确 commit 作为实装基线，核对最新正式 tag 对应的提交和 `skills/frontend-design` 全目录差异。退役的是独立命令；即使原来源组只有这一项、未进入 sweep 或 `impeccable` 本身未更新，也要查新，不独立补装。无变化沿用；有变化在 `impeccable` 独立审阅副本内合并参考和许可，经受管更新验收。两条上游基线分别维护，不将 OpenDesign 的提交写成 `impeccable` 的来源检查点。缺少证据、差异不完整或合并冲突时阻塞并报告，不推进基线。
+**跨源按需参考**：每轮单独读取 `impeccable/reference/opendesign/source.json`，用其中记录的 `nexu-io/open-design` 精确 commit 作为实装基线，核对默认分支 `main` 与最新正式 tag 对应的提交和 `skills/frontend-design` 全目录差异。退役的是独立命令；即使原来源组只有这一项、未进入 sweep 或 `impeccable` 本身未更新，也要查新，不独立补装。无变化沿用；有变化在 `impeccable` 独立审阅副本内合并参考和许可，经受管更新验收。两条上游基线分别维护，不将 OpenDesign 的提交写成 `impeccable` 的来源检查点。缺少证据、差异不完整或合并冲突时阻塞并报告，不推进基线。
 
 **单文件来源与参考页尾**。`bro` 只在 `mode=update`、`upstream_path=SKILL.md` 且原始来源、账本和单文件布局相符时投影该文件，原中文描述和换行保留。其他文件或本地正文有冲突时仍须停止。`animate` 和 `improve-animations` 仅在各自已映射的上游参考末尾识别精确的官方示例页尾。正文中的旧调用、其他域名和被改写的链接仍须复核。两类特殊来源都在全新本地 Git 目录中一次抓取两个精确提交，保留该次 `FETCH_HEAD`。来源、旧提交与当前载荷不符不得重用收据。
 

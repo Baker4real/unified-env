@@ -14,7 +14,7 @@ param(
     [string[]]$PythonArgument = @(),
     [string]$OutputPath,
     [int]$TimeoutSeconds = 300,
-    [string]$PythonExecutable = 'D:/Codex/tools/python314-official/python.exe',
+    [string]$PythonExecutable = 'D:/Codex/tools/python315-official/python.exe',
     [switch]$IncludeOutput,
     [ValidateRange(1, 1048576)][int]$MaxOutputChars = 6000,
     [string]$EvidenceRoot = 'D:/agents/run-evidence/remote-python'

@@ -2435,7 +2435,7 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
   ].join('\n');
   const replacement = [
     '            await killLanguageServer();',
-    '            let __agyDelegatedHookVbs = null;',
+    '            let __agyDelegatedHook = null;',
     '            const __agyPrevAutoRun = updater.autoRunAppAfterInstall;',
     '            try {',
     "                const fs = require('fs');",
@@ -2443,20 +2443,24 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
     `                const launcherExe = ${launcherLiteral};`,
     '                if (hookFile && launcherExe && fs.existsSync(hookFile) && fs.existsSync(launcherExe)) {',
     "                    const hook = JSON.parse(fs.readFileSync(hookFile, 'utf8'));",
-    "                    if (hook && typeof hook.vbsPath === 'string' && hook.vbsPath && fs.existsSync(hook.vbsPath)) {",
-    '                        __agyDelegatedHookVbs = hook.vbsPath;',
+    "                    if (hook && typeof hook.nodePath === 'string' && hook.nodePath && typeof hook.daemonScript === 'string' && hook.daemonScript && fs.existsSync(hook.nodePath) && fs.existsSync(hook.daemonScript)) {",
+    "                        __agyDelegatedHook = { cmd: hook.nodePath, args: [hook.daemonScript, '--relaunch'] };",
+    '                        updater.autoRunAppAfterInstall = false;',
+    '                    }',
+    "                    else if (hook && typeof hook.vbsPath === 'string' && hook.vbsPath && fs.existsSync(hook.vbsPath)) {",
+    "                        __agyDelegatedHook = { cmd: 'wscript.exe', args: ['//B', '//NoLogo', hook.vbsPath, '--relaunch'] };",
     '                        updater.autoRunAppAfterInstall = false;',
     '                    }',
     '                }',
     '            }',
     '            catch (_agyHookReadErr) {',
-    '                __agyDelegatedHookVbs = null;',
+    '                __agyDelegatedHook = null;',
     '            }',
-    '            electron_updater_1.autoUpdater.quitAndInstall(isSilent, __agyDelegatedHookVbs === null);',
+    '            electron_updater_1.autoUpdater.quitAndInstall(isSilent, __agyDelegatedHook === null);',
     '            launched = Boolean(updater.quitAndInstallCalled);',
-    '            if (launched && __agyDelegatedHookVbs !== null) {',
+    '            if (launched && __agyDelegatedHook !== null) {',
     '                try {',
-    "                    const child = (0, child_process_1.spawn)('wscript.exe', ['//B', '//NoLogo', __agyDelegatedHookVbs, '--relaunch'], {",
+    '                    const child = (0, child_process_1.spawn)(__agyDelegatedHook.cmd, __agyDelegatedHook.args, {',
     '                        detached: true,',
     "                        stdio: 'ignore',",
     '                        windowsHide: true,',
@@ -2470,7 +2474,7 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
     '                    updater.autoRunAppAfterInstall = __agyPrevAutoRun;',
     '                }',
     '            }',
-    '            else if (!launched && __agyDelegatedHookVbs !== null) {',
+    '            else if (!launched && __agyDelegatedHook !== null) {',
     '                updater.autoRunAppAfterInstall = __agyPrevAutoRun;',
     '            }',
   ].join('\n');
@@ -2481,7 +2485,7 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
     .replace(/\n/g, newline);
   verifyNodeSyntax(patched, stageDir, 'dist/updater.js');
 
-  const runFixture = async ({ filesPresent, installSucceeds }) => {
+  const runFixture = async ({ filesPresent, installSucceeds, hookMode = 'node' }) => {
     const spawns = [];
     const quitCalls = [];
     let assignedAumid = null;
@@ -2508,9 +2512,15 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
         this.quitAndInstallCalled = installSucceeds;
       },
     };
+    const hookFiles = hookMode === 'vbs'
+      ? ['D:/tools/post-quit-reconcile.vbs']
+      : ['D:/tools/bin/node.exe', 'D:/tools/post-quit-reconcile.mjs'];
+    const hookPayload = hookMode === 'vbs'
+      ? { vbsPath: 'D:/tools/post-quit-reconcile.vbs' }
+      : { nodePath: 'D:/tools/bin/node.exe', daemonScript: 'D:/tools/post-quit-reconcile.mjs' };
     const existing = new Set(
       filesPresent
-        ? [toPosix(postQuitHookPath), toPosix(launcherPath), 'D:/tools/post-quit-reconcile.vbs']
+        ? [toPosix(postQuitHookPath), toPosix(launcherPath), ...hookFiles]
         : [],
     );
     const exp = {};
@@ -2530,7 +2540,7 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
       './languageServer': { killLanguageServer: async () => {} },
       fs: {
         existsSync: (p) => existing.has(toPosix(String(p))),
-        readFileSync: () => JSON.stringify({ vbsPath: 'D:/tools/post-quit-reconcile.vbs' }),
+        readFileSync: () => JSON.stringify(hookPayload),
       },
     };
     vm.runInNewContext(patched, {
@@ -2570,7 +2580,7 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
     status: 'ready',
     source: patched,
     verifyAsync: async () => {
-      const delegated = await runFixture({ filesPresent: true, installSucceeds: true });
+      const delegated = await runFixture({ filesPresent: true, installSucceeds: true, hookMode: 'node' });
       if (
         delegated.assignedAumid !== CANONICAL_APP_USER_MODEL_ID ||
         !delegated.capturedAppDetails ||
@@ -2583,11 +2593,22 @@ function applyUpdaterLayer(origSource, postQuitHookPath, launcherPath, stageDir)
         delegated.quitCalls[0][1] !== false ||
         delegated.quitCalls[0][2] !== false ||
         delegated.spawns.length !== 1 ||
-        delegated.spawns[0][0] !== 'wscript.exe' ||
+        delegated.spawns[0][0] !== 'D:/tools/bin/node.exe' ||
+        delegated.spawns[0][1][0] !== 'D:/tools/post-quit-reconcile.mjs' ||
         !delegated.spawns[0][1].includes('--relaunch') ||
         delegated.appObj.__zhcnUpdaterRelaunchHandedOff !== true
       ) {
-        throw new Error('Updater delegated relaunch or taskbar AUMID behavioral gate failed');
+        throw new Error('Updater delegated Node relaunch or taskbar AUMID behavioral gate failed');
+      }
+
+      const delegatedVbs = await runFixture({ filesPresent: true, installSucceeds: true, hookMode: 'vbs' });
+      if (
+        delegatedVbs.spawns.length !== 1 ||
+        delegatedVbs.spawns[0][0] !== 'wscript.exe' ||
+        !delegatedVbs.spawns[0][1].includes('--relaunch') ||
+        delegatedVbs.appObj.__zhcnUpdaterRelaunchHandedOff !== true
+      ) {
+        throw new Error('Updater delegated legacy VBS fallback behavioral gate failed');
       }
 
       const fallback = await runFixture({ filesPresent: false, installSucceeds: true });

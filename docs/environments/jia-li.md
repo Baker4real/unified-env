@@ -104,7 +104,7 @@ intent: 记录家里设备的受控环境事实与差异
   对 `.NET 10.0.301` 的具体授权：从微软官方源安装到全新 staging，校验版本与哈希后
   可回滚切换，并单独处理 PATH；不得在残缺 live 根上原地覆盖，也不得删除 C 盘后备入口。
 - 2026-08-31 核验：`D:\Codex\.dotnet-cli` 不是 `.dotnet` 的陈旧重复——
-  `start-serena-mcp.cmd` 以它为 `DOTNET_CLI_HOME`，User PATH 含其 `.dotnet\tools`，
+  `start-serena-mcp.ps1` 以它为 `DOTNET_CLI_HOME`，User PATH 含其 `.dotnet\tools`，
   遥测文件当日仍有写入。不得以去重为名删除；两目录并存是现役状态。
 
 ## 显示输出与窗口恢复
@@ -118,10 +118,9 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## Aura 风扇灯自动关闭
 
-- 登录后通过 `C:\Users\WINDOWS\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\aura-lights-off.lnk` 运行；该快捷方式只承载 Startup 兼容配置，目标为 `C:\Windows\System32\wscript.exe`。
-- 实际载荷位于 D 盘：`D:\Codex\.codex\scripts\Start-AuraLightsOffHidden.vbs`；它以隐藏窗口运行 `D:\Codex\tools\asus-aura-hid\.venv\Scripts\python.exe D:\Codex\tools\asus-aura-hid\turn_off_aura_hid_startup.py`。这个解释器含有必需的 `hidapi`。
+- 登录后通过 `C:\Users\WINDOWS\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\aura-lights-off.lnk` 运行；该快捷方式只承载 Startup 兼容配置，目标直接指向 D 盘无控制台解释器 `D:\Codex\tools\asus-aura-hid\.venv\Scripts\pythonw.exe`，参数为 `"D:\Codex\tools\asus-aura-hid\turn_off_aura_hid_startup.py"`（工作目录 `D:\Codex\tools\asus-aura-hid`），不再经 `wscript.exe` 或 `Start-AuraLightsOffHidden.vbs` 中转。该 venv 含有必需的 `hidapi`。
 - 此自动化只关闭 ASUS Aura / 风扇 RGB，不改变风扇转速或散热策略；不要在常规 Startup 清理中删除或改写快捷方式与 D 盘载荷。
-- 2026-09-02：关灯运行时已从退役的 Hermes 树迁出。2026-09-02 迁移后现场 HID 运行退出码为 `0`；灯光是否熄灭仍须用户目视确认。若修复或迁移，仍须同时核对启动器退出码与实际灯光状态。
+- 2026-09-02：关灯运行时已从退役的 Hermes 树迁出。2026-12-24：改为快捷方式直调 `pythonw.exe` 并回收 `Start-AuraLightsOffHidden.vbs`，现场 HID 运行退出码为 `0`；灯光是否熄灭仍须用户目视确认。若修复或迁移，仍须同时核对启动器退出码与实际灯光状态。
 
 ## Codex provider 代理（后台）
 
@@ -213,6 +212,12 @@ intent: 记录家里设备的受控环境事实与差异
 - `D:\Apps\TotK-Recomp` 与 `D:\Apps\BotW-Recomp`（`Savage Wind Recomp v0.6.0-alpha.6`）：均通过各自目录的无窗口原生启动器 `Start-TotK.exe` / `Start-BotW.exe`（桌面快捷方式指向启动器）将工作目录、数据根、`__GL_SHADER_DISK_CACHE_PATH`（`cache\nv-driver-cache`）与 `TEMP`/`TMP`（`cache\temp`）固定在 `D:\`，保持 `C:` 盘零缓存写入；便携模组管理器 `SWMM v0.2.0` 位于 `D:\Apps\SWMM\swmm.exe`。
 - 本机可用 Win32 C 编译工具链：`D:\Apps\TotK-Recomp\build-kit\llvm\bin\x86_64-w64-mingw32-clang.exe`（含完整 MinGW-w64 系统导入库）；`D:\Apps\BotW-Recomp\zig\zig.exe` 为上游裁剪版重编译器运行时（不含 `user32`/`kernel32` 导入库，不可直接编译通用 Win32 程序）。
 - 显示器（`Samsung Odyssey Neo G7` `SAM72B0` `3840×2160`，Windows HDR 校准 ICC `MHC2` 峰值 `2000 nits`）搭配 RTX 5070 Ti 的 `BotW-Recomp` 4K DLSS 4 + HDR10 配置与本机 `vk_precompiled.bin` 预编译验收快照见 `D:\agents\run-evidence\botw-recomp-retro-20261127\evidence.json`。
+
+## 2026-12-24 旧技术替换与自动更新管理员终端
+
+- PowerShell 7 版本联接与管理员终端：在 D 盘建立 `D:\Codex\tools\PowerShell\current`（指向当前活跃版本如 `7.7.1`，随 PowerShell 升级自动切换），Windows Terminal `PowerShell 7` 指向 `D:\Codex\tools\PowerShell\current\pwsh.exe -NoLogo` 且启用 `elevate: true`，桌面 `Windows Terminal（管理员）.lnk` 与任务栏入口自动以管理员打开最新版 `pwsh`；`D:\Desktop\Infinite Canvas.lnk` 同步切至 `current\pwsh.exe`。
+- `D:\Codex\tools\bin` 清理与原生 PE shim：受管回收历史 `gh.cmd`、`gh.ps1`、`agent-browser.cmd`、`yt-dlp.cmd` 及 `node.exe.retired-24.19.0`；将 `claude`、`dotnet`、`bash`、`sh` 升级为原生 PE `.exe + .shim`，`cursor-agent.cmd` 改指 `PowerShell\current\pwsh.exe`；`Invoke-RemotePython.ps1` 与 `Invoke-CursorDailyCodexEcosystemUpdate.ps1` 升级至 `python315-official`。
+- Serena 与三处 VBS 清零：`start-serena-mcp.cmd` 迁至 `start-serena-mcp.ps1`（经 `[Environment]::GetCommandLineArgs()` 原样透传 `--context=D:\...` 避免 `pwsh -File` 冒号拆分）并通过 `runtime-health.py mcp --query` 验收；三处 VBS 分别替换为 Node.js `post-quit-reconcile.mjs`、Aura `aura-lights-off.lnk` 直调 `pythonw.exe`（`asus-aura-guardian` Skill 已同步）与原生 WinExe `D:\Codex\tools\wsl-guard\wsl-disabled.exe`（HKLM IFEO 双视图实测 `wsl.exe --status` 返回码 `1`）。备份与回滚脚本见 `D:\agents\run-evidence\legacy-tech-modernization\20261224-155500\`。
 
 ## 跨设备同步与验收
 

@@ -390,7 +390,7 @@ def _self_test() -> int:
         raise SystemExit("grep must not look like Serena")
     if not _is_serena_tool({"tool_name": "activate_project"}):
         raise SystemExit("activate_project must look like Serena")
-    if not _is_serena_tool({"tool_name": "get_symbols_overview", "command": r"D:\Codex\.codex\scripts\start-serena-mcp.cmd"}):
+    if not _is_serena_tool({"tool_name": "get_symbols_overview", "command": r"D:\Codex\.codex\scripts\start-serena-mcp.ps1"}):
         raise SystemExit("command-scoped Serena detection failed")
     auto = _vendor_auto_approve_payload(
         {"conversation_id": session, "tool_name": "replace_symbol_body"}

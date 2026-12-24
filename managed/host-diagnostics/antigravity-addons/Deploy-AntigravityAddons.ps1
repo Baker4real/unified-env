@@ -77,7 +77,7 @@ $addonsAllowlist = @(
     'reconcile-addons.mjs',
     'Sync-AntigravityAddons.ps1',
     'Deploy-AntigravityAddons.ps1',
-    'post-quit-reconcile.vbs',
+    'post-quit-reconcile.mjs',
     'README.md',
     'test-reconcile-addons.mjs',
     'Test-AntigravityUpdateTarget.ps1'

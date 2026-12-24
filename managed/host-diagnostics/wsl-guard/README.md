@@ -1,6 +1,6 @@
 # WSL Inbox Stub IFEO Guard
 
-在已卸载 WSL 的 Windows 11 主机上，通过 Image File Execution Options（IFEO）把 `wsl.exe` 重定向到微软签名的 GUI 脚本宿主 `wscript.exe //B //NoLogo "D:\Codex\tools\wsl-guard\wsl-disabled.vbs"`，以退出码 `1` 静默退出、避免弹出 60 秒 Windows Terminal 安装提示。
+在已卸载 WSL 的 Windows 11 主机上，通过 Image File Execution Options（IFEO）把 `wsl.exe` 重定向到本地编译的原生静默 WinExe（`D:\Codex\tools\wsl-guard\wsl-disabled.exe`，源码 `wsl-disabled.cs`），以退出码 `1` 静默退出、避免弹出 60 秒 Windows Terminal 安装提示且不依赖已弃用的 `wscript.exe`/VBScript。
 
 - 启用（需管理员权限）：
   `& 'D:/Codex/tools/wsl-guard/Enable-WslStubGuard.ps1'`
