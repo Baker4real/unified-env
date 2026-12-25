@@ -96,7 +96,7 @@
 // Any internal error allows the command: the registration keeps onFailure=continue, so a broken guard
 // never locks the shell.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { win32 } from 'node:path'
 
 // The hook's payload is read before the Stop hook file is imported: a copy of that file from before 2026-11-16 runs its
@@ -480,9 +480,9 @@ function explorerDecision(command, cwd, io) {
 }
 
 // A double-dash flag followed by a bare token containing a comma: PowerShell turns a,b into two argv items.
-// Quoted values, variables ($x), subexpressions and splats are skipped. The value stops at a paren, so the array
-// comma between subexpressions, as in `-f (git ... --short HEAD), (...)`, is not part of it.
-const UNQUOTED_COMMA_LIST = /(?:^|\s)(--[a-z][\w-]*)\s+(?!['"$@({])([^\s'"`()]*,[^\s'"`]*)/i
+// Quoted values, variables ($x), subexpressions and splats are skipped. The value stops at parens or shell
+// separators (`;`, `|`, `&`, `}`), so neither a trailing `;` nor an array comma between subexpressions is captured.
+const UNQUOTED_COMMA_LIST = /(?:^|\s)(--[a-z][\w-]*)\s+(?!['"$@({])([^\s'"`();|&}]*,[^\s'"`();|&}]*)/i
 
 // git clone options that take a separate value, so the value is not mistaken for the source repository.
 const CLONE_VALUE_OPTIONS = new Set([
@@ -1592,7 +1592,10 @@ function fileDeleteDecision(command) {
 // StaticParameterBinder. The entry stops at its first failing check, so a syntax, regex or native-argument error earlier
 // in the same script hides a parameter error; only parameter-error lines deny here. The entry reads .ps1 files only, and
 // the command text itself is not checked because one pwsh start costs about half a second.
-const PWSH = 'D:\\Codex\\tools\\PowerShell\\7.6.9\\pwsh.exe'
+const PWSH = [
+  'D:\\Codex\\tools\\PowerShell\\current\\pwsh.exe',
+  'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+].find(existsSync) || 'pwsh'
 const CHECKED_POWERSHELL = 'D:\\Codex\\.codex\\scripts\\Invoke-CheckedPowerShell.ps1'
 const PARAMETER_CHECK_BUDGET_MS = 6000
 const PARAMETER_CHECK_MIN_MS = 1000
@@ -2068,6 +2071,8 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'git rm -r --cached .scratch/out', false],
     ['Bash', 'git rm -r --cached dist', false],
     ['PowerShell', 'gh issue list --json number,title', true],
+    ['PowerShell', 'gh search repos x --json fullName,language; Write-Output ok', true],
+    ['PowerShell', 'gh search repos x --json foo; Write-Output a,b', false],
     ['PowerShell', 'gh issue create --blocked-by 27,28', true],
     ['PowerShell', "gh issue list --json 'number,title'", false],
     ['PowerShell', 'gh issue list --json $fields', false],
@@ -2589,7 +2594,10 @@ if (process.argv.includes('--self-test')) {
     [reason('PowerShell', "@'\nhost's\n'@ ; Remove-Item D:\\x.txt").includes('Invoke-ManagedRecycle.ps1'),
       'Rule 16 still denies delete command after closing \'@'],
     [reason('PowerShell', 'Clear-RecycleBin -DriveLetter D -Force').includes('-Mode EmptyPlan'),
-      'Rule 3 empty-bin reason points to governed EmptyPlan under explicit user permission']
+      'Rule 3 empty-bin reason points to governed EmptyPlan under explicit user permission'],
+    [reason('PowerShell', 'gh search repos x --json fullName,language; Write-Output ok').includes("--json 'fullName,language'") &&
+      !reason('PowerShell', 'gh search repos x --json fullName,language; Write-Output ok').includes("language;'"),
+      'Rule 4 strips trailing statement separator ; from unquoted comma list suggestion']
   ]
   for (const [ok, label] of checks) {
     if (!ok) {
