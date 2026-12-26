@@ -975,6 +975,15 @@ Assert-True ($expectedPwshVerMatch.Success) 'host-preflight-manifest runtimes.pw
 foreach ($m in $cursorPwshMatches) {
     Assert-True ($m.Groups[1].Value -ceq $expectedPwshVerMatch.Groups[1].Value) "cursor-host-hook.py PowerShell 版本 ($($m.Groups[1].Value)) 必须与 host-preflight-manifest ($($expectedPwshVerMatch.Groups[1].Value)) 一致"
 }
+$ciWorkflowPath = Join-Path $ProjectRoot '.github\workflows\ci.yml'
+if (Test-Path -LiteralPath $ciWorkflowPath) {
+    $ciWorkflowRaw = Get-Content -Raw -LiteralPath $ciWorkflowPath
+    $ciPwshMatches = @([regex]::Matches($ciWorkflowRaw, "D:\\Codex\\tools\\PowerShell\\([0-9]+(?:\.[0-9]+)+)"))
+    Assert-True ($ciPwshMatches.Count -gt 0) 'ci.yml 必须声明受管 PowerShell stand-in 路径'
+    foreach ($m in $ciPwshMatches) {
+        Assert-True ($m.Groups[1].Value -ceq $expectedPwshVerMatch.Groups[1].Value) "ci.yml PowerShell stand-in 版本 ($($m.Groups[1].Value)) 必须与 host-preflight-manifest ($($expectedPwshVerMatch.Groups[1].Value)) 一致"
+    }
+}
 
 [pscustomobject]@{
     ok = $true

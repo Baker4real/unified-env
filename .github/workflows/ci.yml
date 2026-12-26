@@ -244,7 +244,7 @@ jobs:
           if ($probeExit -ne 0) { exit $probeExit }
 
           # Tests launch this pwsh path to create junctions and run the overlay deployment fixture; the runner's PowerShell 7 stands in.
-          $managedPwshRoot = 'D:\Codex\tools\PowerShell\7.6.5'
+          $managedPwshRoot = 'D:\Codex\tools\PowerShell\7.7.1'
           New-Item -ItemType Directory -Path $managedPwshRoot -Force | Out-Null
           & robocopy $PSHOME $managedPwshRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
           if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
