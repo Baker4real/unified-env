@@ -36,7 +36,8 @@ class FinalizeTests(unittest.TestCase):
         self.now = dt.datetime.now(dt.UTC)
 
     def receipt(self, label, *, units=None, counts=None, completed_at=None, started_at=None, status='completed',
-                include_office=True, include_dsh=True, include_home_network=True, include_storage=True, required='health'):
+                include_office=True, include_dsh=True, include_home_network=True, include_storage=True,
+                include_office_v2rayn_sync=True, required='health'):
         start = (started_at or self.now).astimezone(TAIPEI)
         run = self.collection / (start.strftime('%Y%m%d-%H%M%S') + '-' + label)
         run.mkdir()
@@ -88,6 +89,14 @@ class FinalizeTests(unittest.TestCase):
                     ]})
                 units.append({'id': unit_id, 'status': 'processed', 'evidence': [file],
                               'checks': [{'path': file, 'equals': {'ok': True, 'mode': 'apply'}}]})
+        if include_office_v2rayn_sync:
+            manifest['required_units'].append('office-v2rayn-rules-sync')
+            put(run / 'office-v2rayn-rules-sync.json', {
+                'schema_version': 1, 'ok': True, 'mode': 'apply', 'changed': False,
+                'applyResult': {'status': 'already-in-sync', 'managedSha256': 'a' * 64}})
+            units.append({'id': 'office-v2rayn-rules-sync', 'status': 'processed',
+                          'evidence': ['office-v2rayn-rules-sync.json'],
+                          'checks': [{'path': 'office-v2rayn-rules-sync.json', 'equals': {'ok': True, 'mode': 'apply'}}]})
         if include_office:
             manifest['required_units'].append('office-inventory')
             put(run / 'office-inventory.json', {
@@ -103,7 +112,7 @@ class FinalizeTests(unittest.TestCase):
         return run
 
     def checkpoint(self, run, digest, counts=None, completed_at=None, status='completed'):
-        counts = counts or {'processed': 7, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
+        counts = counts or {'processed': 8, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0}
         put(run / 'scope-checkpoint.json', {'finalize_schema_version': 1,
             'scope_manifest': 'scope-manifest.json', 'scope_manifest_sha256': digest, 'status': status,
             'counts': counts, 'scope_total': sum(counts.values()), 'completed_at': (completed_at or self.now).isoformat()})
@@ -136,7 +145,7 @@ class FinalizeTests(unittest.TestCase):
         run = self.receipt('office-unchecked')
         path = run / 'scope-manifest.json'
         manifest = json.loads(path.read_bytes())
-        office = manifest['units'][-1]
+        office = next(u for u in manifest['units'] if u['id'] == 'office-inventory')
         office['evidence'].append('health.json')
         office['checks'] = [{'path': 'health.json', 'equals': {'ok': True}}]
         self.checkpoint(run, put(path, manifest))
@@ -350,7 +359,7 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(value['status'], 'published')
         self.assertEqual(value['local_date'], self.now.astimezone(TAIPEI).date().isoformat())
-        self.assertEqual(value['counts'], {'processed': 7, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
+        self.assertEqual(value['counts'], {'processed': 8, 'failed': 0, 'pending': 0, 'skipped': 1, 'running': 0})
         expected = (first / 'RESULT.md').read_bytes()
         self.assertEqual(self.latest.read_bytes(), expected)
         original_mtime = self.latest.stat().st_mtime_ns
@@ -569,6 +578,30 @@ class FinalizeTests(unittest.TestCase):
         winner = outcomes[0]['published_run_id']
         self.assertEqual(outcomes[1]['published_run_id'], winner)
         self.assertEqual(self.latest.read_bytes(), (self.collection / winner / 'RESULT.md').read_bytes())
+
+
+    def test_office_v2rayn_rules_sync_is_required_and_verified(self):
+        missing = self.receipt('no-v2rayn-sync', include_office_v2rayn_sync=False)
+        self.index(missing)
+        self.assertEqual(self.assert_refused(missing)['reason'], 'office-v2rayn-rules-sync-required')
+
+        bad = self.receipt('bad-v2rayn-sync')
+        put(bad / 'office-v2rayn-rules-sync.json', {
+            'schema_version': 1, 'ok': True, 'mode': 'apply',
+            'applyResult': {'status': 'applied', 'hashMatchesExpected': False, 'proxyHealthy': True,
+                            'singboxHasUuDirect': True, 'singboxHasOpenAi': True}})
+        self.index(bad, replace=True)
+        self.assertEqual(self.assert_refused(bad)['reason'], 'office-v2rayn-rules-sync-unverified')
+
+        good = self.receipt('good-v2rayn-sync')
+        put(good / 'office-v2rayn-rules-sync.json', {
+            'schema_version': 1, 'ok': True, 'mode': 'apply',
+            'applyResult': {'status': 'applied', 'hashMatchesExpected': True, 'proxyHealthy': True,
+                            'singboxHasUuDirect': True, 'singboxHasOpenAi': True}})
+        self.index(good, replace=True)
+        result, payload = run_script('finalize-run.py', *self.finalize_args(good))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(payload['status'], 'published')
 
 
 if __name__ == '__main__':

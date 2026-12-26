@@ -262,6 +262,25 @@ def validate_dsh_inventory(run, name, json_evidence, checked_paths):
 
 HOME_NETWORK_UNIT = 'home-network-patrol'
 STORAGE_CLEANUP_UNITS = {'home-storage-cleanup': 'home', 'office-storage-cleanup': 'office'}
+OFFICE_V2RAYN_SYNC_UNIT = 'office-v2rayn-rules-sync'
+
+
+def validate_office_v2rayn_sync(run, json_evidence, checked_paths):
+    reason = 'office-v2rayn-rules-sync-unverified'
+    path = run.output_path('office-v2rayn-rules-sync.json')
+    proof = json_evidence.get(path)
+    require(path in checked_paths and isinstance(proof, dict)
+            and int_equals(proof.get('schema_version'), 1)
+            and proof.get('mode') == 'apply'
+            and proof.get('ok') is True, reason)
+    apply_res = proof.get('applyResult')
+    require(isinstance(apply_res, dict)
+            and apply_res.get('status') in ('applied', 'already-in-sync'), reason)
+    if apply_res.get('status') == 'applied':
+        require(apply_res.get('hashMatchesExpected') is True
+                and apply_res.get('proxyHealthy') is True
+                and apply_res.get('singboxHasUuDirect') is True
+                and apply_res.get('singboxHasOpenAi') is True, reason)
 
 
 def validate_storage_cleanup(run, name, json_evidence, checked_paths):
@@ -330,6 +349,7 @@ def validate_units(run, manifest, read_bound, completed):
     require(all(key in required for key in DSH_INVENTORIES), 'dsh-inventory-required')
     require(HOME_NETWORK_UNIT in required, 'home-network-patrol-required')
     require(all(key in required for key in STORAGE_CLEANUP_UNITS), 'storage-cleanup-required')
+    require(OFFICE_V2RAYN_SYNC_UNIT in required, 'office-v2rayn-rules-sync-required')
     names = required + optional
     require(all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names),
             'invalid-unit-scope')
@@ -375,6 +395,8 @@ def validate_units(run, manifest, read_bound, completed):
             validate_home_network_patrol(run, json_evidence, checked_paths)
         if name in STORAGE_CLEANUP_UNITS:
             validate_storage_cleanup(run, name, json_evidence, checked_paths)
+        if name == OFFICE_V2RAYN_SYNC_UNIT:
+            validate_office_v2rayn_sync(run, json_evidence, checked_paths)
         if name == 'codex-plugins' and outcome == 'processed':
             validate_codex_plugin_adoption(json_evidence, checked_paths)
         counts[outcome] += 1

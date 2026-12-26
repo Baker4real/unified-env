@@ -63,6 +63,11 @@ DSH 插件独立更新（每轮必查，家里和办公室分别执行）：
   - 硬红线：不得强杀运行中的 WPS、剪映、微信、v2rayN、sing-box、Magpie、DSH、KMFtp 或 GameViewer（被句柄锁定的缓存跳过并记入 `warnings`）；严禁触碰 `JianyingPro\User Data\Projects`、微信聊天记录 `msg` / `Documents\WeChat Files`、`office6\backup`、`D:\Users\Administrator\Desktop\资料`、`D:\6月22日`、`D:\JianyingPro Drafts`、`D:\agents\run-evidence`、`E:\工友故事会`、`E:\BaiduNetdiskDownload`、`E:\HRSoftstore\Install\doubao` 及任何外接 U 盘（如 `F:`）。办公室离线时将 `office-storage-cleanup` 记为 `failed` 并继续完成家里独立项。
 - 证据绑定与汇报：将 `home-storage-cleanup.json` 与 `office-storage-cleanup.json` 分别绑定到对应单位的 `evidence` 和 `checks`（`equals` 至少核对 `{"ok": true, "mode": "apply"}`）。在 `RESULT.md` 增设「硬盘垃圾清理」专节，分设备汇报全部固定盘清理前后可用空间、净释放体积、CLI 清理与受管回收项数、各盘回收站归零状态、因锁定跳过项及只读健康告警（含家里 `F:` 盘 QQLive 漂移告警与 `RebootPending` 提示）。
 
+办公室 v2rayN 分流规则与家里 Clash Verge 自动对齐（每轮必查，家里发起）：
+- 开始时在 `required_units` 登记 `office-v2rayn-rules-sync`。在办公室身份核验通过后，在项目根运行 `python -B -X utf8 scripts/daily-update/sync-office-v2rayn-rules.py --mode apply --output <当次目录>/office-v2rayn-rules-sync.json`。
+- 该脚本实时解析家里 Clash Verge 共享规则真源（`rdetOOIsDyU6.yaml` 与 `seHJF9HVSxju.js` 的 `OPENAI_DOMAINS`/`CLAUDE_DOMAINS`），过滤办公室 `sing-box` 缺失的本地 `.srs` 项与系统代理不适用的纯进程规则，生成确定性 `[HomeSync]` 管理规则块（置顶 Tailscale CGNAT 直连 IP、其次 AI/代理例外、再次国内与 UU 远程直连，保留办公室原有 `阻断udp443` 与 `geosite:cn`/`geoip:cn` 基础规则），并与办公室现役 `RoutingItem` 做哈希比对：已一致则零重启直接返回 `already-in-sync`；发现漂移则经办公室 `V2rayNOps.ps1` 走加锁、暂停 FailSafe、备份 `guiNDB.db`、更新、重启、健康核验（`10808`/`10813`、`uuyc.163.com`、`api.openai.com` 非 403）与失败自动回滚事务。
+- 证据绑定与汇报：将 `office-v2rayn-rules-sync.json` 绑定到 `office-v2rayn-rules-sync` 单位的 `evidence` 和 `checks`（`equals` 至少核对 `{"ok": true, "mode": "apply"}`）。在 `RESULT.md` 的办公室段简明汇报分流是否已一致或已同步、管理规则哈希及回滚脚本路径。办公室离线时将该单位记为 `failed` 并继续完成家里独立项。
+
 执行要求：
 1. 按上述范围核对各宿主配置、插件清单、MCP 配置、来源记录、已装版本与本地补丁，只投影非敏感字段。Codex 另查 `D:\Codex\.codex\config.toml`、CLI 入口 `D:\Codex\tools\bin\codex.exe` 与 `D:\Codex\tools\npm-global\codex.cmd`；GitHub CLI 查 `D:\Codex\tools\gh\bin\gh.exe` 与 `D:\Codex\tools\bin\gh.exe` 硬链接，升级后用 `D:\Codex\.codex\hooks\codex-github-cli-guard.ps1 -Json -CheckAuth -Strict` 验收；Serena 与 Agent Reach 查 `uv tool list` 和 `D:\Codex\tools\uv\tools\`。上游 sweep、ledger TSV、MCP smoke 使用 `scripts/daily-update/` 下的受管脚本，不在证据目录重写。sweep 传入上次 `lsremote-results.tsv` 做差分；差分仅供定位变化，`sweep-exclude.txt` 只排除不适用的探测方式，非 GitHub 来源须经各自渠道核实。命令：
    - `node D:\agents\projects\统一环境\scripts\daily-update\gen-ledger-tsv.cjs <outDir>`
