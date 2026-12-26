@@ -17,7 +17,7 @@ $procs = @(Get-Process -EA 0 | Select-Object -ExpandProperty Name -Unique | ForE
 
 function Prop($o, [string]$k, $d = $null) { if ($null -ne $o -and $o.PSObject.Properties[$k]) { return $o.PSObject.Properties[$k].Value }; return $d }
 function TP([string]$p) { return (Test-Path -LiteralPath $p) }
-function GCI([string]$p, [switch]$D) { if ($D) { @(Get-ChildItem -LiteralPath $p -Directory -EA 0) } else { @(Get-ChildItem -LiteralPath $p -Force -EA 0) } }
+function Find-Entries([string]$p, [switch]$DirOnly) { if ($DirOnly) { @(Get-ChildItem -LiteralPath $p -Directory -EA 0) } else { @(Get-ChildItem -LiteralPath $p -Force -EA 0) } }
 function BinRow($dl, $st, $r, $bb, $ab, $ai) { @{ drive=$dl; status=$st; reason=$r; before_bytes=[int64]$bb; after_bytes=$ab; after_items=$ai } }
 function RecRow($t, $st, $r, $b) { @{ target=$t; status=$st; reason=$r; bytes=[int64]$b } }
 function Get-DirBytes([string]$p) {
@@ -31,20 +31,20 @@ function Get-DirBytes([string]$p) {
   }
   return $s
 }
-function RStep([string[]]$a) {
-  $raw = @(& $entry @a 2>&1 | ForEach-Object { [string]$_ })
+function RStep([hashtable]$p) {
+  $raw = @(& $entry @p 2>&1 | ForEach-Object { [string]$_ })
   $ln = ($raw | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
   if ($ln) { return ($ln | ConvertFrom-Json) }
   return $null
 }
 function EmptyDrive([string]$dl) {
-  $ec = RStep @('-Mode','EmptyCheck','-DriveLetter',$dl)
+  $ec = RStep @{ Mode='EmptyCheck'; DriveLetter=$dl }
   if ($null -eq $ec -or $ec.status -ne 'empty-checked') { return (BinRow $dl 'check-failed' (Prop $ec 'reason') 0 $null $null) }
   $bI = [int](Prop $ec.bin 'items' 0); $bB = [int64](Prop $ec.bin 'bytes' 0)
   if ($bI -eq 0 -and $bB -eq 0) { return (BinRow $dl 'already-empty' $null 0 ([int64]0) 0) }
-  $ep = RStep @('-Mode','EmptyPlan','-DriveLetter',$dl,'-Purpose',$purpose,'-Authorization',$auth)
+  $ep = RStep @{ Mode='EmptyPlan'; DriveLetter=$dl; Purpose=$purpose; Authorization=$auth }
   if ($null -eq $ep -or $ep.status -ne 'empty-planned') { return (BinRow $dl 'plan-failed' (Prop $ep 'reason') $bB $bB $bI) }
-  $ea = RStep @('-Mode','EmptyApply','-PlanPath',$ep.planPath,'-ApprovedPlanSha256',$ep.planSha256,'-EvidenceRoot',$ep.evidenceRoot,'-ConfirmEmptyRecycleBin')
+  $ea = RStep @{ Mode='EmptyApply'; PlanPath=$ep.planPath; ApprovedPlanSha256=$ep.planSha256; EvidenceRoot=$ep.evidenceRoot; ConfirmEmptyRecycleBin=$true }
   if ($null -eq $ea -or $ea.status -ne 'emptied') { return (BinRow $dl 'empty-failed' (Prop $ea 'reason') $bB $bB $bI) }
   $ab = Prop $ea 'binAfter'
   return (BinRow $dl 'emptied' $null $bB ([int64](Prop $ab 'bytes' 0)) ([int](Prop $ab 'items' 0)))
@@ -97,27 +97,27 @@ foreach ($x in @(
   @('E:\ff636083d81fe66b1adc3b4b4e47b3ab', 100, @('QQLive','QQLiveService','QQLiveLCService'))
 )) { Add-T $targets $x[0] ([int64]$x[1] * $MB) $x[2] }
 
-if (TP "$adm\xwechat_files") { foreach ($wx in (GCI "$adm\xwechat_files" -D)) { Add-T $targets (Join-Path $wx.FullName 'cache') (100 * $MB) @('Weixin') } }
+if (TP "$adm\xwechat_files") { foreach ($wx in (Find-Entries "$adm\xwechat_files" -DirOnly)) { Add-T $targets (Join-Path $wx.FullName 'cache') (100 * $MB) @('Weixin') } }
 $jy = "$la\JianyingPro\Apps"
 if ((TP $jy) -and (-not ($procs -contains 'jianyingpro'))) {
-  $vs = @(GCI $jy -D | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object LastWriteTime -Descending)
+  $vs = @(Find-Entries $jy -DirOnly | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object LastWriteTime -Descending)
   if ($vs.Count -gt 1) { foreach ($ov in $vs[1..($vs.Count - 1)]) { Add-T $targets $ov.FullName (50 * $MB) @('JianyingPro') } }
 }
 foreach ($tr in @("$la\Temp", 'D:\Temp')) {
   if (TP $tr) {
-    foreach ($e in (GCI $tr)) {
+    foreach ($e in (Find-Entries $tr)) {
       if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $e.LastWriteTime -ge $now.AddDays(-7)) { continue }
       Add-T $targets $e.FullName (5 * $MB) @()
     }
   }
 }
 if (TP 'D:\Codex\temp') {
-  foreach ($d in (GCI 'D:\Codex\temp' -D)) {
+  foreach ($d in (Find-Entries 'D:\Codex\temp' -DirOnly)) {
     if ($d.Name -match '^clock-countdown-(real-install-check|installer-test|install-package)-' -and $d.LastWriteTime -lt $now.AddDays(-3)) { Add-T $targets $d.FullName (1 * $MB) @() }
   }
 }
 if (TP 'D:\Codex\tmp') {
-  foreach ($d in (GCI 'D:\Codex\tmp' -D)) {
+  foreach ($d in (Find-Entries 'D:\Codex\tmp' -DirOnly)) {
     if ($d.Name -like 'proc-macro-srv*' -and $d.LastWriteTime -lt $now.AddDays(-3)) { Add-T $targets $d.FullName (1 * $MB) @('rust-analyzer') }
   }
 }
@@ -126,14 +126,14 @@ $items = @(); $okCnt = 0; $failCnt = 0; $moved = [int64]0
 foreach ($t in $targets) {
   $dl = $t.Substring(0, 1).ToUpperInvariant()
   if ($dl -notin $fixedDrives) { continue }
-  $chk = RStep @('-Mode','Check','-TargetPath',$t)
+  $chk = RStep @{ Mode='Check'; TargetPath=$t }
   if ($null -ne $chk -and $chk.status -eq 'refused' -and $chk.reason -eq 'bin-not-ready') {
-    if ((EmptyDrive $dl).status -eq 'emptied') { $chk = RStep @('-Mode','Check','-TargetPath',$t) }
+    if ((EmptyDrive $dl).status -eq 'emptied') { $chk = RStep @{ Mode='Check'; TargetPath=$t } }
   }
   if ($null -eq $chk -or $chk.status -ne 'checked') { $failCnt++; $items += (RecRow $t 'refused' (Prop $chk 'reason' 'no-json') 0); continue }
-  $pln = RStep @('-Mode','Plan','-TargetPath',$t,'-Purpose',$purpose,'-Authorization',$auth)
+  $pln = RStep @{ Mode='Plan'; TargetPath=$t; Purpose=$purpose; Authorization=$auth }
   if ($null -eq $pln -or $pln.status -ne 'planned') { $failCnt++; $items += (RecRow $t 'plan-failed' (Prop $pln 'reason' 'no-json') 0); continue }
-  $app = RStep @('-Mode','Apply','-PlanPath',$pln.planPath,'-ApprovedPlanSha256',$pln.planSha256,'-ConfirmRecycle')
+  $app = RStep @{ Mode='Apply'; PlanPath=$pln.planPath; ApprovedPlanSha256=$pln.planSha256; ConfirmRecycle=$true }
   if ($null -ne $app -and $app.status -eq 'recycled') {
     $tb = [int64](Prop $chk 'totalBytes' 0); $moved += $tb; $okCnt++; $items += (RecRow $t 'recycled' $null $tb)
   } else { $failCnt++; $items += (RecRow $t 'apply-failed' (Prop $app 'reason' 'no-json') 0) }

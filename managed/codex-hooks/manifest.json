@@ -4,7 +4,7 @@
   "codexHome": "D:\\Codex\\.codex",
   "managedRoot": "D:\\agents\\projects\\统一环境\\managed\\codex-hooks",
   "runtimes": {
-    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
     "python": "D:\\Codex\\tools\\python314-official\\python.exe",
     "pythonw": "D:\\Codex\\tools\\python314-official\\pythonw.exe",
     "serenaPython": "D:\\Codex\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
@@ -26,29 +26,65 @@
       "launcherImplementationPath": null,
       "sourceState": "managed",
       "readResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\config.toml" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\hooks\\lib\\CodexProviderGuardCore.ps1" },
-        { "kind": "abstract", "value": "process-environment" },
-        { "kind": "abstract", "value": "network" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\config.toml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\hooks\\lib\\CodexProviderGuardCore.ps1"
+        },
+        {
+          "kind": "abstract",
+          "value": "process-environment"
+        },
+        {
+          "kind": "abstract",
+          "value": "network"
+        }
       ],
       "writeResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\config.toml" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\backups_state\\provider-stability-guard" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\provider-stability.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" },
-        { "kind": "abstract", "value": "process-environment" },
-        { "kind": "abstract", "value": "windows-user-environment" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\config.toml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\backups_state\\provider-stability-guard"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\provider-stability.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        },
+        {
+          "kind": "abstract",
+          "value": "process-environment"
+        },
+        {
+          "kind": "abstract",
+          "value": "windows-user-environment"
+        }
       ],
       "criticality": "critical",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-provider-stability-guard.cmd",
-        "arguments": ["-CheckOnly", "-Json"]
+        "arguments": [
+          "-CheckOnly",
+          "-Json"
+        ]
       },
       "fullAcceptanceCommand": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-provider-stability-guard.cmd",
-        "arguments": ["-Json", "-CheckNetwork"]
+        "arguments": [
+          "-Json",
+          "-CheckNetwork"
+        ]
       }
     },
     {
@@ -66,28 +102,61 @@
       "launcherImplementationPath": null,
       "sourceState": "managed",
       "readResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\.codex-global-state.json" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\state_5.sqlite" },
-        { "kind": "abstract", "value": "hook-stdin" },
-        { "kind": "abstract", "value": "codex-thread-state" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\.codex-global-state.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\state_5.sqlite"
+        },
+        {
+          "kind": "abstract",
+          "value": "hook-stdin"
+        },
+        {
+          "kind": "abstract",
+          "value": "codex-thread-state"
+        }
       ],
       "writeResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\.codex-global-state.json" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\state_5.sqlite" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\tmp\\codex-state-policy-check" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\codex-state-policy.json" },
-        { "kind": "abstract", "value": "codex-thread-state" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\.codex-global-state.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\state_5.sqlite"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\tmp\\codex-state-policy-check"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\codex-state-policy.json"
+        },
+        {
+          "kind": "abstract",
+          "value": "codex-thread-state"
+        }
       ],
       "criticality": "critical",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-projectless-root-d.cmd",
-        "arguments": ["--check-only", "--json"]
+        "arguments": [
+          "--check-only",
+          "--json"
+        ]
       },
       "fullAcceptanceCommand": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-projectless-root-d.cmd",
-        "arguments": ["--check-only", "--json"]
+        "arguments": [
+          "--check-only",
+          "--json"
+        ]
       }
     },
     {
@@ -105,23 +174,45 @@
       "launcherImplementationPath": "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
       "sourceState": "managed",
       "readResources": [
-        { "kind": "abstract", "value": "hook-stdin" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdin"
+        }
       ],
       "writeResources": [
-        { "kind": "abstract", "value": "hook-stdout" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-activate.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdout"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-activate.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        }
       ],
       "criticality": "degraded",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-Command", "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-activation-reminder.cmd'"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-Command",
+          "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-activation-reminder.cmd'"
+        ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-File", "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1", "-Mode", "ActivationAcceptance"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-File",
+          "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1",
+          "-Mode",
+          "ActivationAcceptance"
+        ]
       }
     },
     {
@@ -139,27 +230,58 @@
       "launcherImplementationPath": null,
       "sourceState": "managed",
       "readResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\config.toml" },
-        { "kind": "path", "value": "D:\\Codex\\.serena\\serena_config.yml" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\config.toml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.serena\\serena_config.yml"
+        }
       ],
       "writeResources": [
-        { "kind": "path", "value": "D:\\Codex\\.codex\\config.toml" },
-        { "kind": "path", "value": "D:\\Codex\\.serena\\serena_config.yml" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\backups_state\\serena-dashboard-guard\\toml" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\backups_state\\serena-dashboard-guard\\yaml" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-dashboard.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\config.toml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.serena\\serena_config.yml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\backups_state\\serena-dashboard-guard\\toml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\backups_state\\serena-dashboard-guard\\yaml"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-dashboard.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        }
       ],
       "criticality": "critical",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-Command", "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-dashboard-guard.cmd'"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-Command",
+          "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-dashboard-guard.cmd'"
+        ]
       },
       "fullAcceptanceCommand": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\serena-dashboard-guard.cmd",
-        "arguments": ["-CheckOnly", "-Json"]
+        "arguments": [
+          "-CheckOnly",
+          "-Json"
+        ]
       }
     },
     {
@@ -177,31 +299,74 @@
       "launcherImplementationPath": null,
       "sourceState": "managed",
       "readResources": [
-        { "kind": "path", "value": "D:\\Codex\\tools\\bin" },
-        { "kind": "path", "value": "D:\\Codex\\tools\\gh\\bin\\gh.exe" },
-        { "kind": "path", "value": "D:\\Codex\\.config\\gh" },
-        { "kind": "abstract", "value": "process-environment" },
-        { "kind": "abstract", "value": "network" },
-        { "kind": "abstract", "value": "github-credential-store" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\tools\\bin"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\tools\\gh\\bin\\gh.exe"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.config\\gh"
+        },
+        {
+          "kind": "abstract",
+          "value": "process-environment"
+        },
+        {
+          "kind": "abstract",
+          "value": "network"
+        },
+        {
+          "kind": "abstract",
+          "value": "github-credential-store"
+        }
       ],
       "writeResources": [
-        { "kind": "path", "value": "D:\\Codex\\tools\\bin" },
-        { "kind": "path", "value": "D:\\Codex\\.codex\\backups_state" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\github-cli.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" },
-        { "kind": "abstract", "value": "process-environment" },
-        { "kind": "abstract", "value": "windows-user-environment" }
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\tools\\bin"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\.codex\\backups_state"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\github-cli.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        },
+        {
+          "kind": "abstract",
+          "value": "process-environment"
+        },
+        {
+          "kind": "abstract",
+          "value": "windows-user-environment"
+        }
       ],
       "criticality": "optional",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-github-cli-guard.cmd",
-        "arguments": ["-CheckOnly", "-Json"]
+        "arguments": [
+          "-CheckOnly",
+          "-Json"
+        ]
       },
       "fullAcceptanceCommand": {
         "commandPath": "D:\\Codex\\.codex\\hooks\\codex-github-cli-guard.cmd",
-        "arguments": ["-Json", "-CheckAuth", "-Strict"]
+        "arguments": [
+          "-Json",
+          "-CheckAuth",
+          "-Strict"
+        ]
       }
     },
     {
@@ -219,26 +384,57 @@
       "launcherImplementationPath": "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
       "sourceState": "managed",
       "readResources": [
-        { "kind": "abstract", "value": "hook-stdin" },
-        { "kind": "path", "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe" },
-        { "kind": "abstract", "value": "serena-hook-state" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdin"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+        },
+        {
+          "kind": "abstract",
+          "value": "serena-hook-state"
+        }
       ],
       "writeResources": [
-        { "kind": "abstract", "value": "hook-stdout" },
-        { "kind": "abstract", "value": "serena-hook-state" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-cleanup.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdout"
+        },
+        {
+          "kind": "abstract",
+          "value": "serena-hook-state"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-cleanup.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        }
       ],
       "criticality": "optional",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-Command", "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-cleanup-guarded.cmd'"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-Command",
+          "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-cleanup-guarded.cmd'"
+        ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-File", "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1", "-Mode", "CleanupAcceptance"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-File",
+          "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1",
+          "-Mode",
+          "CleanupAcceptance"
+        ]
       }
     },
     {
@@ -256,26 +452,57 @@
       "launcherImplementationPath": "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
       "sourceState": "managed",
       "readResources": [
-        { "kind": "abstract", "value": "hook-stdin" },
-        { "kind": "path", "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe" },
-        { "kind": "abstract", "value": "serena-hook-state" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdin"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+        },
+        {
+          "kind": "abstract",
+          "value": "serena-hook-state"
+        }
       ],
       "writeResources": [
-        { "kind": "abstract", "value": "hook-stdout" },
-        { "kind": "abstract", "value": "serena-hook-state" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-reminder.json" },
-        { "kind": "path", "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdout"
+        },
+        {
+          "kind": "abstract",
+          "value": "serena-hook-state"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\serena-reminder.json"
+        },
+        {
+          "kind": "path",
+          "value": "D:\\agents\\run-evidence\\codex-hook-health\\.backups"
+        }
       ],
       "criticality": "optional",
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-Command", "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-reminder-guarded.cmd'"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-Command",
+          "Test-Path -LiteralPath 'D:\\Codex\\.codex\\hooks\\serena-reminder-guarded.cmd'"
+        ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-File", "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1", "-Mode", "ReminderAcceptance"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-File",
+          "D:\\Codex\\.codex\\hooks\\serena-behavior-guard.ps1",
+          "-Mode",
+          "ReminderAcceptance"
+        ]
       }
     },
     {
@@ -296,21 +523,34 @@
       "launcherImplementationPath": null,
       "sourceState": "vendor",
       "readResources": [
-        { "kind": "abstract", "value": "hook-stdin" },
-        { "kind": "abstract", "value": "serena-hook-state" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdin"
+        },
+        {
+          "kind": "abstract",
+          "value": "serena-hook-state"
+        }
       ],
       "writeResources": [
-        { "kind": "abstract", "value": "hook-stdout" }
+        {
+          "kind": "abstract",
+          "value": "hook-stdout"
+        }
       ],
       "criticality": "optional",
       "lifecycle": "retired",
       "lifecycleReason": "Codex payload does not expose acceptEdits/auto permission modes",
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
-        "arguments": ["-NoProfile", "-Command", "Test-Path -LiteralPath 'D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe'"]
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "arguments": [
+          "-NoProfile",
+          "-Command",
+          "Test-Path -LiteralPath 'D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe'"
+        ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -330,7 +570,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.cmd",
       "liveRelativePath": "codex-github-cli-guard.cmd",
-      "sha256": "0ebb2bc8b62884c6fa8329008e3ffefdffdfd6ad783baab15a6ed9fe9a98d907",
+      "sha256": "f0a491a4ae31b069e8ed4cb0a21b19137310c2b82bc15106186c7246d0230047",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -404,7 +644,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.cmd",
       "liveRelativePath": "codex-provider-stability-guard.cmd",
-      "sha256": "3da3c4db553047989363aca6d63a22c0c54abd26eb934d2a0b09de67d98a22ba",
+      "sha256": "f95a720b801192102306ad05578129a05daae9e8e2d71a665595f92b1906765a",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -422,7 +662,7 @@
     {
       "relativePath": "hooks/serena-reminder-guarded.cmd",
       "liveRelativePath": "serena-reminder-guarded.cmd",
-      "sha256": "bfb13328c5919d130cf5619b42cf5ee5af59540016d087831c61b4e571602ebe",
+      "sha256": "9b9513dabcd6fe90377b90d0dd16137e7920d85e44b46ab465e64a15021f970b",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-reminder"
@@ -431,7 +671,7 @@
     {
       "relativePath": "hooks/serena-cleanup-guarded.cmd",
       "liveRelativePath": "serena-cleanup-guarded.cmd",
-      "sha256": "e8cc592cc37c6f57439f27c8a16ebca7e0b9edba22e836121c87f1b45e976b59",
+      "sha256": "b5b8819c11af3a3b090a239672ce16ad1c95d48bb12056b74fc396b5c37debb2",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-cleanup"
@@ -451,7 +691,7 @@
     {
       "relativePath": "hooks/serena-activation-reminder.cmd",
       "liveRelativePath": "serena-activation-reminder.cmd",
-      "sha256": "36addbca6bc5a143abaf0cb17cf51331bda2aa1c077097053d5f1f2b2af7cfd3",
+      "sha256": "d6a600264f23de554862eae83258191befdada3ad52ad5c263cdb2de3d8c347a",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-activate"
@@ -469,7 +709,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.cmd",
       "liveRelativePath": "serena-dashboard-guard.cmd",
-      "sha256": "8023c5b65e3d3f80fcc1f3ead3c73e6d316714d560e1d4e866023801b391feaa",
+      "sha256": "66c1cbd6c1d07ac221562e29c271ae10a505e87b4aa9c9d2e11cbd9d65861948",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"

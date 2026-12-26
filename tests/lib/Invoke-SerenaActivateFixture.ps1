@@ -19,7 +19,7 @@ $fixtureProjectRoot = if (
 } else {
     $canonicalProjectRoot
 }
-$fixtureVendor = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+$fixtureVendor = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
 $fixtureVendorScript = Join-Path $fixtureProjectRoot 'reports\codex-hook-serena-fixture\serena-hooks-fixture.ps1'
 $fixtureRuntime = Join-Path $fixtureProjectRoot 'managed\codex-hooks\hooks\lib\CodexHookRuntime.ps1'
 $fixtureHealth = Join-Path $canonicalProjectRoot 'reports\codex-hook-health-test'

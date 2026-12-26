@@ -15,7 +15,7 @@
     "D:\\Codex\\projects\\codex-gsd-codex-c-skill"
   ],
   "runtimes": {
-    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
     "python": "D:\\Codex\\tools\\python315-official\\python.exe",
     "pythonw": "D:\\Codex\\tools\\python315-official\\pythonw.exe",
     "serenaPython": "D:\\Codex\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
@@ -137,7 +137,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -180,7 +180,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -188,7 +188,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -212,7 +212,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -285,7 +285,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -295,7 +295,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -320,7 +320,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -375,7 +375,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -383,7 +383,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -407,7 +407,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -462,7 +462,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -470,7 +470,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",

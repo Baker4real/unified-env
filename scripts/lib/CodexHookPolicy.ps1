@@ -470,7 +470,7 @@ function Assert-CodexHookManifest {
 
     $runtimeNames = @('pwsh', 'python', 'pythonw', 'serenaPython', 'serenaHooks')
     $expectedRuntimes = [ordered]@{
-        pwsh = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+        pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
         python = 'D:\Codex\tools\python314-official\python.exe'
         pythonw = 'D:\Codex\tools\python314-official\pythonw.exe'
         serenaPython = 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
@@ -1079,10 +1079,10 @@ function Assert-CodexHookHostPreflightManifest {
 
     $expectedHookIdentityHashes = @{
         'codex-state-preflight' = '26f28000249cc7b2d42a2e3ebae7f2db4e62fb9ba163151db2f143e9bb41c6b4'
-        'serena-activate' = 'b7ad9f5d553889243bc20fcc419fc82b9a25695a6fe04cb542c2e1979ad714c9'
-        'github-cli' = '063b86801eeea7b445b02a863bf315a9066ac997ff377817682081b715218eac'
-        'serena-cleanup' = 'fb17fe9486c94ac9552e342944d7b9bee17b6993abcb8b4ceb135f2aad131285'
-        'serena-reminder' = '08e009b0a47ee5537ce617ce3c2e2bbb6affbcea52d373d5693476bd4c8129df'
+        'serena-activate' = '3af73cde36f249682dc84cee33555026eeda4f131b23d5fa896696853c8e8237'
+        'github-cli' = '3263c0c5a643604d7c34f624f6772569d5ab77f3656201071c7cd9daaf2a4445'
+        'serena-cleanup' = '3f630c8a9794db9154f647204291f1dae6c00ec01c10d07541e429d4e709f969'
+        'serena-reminder' = '6a576cd6be2fcfb8fef6668421104ae05e94f9accb94aa454488a5f13c76fdae'
     }
     foreach ($hook in @($Manifest.hooks)) {
         $identity = [ordered]@{

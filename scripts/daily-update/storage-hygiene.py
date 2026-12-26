@@ -32,6 +32,7 @@ import sys
 import time
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
 DEFAULT_RECYCLE_SCRIPT = r"D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1"
 DEFAULT_REMOTE_STEP_SCRIPT = r"D:\Codex\.codex\scripts\Invoke-RemoteStep.ps1"
 OFFICE_AUDIT_SCRIPT = SCRIPT_DIR / "Invoke-OfficeStorageAudit.ps1"
@@ -78,6 +79,7 @@ MB = 1024 ** 2
 
 VERSION_DIR_RE = re.compile(r"^\d+(?:\.\d+)+$")
 CLAUDE_OLD_RE = re.compile(r"^claude-code-(\d+(?:\.\d+)+)-win32-x64\.exe$", re.I)
+PWSH_HOOK_PIN_RE = re.compile(r"PowerShell(?:\\\\|\\|/)(\d+(?:\.\d+)+)(?:\\\\|\\|/)pwsh\.exe", re.I)
 
 
 def utc_now_iso():
@@ -168,6 +170,14 @@ def resolve_pwsh(pwsh="pwsh"):
         found = shutil.which(name)
         if found and pathlib.Path(found).is_file():
             return found
+    for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
+        if not raw_dir:
+            continue
+        base = pathlib.Path(raw_dir.strip('"'))
+        for name in names:
+            probe = base / name
+            if probe.is_file():
+                return str(probe)
     for fallback in (
         r"D:\Codex\tools\PowerShell\current\pwsh.exe",
         r"C:\Program Files\PowerShell\7\pwsh.exe",
@@ -257,6 +267,30 @@ def resolve_powershell_active_version(ps_root):
     return None
 
 
+def discover_pinned_powershell_versions(d_root=pathlib.Path("D:\\"), pin_files=None):
+    """Return PowerShell version directories pinned by Codex hooks or host-preflight manifest."""
+    if pin_files is None:
+        targets = [d_root / "Codex" / ".codex" / "hooks.json"]
+        try:
+            if d_root.resolve() == pathlib.Path("D:\\").resolve():
+                targets.append(REPO_ROOT / "managed" / "codex-hooks" / "host-preflight-manifest.json")
+        except OSError:
+            pass
+    else:
+        targets = [pathlib.Path(p) for p in pin_files]
+    pinned = set()
+    for path_obj in targets:
+        if not path_obj.is_file():
+            continue
+        try:
+            text = path_obj.read_text(encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            continue
+        for match in PWSH_HOOK_PIN_RE.finditer(text):
+            pinned.add(match.group(1))
+    return pinned
+
+
 def read_quark_active_version(quark_root):
     ver_file = quark_root / "VERSION"
     if not ver_file.is_file():
@@ -288,6 +322,7 @@ def discover_home_candidates(
     now_ts=None,
     allowed_drives=None,
     enforce_drive_guard=True,
+    hook_pin_files=None,
 ):
     """Build deterministic, strict-allowlist green cleanup candidates across all home fixed drives.
 
@@ -450,10 +485,11 @@ def discover_home_candidates(
         for _, old_exe in archived[1:]:
             maybe_add(old_exe, "d-claude-old", 10 * MB, 3, "Superseded Claude Code binary (newest rollback retained)")
 
-    # 6. D:\Codex\tools\PowerShell\7.*: keep active current target + newest 1 rollback version
+    # 6. D:\Codex\tools\PowerShell\7.*: keep active current target, hook-pinned versions, + newest 1 rollback version
     ps_root = d_root / "Codex" / "tools" / "PowerShell"
     if ps_root.is_dir() and not is_reparse_or_symlink(ps_root):
         active_ver = resolve_powershell_active_version(ps_root)
+        pinned_vers = discover_pinned_powershell_versions(d_root=d_root, pin_files=hook_pin_files)
         ver_dirs = []
         for entry in ps_root.iterdir():
             if entry.is_dir() and not is_reparse_or_symlink(entry) and VERSION_DIR_RE.match(entry.name):
@@ -465,6 +501,7 @@ def discover_home_candidates(
         for _, vd in ver_dirs:
             if len(keep_names) < 2:
                 keep_names.add(vd.name)
+        keep_names.update(pinned_vers)
         for _, vd in ver_dirs:
             if vd.name not in keep_names:
                 maybe_add(vd, "d-pwsh-old", 10 * MB, 7, "Superseded PowerShell 7 version (active + 1 rollback retained)")
@@ -566,15 +603,15 @@ $auth = [string]$cfg.authorization
 $emptyDrives = @($cfg.emptyDrives)
 $targets = @($cfg.targets)
 
-function Invoke-JsonStep([string[]]$StepArgs) {
-    $raw = @(& $entry @StepArgs 2>&1 | ForEach-Object { [string]$_ })
+function Invoke-JsonStep([hashtable]$StepParams) {
+    $raw = @(& $entry @StepParams 2>&1 | ForEach-Object { [string]$_ })
     $line = ($raw | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
     if (-not $line) { return $null }
     return ($line | ConvertFrom-Json)
 }
 
 function Invoke-EmptyDrive([string]$dl) {
-    $ec = Invoke-JsonStep @('-Mode','EmptyCheck','-DriveLetter',$dl)
+    $ec = Invoke-JsonStep @{ Mode='EmptyCheck'; DriveLetter=$dl }
     if ($null -eq $ec -or $ec.status -ne 'empty-checked') {
         return [pscustomobject]@{ drive=$dl; status='check-failed'; reason=$ec.PSObject.Properties['reason']?.Value; before_bytes=0; after_bytes=$null; after_items=$null }
     }
@@ -583,11 +620,11 @@ function Invoke-EmptyDrive([string]$dl) {
     if ($bItems -eq 0 -and $bBytes -eq 0) {
         return [pscustomobject]@{ drive=$dl; status='already-empty'; reason=$null; before_bytes=[int64]0; after_bytes=[int64]0; after_items=0 }
     }
-    $ep = Invoke-JsonStep @('-Mode','EmptyPlan','-DriveLetter',$dl,'-Purpose',$purpose,'-Authorization',$auth)
+    $ep = Invoke-JsonStep @{ Mode='EmptyPlan'; DriveLetter=$dl; Purpose=$purpose; Authorization=$auth }
     if ($null -eq $ep -or $ep.status -ne 'empty-planned') {
         return [pscustomobject]@{ drive=$dl; status='plan-failed'; reason=$ep.PSObject.Properties['reason']?.Value; before_bytes=$bBytes; after_bytes=$bBytes; after_items=$bItems }
     }
-    $ea = Invoke-JsonStep @('-Mode','EmptyApply','-PlanPath',$ep.planPath,'-ApprovedPlanSha256',$ep.planSha256,'-EvidenceRoot',$ep.evidenceRoot,'-ConfirmEmptyRecycleBin')
+    $ea = Invoke-JsonStep @{ Mode='EmptyApply'; PlanPath=$ep.planPath; ApprovedPlanSha256=$ep.planSha256; EvidenceRoot=$ep.evidenceRoot; ConfirmEmptyRecycleBin=$true }
     if ($null -eq $ea -or $ea.status -ne 'emptied') {
         return [pscustomobject]@{ drive=$dl; status='empty-failed'; reason=$ea.PSObject.Properties['reason']?.Value; before_bytes=$bBytes; after_bytes=$bBytes; after_items=$bItems }
     }
@@ -607,12 +644,12 @@ $midEmpties = @()
 
 foreach ($t in $targets) {
     $dl = ([string]$t).Substring(0,1).ToUpperInvariant()
-    $chk = Invoke-JsonStep @('-Mode','Check','-TargetPath',[string]$t)
+    $chk = Invoke-JsonStep @{ Mode='Check'; TargetPath=[string]$t }
     if ($null -ne $chk -and $chk.status -eq 'refused' -and $chk.reason -eq 'bin-not-ready' -and ($emptyDrives -contains $dl)) {
         $mid = Invoke-EmptyDrive $dl
         $midEmpties += $mid
         if ($mid.status -eq 'emptied') {
-            $chk = Invoke-JsonStep @('-Mode','Check','-TargetPath',[string]$t)
+            $chk = Invoke-JsonStep @{ Mode='Check'; TargetPath=[string]$t }
         }
     }
     if ($null -eq $chk -or $chk.status -ne 'checked') {
@@ -620,13 +657,13 @@ foreach ($t in $targets) {
         $items += [pscustomobject]@{ target=[string]$t; status='refused'; reason=($chk.PSObject.Properties['reason']?.Value ?? 'no-json'); bytes=[int64]0 }
         continue
     }
-    $pln = Invoke-JsonStep @('-Mode','Plan','-TargetPath',[string]$t,'-Purpose',$purpose,'-Authorization',$auth)
+    $pln = Invoke-JsonStep @{ Mode='Plan'; TargetPath=[string]$t; Purpose=$purpose; Authorization=$auth }
     if ($null -eq $pln -or $pln.status -ne 'planned') {
         $failed++
         $items += [pscustomobject]@{ target=[string]$t; status='plan-failed'; reason=($pln.PSObject.Properties['reason']?.Value ?? 'no-json'); bytes=[int64]0 }
         continue
     }
-    $app = Invoke-JsonStep @('-Mode','Apply','-PlanPath',$pln.planPath,'-ApprovedPlanSha256',$pln.planSha256,'-ConfirmRecycle')
+    $app = Invoke-JsonStep @{ Mode='Apply'; PlanPath=$pln.planPath; ApprovedPlanSha256=$pln.planSha256; ConfirmRecycle=$true }
     if ($null -ne $app -and $app.status -eq 'recycled') {
         $tb = [int64]($chk.PSObject.Properties['totalBytes']?.Value ?? 0)
         $movedTotal += $tb
@@ -800,6 +837,12 @@ def run_home(run_directory, mode="apply", output_path=None, pwsh="pwsh", recycle
         warnings.append(f"c-drive-low-free-gb:{round(c_free_after / GB, 2)}")
     if check_reboot_pending():
         warnings.append("reboot-pending-dism-deferred")
+
+    active_ps = resolve_powershell_active_version(pathlib.Path(r"D:\Codex\tools\PowerShell"))
+    if active_ps:
+        for pinned_ver in sorted(discover_pinned_powershell_versions()):
+            if pinned_ver != active_ps:
+                warnings.append(f"powershell-hook-pin-drift:{pinned_ver}->current:{active_ps}")
 
     quarantine_ok = (not pathlib.Path("E:\\").exists()) or pathlib.Path(r"E:\_bad_cluster_quarantine_20261209").exists()
     if not quarantine_ok:

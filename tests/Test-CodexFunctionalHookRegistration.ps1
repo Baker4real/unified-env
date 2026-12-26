@@ -175,7 +175,7 @@ function Invoke-PublicHookCommand([string]$RenderedCommand, [string]$CodexHome, 
         $remapped = $remapped.Substring(0, $remapped.Length - $suffix.Length) + ' ' + $quotedExtra + $suffix
     }
     Invoke-HiddenChildProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' `
+        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @('-NoProfile', '-Command', $remapped) `
         -InputText $InputText `
         -Environment $Environment

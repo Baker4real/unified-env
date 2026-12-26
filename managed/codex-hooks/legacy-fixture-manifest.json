@@ -4,7 +4,7 @@
   "codexHome": "D:\\Codex\\.codex",
   "managedRoot": "D:\\agents\\projects\\统一环境\\managed\\codex-hooks",
   "runtimes": {
-    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
     "python": "D:\\Codex\\tools\\python314-official\\python.exe",
     "pythonw": "D:\\Codex\\tools\\python314-official\\pythonw.exe",
     "serenaPython": "D:\\Codex\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
@@ -209,7 +209,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -217,7 +217,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -279,7 +279,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -420,7 +420,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -476,7 +476,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -528,7 +528,7 @@
       "lifecycle": "retired",
       "lifecycleReason": "Codex payload does not expose acceptEdits/auto permission modes",
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -536,7 +536,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.6.5\\pwsh.exe",
+        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -557,7 +557,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.cmd",
       "liveRelativePath": "codex-github-cli-guard.cmd",
-      "sha256": "0ebb2bc8b62884c6fa8329008e3ffefdffdfd6ad783baab15a6ed9fe9a98d907",
+      "sha256": "f0a491a4ae31b069e8ed4cb0a21b19137310c2b82bc15106186c7246d0230047",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -623,7 +623,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.cmd",
       "liveRelativePath": "codex-provider-stability-guard.cmd",
-      "sha256": "3da3c4db553047989363aca6d63a22c0c54abd26eb934d2a0b09de67d98a22ba",
+      "sha256": "f95a720b801192102306ad05578129a05daae9e8e2d71a665595f92b1906765a",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -641,7 +641,7 @@
     {
       "relativePath": "hooks/serena-activate-guarded.cmd",
       "liveRelativePath": "serena-activate-guarded.cmd",
-      "sha256": "c92e28f018feafa77c6504200766970dc22b4e9b06f5e910eeebd7c487cc5319",
+      "sha256": "ff39e7bfb190dce8b3b1c35f9337a76abedab126ad3e0e4f7e186d7d4f4fe6e7",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-activate"
@@ -659,7 +659,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.cmd",
       "liveRelativePath": "serena-dashboard-guard.cmd",
-      "sha256": "8023c5b65e3d3f80fcc1f3ead3c73e6d316714d560e1d4e866023801b391feaa",
+      "sha256": "66c1cbd6c1d07ac221562e29c271ae10a505e87b4aa9c9d2e11cbd9d65861948",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"
@@ -668,7 +668,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.ps1",
       "liveRelativePath": "serena-dashboard-guard.ps1",
-      "sha256": "820b49e97fc77aeda865ee2eca4d06de642be43f7ed3d671f47d4d9270ffac84",
+      "sha256": "a3bb604822b0d712cc59d542f29136138902de108320039da51f0ca980b1b0e1",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"

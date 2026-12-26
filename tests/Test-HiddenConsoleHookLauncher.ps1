@@ -74,7 +74,7 @@ function Invoke-CodexHostCommandProbe {
     )
 
     Invoke-HiddenProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' `
+        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @('-NoProfile', '-Command', $CommandText) `
         -InputText $InputText `
         -Environment $Environment
@@ -156,7 +156,7 @@ exit 23
 '@
 $powerShellEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($powerShellProbe))
 $powerShellResult = Invoke-LauncherProbe `
-    -TargetPath 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' `
+    -TargetPath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
     -TargetArguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $powerShellEncoded) `
     -InputText "probe-input`n"
 Assert-ProtocolProbe -Result $powerShellResult -ExpectedExitCode 23 -ExpectedStderr 'direct-powershell-stderr'
@@ -200,7 +200,7 @@ finally {
 '@
 $startJobEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startJobProbe))
 $startJobResult = Invoke-HiddenProcess `
-    -FilePath 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' `
+    -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
     -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $startJobEncoded)
 Assert-True ($startJobResult.exitCode -eq 0) "Start-Job hidden parent 探针失败：exit=$($startJobResult.exitCode), stderr=$($startJobResult.stderr)"
 Assert-True ([string]::IsNullOrWhiteSpace($startJobResult.stderr)) "Start-Job hidden parent 探针产生 stderr：$($startJobResult.stderr)"
@@ -264,7 +264,7 @@ if Path(sys.executable).name.lower() in {"pythonw.exe", "python.exe"}:
     $activateHook = @($hostManifest.hooks | Where-Object { $_.id -ceq 'serena-activate' })[0]
     $activateRendered = [string]((New-CodexHookCanonicalRegistryGroup -Hook $activateHook).hooks[0].command)
     Assert-True (
-        $activateRendered -cmatch '^D:\\Codex\\tools\\python315-official\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Codex\\tools\\PowerShell\\7\.6\.5\\pwsh\.exe ' -and
+        $activateRendered -cmatch '^D:\\Codex\\tools\\python315-official\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Codex\\tools\\PowerShell\\7\.7\.1\\pwsh\.exe ' -and
         $activateRendered.EndsWith(' ; exit $LASTEXITCODE', [StringComparison]::Ordinal)
     ) 'PowerShell direct-managed-launcher 必须按固定顺序使用 python.exe + 隔离 launcher flags + ; exit $LASTEXITCODE。'
 

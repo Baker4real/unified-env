@@ -344,7 +344,7 @@ function New-SafeCleanupJobSet {
 
 function Invoke-SafeCleanupJobGate {
     param([Collections.IDictionary]$Arguments)
-    $processInfo=[Diagnostics.ProcessStartInfo]::new('D:/Codex/tools/PowerShell/7.6.5/pwsh.exe')
+    $processInfo=[Diagnostics.ProcessStartInfo]::new('D:/Codex/tools/PowerShell/7.7.1/pwsh.exe')
     $processInfo.UseShellExecute=$false; $processInfo.CreateNoWindow=$true
     $processInfo.RedirectStandardOutput=$true; $processInfo.RedirectStandardError=$true
     $processInfo.StandardOutputEncoding=[Text.Encoding]::UTF8; $processInfo.StandardErrorEncoding=[Text.Encoding]::UTF8

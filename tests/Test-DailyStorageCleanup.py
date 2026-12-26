@@ -63,15 +63,17 @@ class StorageHygieneTests(unittest.TestCase):
             self.skipTest("Windows-only CWD pwsh collision regression")
         old_cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as td:
-            collision = pathlib.Path(td) / "pwsh"
-            collision.mkdir()
+            collision_bare = pathlib.Path(td) / "pwsh"
+            collision_exe = pathlib.Path(td) / "pwsh.exe"
+            collision_bare.mkdir()
+            collision_exe.mkdir()
             try:
                 os.chdir(td)
                 resolved = pathlib.Path(mod.resolve_pwsh("pwsh"))
             finally:
                 os.chdir(old_cwd)
             self.assertTrue(resolved.is_file(), f"expected executable file, got {resolved}")
-            self.assertNotEqual(resolved.resolve(), collision.resolve())
+            self.assertNotIn(resolved.resolve(), {collision_bare.resolve(), collision_exe.resolve()})
 
     def test_discover_home_candidates_production_guard_default_enabled(self):
         now = 1_800_000_000.0
@@ -292,6 +294,66 @@ class StorageHygieneTests(unittest.TestCase):
             txt = p.read_text(encoding="utf-8")
             for bad in ("\u2018", "\u2019", "\u201c", "\u201d", "\u2014"):
                 self.assertNotIn(bad, txt)
+            self.assertNotIn("function GCI", txt)
+            self.assertNotIn("@('-Mode'", txt)
+        self.assertNotIn("@('-Mode'", mod.HOME_RECYCLE_SESSION_PWSH)
+
+    def test_powershell_prune_protects_hook_pinned_versions(self):
+        now = 1_800_000_000.0
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            c_root = base / "C"
+            d_root = base / "D"
+            e_root = base / "E"
+            f_root = base / "F"
+            g_root = base / "G"
+            user_prof = c_root / "Users" / "WINDOWS"
+            ps_root = d_root / "Codex" / "tools" / "PowerShell"
+            for ver in ("7.7.1", "7.7.0", "7.6.5", "7.6.4"):
+                make_file(ps_root / ver / "pwsh.exe", 20 * mod.MB, 15, now)
+
+            hooks_json = d_root / "Codex" / ".codex" / "hooks.json"
+            hooks_json.parent.mkdir(parents=True, exist_ok=True)
+            hooks_json.write_text(
+                json.dumps({"command": r"D:\Codex\tools\PowerShell\7.6.5\pwsh.exe -NoProfile"}),
+                encoding="utf-8",
+            )
+            manifest_json = base / "host-preflight-manifest.json"
+            manifest_json.write_text(
+                json.dumps({"runtimes": {"pwsh": r"D:\Codex\tools\PowerShell\7.6.5\pwsh.exe"}}),
+                encoding="utf-8",
+            )
+
+            pinned = mod.discover_pinned_powershell_versions(
+                d_root=d_root,
+                pin_files=[hooks_json, manifest_json],
+            )
+            self.assertEqual(pinned, {"7.6.5"})
+
+            # Production default path: scans d_root\Codex\.codex\hooks.json without hook_pin_files override.
+            cands = mod.discover_home_candidates(
+                c_root=c_root,
+                d_root=d_root,
+                e_root=e_root,
+                f_root=f_root,
+                g_root=g_root,
+                user_profile=user_prof,
+                c_free_bytes=40 * mod.GB,
+                running_procs=set(),
+                now_ts=now,
+                enforce_drive_guard=False,
+            )
+            paths = {c["target"] for c in cands}
+            self.assertNotIn(str(ps_root / "7.7.1"), paths)
+            self.assertNotIn(str(ps_root / "7.7.0"), paths)
+            self.assertNotIn(str(ps_root / "7.6.5"), paths)
+            self.assertIn(str(ps_root / "7.6.4"), paths)
+
+            # Live production default call on repo manifest must stay parseable and non-crashing.
+            default_pinned = mod.discover_pinned_powershell_versions()
+            self.assertIsInstance(default_pinned, set)
+            for ver in default_pinned:
+                self.assertRegex(ver, r"^\d+(?:\.\d+)+$")
 
     def test_office_runner_fails_closed_when_remote_step_errors(self):
         with tempfile.TemporaryDirectory() as td:

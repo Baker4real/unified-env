@@ -20,6 +20,7 @@ MAGPIE_ASSET = 'magpie-windows-amd64.exe'
 MAGPIE_CHECK = re.compile(
     rf'\u2713 magpie (?P<current>{MAGPIE_VERSION}) is up to date on the (?P<channel>daily|every) '
     rf'channel \((?P=channel) is (?P<target>{MAGPIE_VERSION})\)')
+MAGPIE_CHECK_EVERY_LATEST = re.compile(rf'\u2713 magpie (?P<current>{MAGPIE_VERSION}) is the latest')
 
 
 def fresh_environment():
@@ -145,11 +146,19 @@ def check_magpie(evidence):
             return result
         result.update(channel=channel, target_version=target)
         check = MAGPIE_CHECK.fullmatch(evidence['check'])
-        if not check or check['channel'] != channel:
-            return result
-        result['recheck_target_version'] = check['target']
-        if check['target'] != target or check['current'] != target:
-            return result
+        if check:
+            if check['channel'] != channel:
+                return result
+            result['recheck_target_version'] = check['target']
+            if check['target'] != target or check['current'] != target:
+                return result
+        else:
+            latest_match = MAGPIE_CHECK_EVERY_LATEST.fullmatch(evidence['check']) if channel == 'every' else None
+            if not latest_match:
+                return result
+            result['recheck_target_version'] = latest_match['current']
+            if latest_match['current'] != target:
+                return result
 
         timestamp = evidence['checked_at']
         if not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:[0-5]\d)', timestamp):

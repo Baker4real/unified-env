@@ -315,6 +315,8 @@ class MagpieHealthTests(unittest.TestCase):
         check = self.evidence['check']
         every = self.evidence['official'] | {'channel': 'every'}
         self.assert_status('up-to-date', channel='every', official=every, check=check.replace('daily', 'every'))
+        self.assert_status('up-to-date', channel='every', official=every, check='\u2713 magpie 0.1.6133 is the latest')
+        self.assert_status('unknown', channel='daily', check='\u2713 magpie 0.1.6133 is the latest')
         self.assert_status('unknown', official=every)
         self.assert_status('unknown', channel='every')
         for invalid in (check.replace('daily', 'every'), check.replace('daily is', 'every is'),

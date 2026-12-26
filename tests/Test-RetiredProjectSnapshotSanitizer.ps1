@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $scriptPath = Join-Path $ProjectRoot 'scripts\Invoke-RetiredProjectSnapshotSanitizer.ps1'
-$pwshPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+$pwshPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
 $retiredProject = 'codex-gsd-codex-c-skill'
 $retiredRoot = "D:\Codex\projects\$retiredProject"
 $safeRoot = 'D:\agents\projects\统一环境'

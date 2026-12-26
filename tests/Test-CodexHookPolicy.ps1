@@ -87,7 +87,7 @@ function New-ValidManifest {
         codexHome = 'D:\Codex\.codex'
         managedRoot = 'D:\agents\projects\统一环境\managed\codex-hooks'
         runtimes = [pscustomobject][ordered]@{
-            pwsh = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+            pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
             python = 'D:\Codex\tools\python314-official\python.exe'
             pythonw = 'D:\Codex\tools\python314-official\pythonw.exe'
             serenaPython = 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
@@ -215,7 +215,7 @@ function New-ValidDirectManagedLauncherManifest {
         codexHome = 'D:\Codex\.codex'
         managedRoot = 'D:\agents\projects\统一环境\managed\codex-hooks'
         runtimes = [pscustomobject][ordered]@{
-            pwsh = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+            pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
             python = 'D:\Codex\tools\python315-official\python.exe'
             pythonw = 'D:\Codex\tools\python315-official\pythonw.exe'
             serenaPython = 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
@@ -267,7 +267,7 @@ function New-ValidDirectManagedLauncherManifest {
                 arguments = @(
                     '-I', '-S', '-B', '-X', 'utf8',
                     'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py',
-                    'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe',
+                    'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe',
                     '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                     'D:\Codex\.codex\hooks\serena-behavior-guard.ps1',
                     '-Mode', 'Activation',
@@ -285,11 +285,11 @@ function New-ValidDirectManagedLauncherManifest {
                 lifecycle = 'active'
                 lifecycleReason = $null
                 quickHealthCheck = [pscustomobject][ordered]@{
-                    commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+                    commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
                     arguments = @('-NoProfile', '-Command', "Test-Path -LiteralPath 'D:\Codex\.codex\hooks\serena-behavior-guard.ps1'")
                 }
                 fullAcceptanceCommand = [pscustomobject][ordered]@{
-                    commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+                    commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
                     arguments = @('-NoProfile', '-File', 'D:\Codex\.codex\hooks\serena-behavior-guard.ps1', '-Mode', 'ActivationAcceptance')
                 }
             }
@@ -303,7 +303,7 @@ function New-ValidDirectManagedLauncherManifest {
                 arguments = @(
                     '-I', '-S', '-B', '-X', 'utf8',
                     'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py',
-                    'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe',
+                    'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe',
                     '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                     'D:\Codex\.codex\hooks\codex-github-cli-guard.ps1',
                     ';', 'exit', '$LASTEXITCODE'
@@ -320,11 +320,11 @@ function New-ValidDirectManagedLauncherManifest {
                 lifecycle = 'active'
                 lifecycleReason = $null
                 quickHealthCheck = [pscustomobject][ordered]@{
-                    commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+                    commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
                     arguments = @('-NoProfile', '-File', 'D:\Codex\.codex\hooks\codex-github-cli-guard.ps1', '-CheckOnly', '-Json')
                 }
                 fullAcceptanceCommand = [pscustomobject][ordered]@{
-                    commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+                    commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
                     arguments = @('-NoProfile', '-File', 'D:\Codex\.codex\hooks\codex-github-cli-guard.ps1', '-Json', '-CheckAuth', '-Strict')
                 }
             }
@@ -381,7 +381,7 @@ $case.hooks[0].arguments[1] = '-I'
 Assert-Throws { Assert-CodexHookManifest -Manifest $case } 'direct-managed-launcher launcher flags 乱序必须被拒绝'
 
 $case = Copy-TestDocument $validDirectManaged
-$case.hooks[0].commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+$case.hooks[0].commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
 Assert-Throws { Assert-CodexHookManifest -Manifest $case } 'direct-managed-launcher commandPath 必须等于 launcherRuntimeId 对应路径'
 
 $case = Copy-TestDocument $validDirectManaged
@@ -392,7 +392,7 @@ $case = Copy-TestDocument $validDirectManaged
 $case.hooks[2].arguments = @(
     '-I', '-S', '-B', '-X', 'utf8',
     'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py',
-    'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe',
+    'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe',
     '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
     'D:\Codex\.codex\hooks\codex-github-cli-guard.ps1',
     '-Repair',
@@ -471,7 +471,7 @@ $case.hooks[0].writeResources[0].value = 'Hook-Stdout'
 Assert-Throws { Assert-CodexHookManifest -Manifest $case } 'abstract resource 必须大小写敏感'
 
 $case = Copy-TestDocument $valid
-$case.hooks[0].quickHealthCheck.commandPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+$case.hooks[0].quickHealthCheck.commandPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
 $case.hooks[0].quickHealthCheck.arguments = @('-NoProfile', '-Command', 'Write-Output ok')
 Assert-Throws { Assert-CodexHookManifest -Manifest $case } 'pwsh health script 必须在受控 allowlist'
 
@@ -877,7 +877,7 @@ Assert-True (
     $autoApprove[0].lifecycleReason -ceq 'Codex payload does not expose acceptEdits/auto permission modes'
 ) 'Serena auto-approve 必须以精确原因声明为 retired'
 Assert-True (
-    $autoApprove[0].fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' -and
+    $autoApprove[0].fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and
     @($autoApprove[0].fullAcceptanceCommand.arguments) -ccontains 'D:\agents\projects\统一环境\scripts\Get-CodexHookInventory.ps1' -and
     $autoApprove[0].fullAcceptanceCommand.arguments[-1] -ceq '-RequireNoRetiredRegistrations' -and
     -not (($autoApprove[0].fullAcceptanceCommand.arguments -join ' ').Contains('Get-Content'))
@@ -891,7 +891,7 @@ Assert-True (
 ) 'sourceState 必须诚实区分 managed/planned/vendor'
 
 Assert-True (
-    $managedManifest.runtimes.pwsh -ceq 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' -and
+    $managedManifest.runtimes.pwsh -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and
     $managedManifest.runtimes.python -ceq 'D:\Codex\tools\python314-official\python.exe' -and
     $managedManifest.runtimes.pythonw -ceq 'D:\Codex\tools\python314-official\pythonw.exe' -and
     $managedManifest.runtimes.serenaPython -ceq 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe' -and
@@ -926,8 +926,8 @@ $serenaCleanup=@($managedManifest.hooks|Where-Object id -ceq 'serena-cleanup')[0
 $serenaReminder=@($managedManifest.hooks|Where-Object id -ceq 'serena-reminder')[0]
 $expectedCleanupAcceptance = @('-NoProfile','-File','D:\Codex\.codex\hooks\serena-behavior-guard.ps1','-Mode','CleanupAcceptance')
 $expectedReminderAcceptance = @('-NoProfile','-File','D:\Codex\.codex\hooks\serena-behavior-guard.ps1','-Mode','ReminderAcceptance')
-Assert-True ($serenaCleanup.fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' -and (@($serenaCleanup.fullAcceptanceCommand.arguments) -join "`0") -ceq ($expectedCleanupAcceptance -join "`0")) 'Serena cleanup full acceptance 必须使用唯一 session 并验证删除'
-Assert-True ($serenaReminder.fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe' -and (@($serenaReminder.fullAcceptanceCommand.arguments) -join "`0") -ceq ($expectedReminderAcceptance -join "`0")) 'Serena reminder full acceptance 必须验证阈值并清理唯一 session'
+Assert-True ($serenaCleanup.fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and (@($serenaCleanup.fullAcceptanceCommand.arguments) -join "`0") -ceq ($expectedCleanupAcceptance -join "`0")) 'Serena cleanup full acceptance 必须使用唯一 session 并验证删除'
+Assert-True ($serenaReminder.fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and (@($serenaReminder.fullAcceptanceCommand.arguments) -join "`0") -ceq ($expectedReminderAcceptance -join "`0")) 'Serena reminder full acceptance 必须验证阈值并清理唯一 session'
 $invalidBehaviorAcceptance = Copy-TestDocument $managedManifest
 @($invalidBehaviorAcceptance.hooks|Where-Object id -ceq 'serena-reminder')[0].fullAcceptanceCommand.arguments[-1] = 'CleanupAcceptance'
 Assert-Throws { Assert-CodexHookManifest -Manifest $invalidBehaviorAcceptance } 'Serena reminder 空对象不得绕过受控 full acceptance allowlist'
@@ -963,6 +963,17 @@ foreach ($quoteTampered in @(
     Assert-True ($quoteParsed.parsed) '引号篡改命令在词法切分后需进入严格原始串拒收'
     $quoteMatches = @(Get-CodexHookManifestMatches -Manifest $hostPreflightManifest -Event 'SessionStart' -Matcher $null -Tokens ([string[]]$quoteParsed.tokens) -IsCommandEntry $true -RawCommand $quoteTampered | Where-Object { $null -ne $_ })
     Assert-True ($quoteMatches.Count -eq 0) "引号/分号引号篡改的 direct-managed-launcher 必须拒收：$quoteTampered"
+}
+
+# Retro guardrail: keep PowerShell runtime pins synchronized across active hook manifests and cursor hook entrypoint.
+Assert-True ($hostPreflightManifest.runtimes.pwsh -ceq $managedManifest.runtimes.pwsh) 'host-preflight-manifest 与 manifest 的 runtimes.pwsh 必须一致'
+$cursorHookPy = Get-Content -Raw -LiteralPath (Join-Path $ProjectRoot 'managed\cursor-hooks\cursor-host-hook.py')
+$cursorPwshMatches = @([regex]::Matches($cursorHookPy, 'D:\\+Codex\\+tools\\+PowerShell\\+([0-9]+(?:\.[0-9]+)+)\\+pwsh\.exe'))
+Assert-True ($cursorPwshMatches.Count -gt 0) 'cursor-host-hook.py 必须声明受管 PowerShell 路径'
+$expectedPwshVerMatch = [regex]::Match([string]$hostPreflightManifest.runtimes.pwsh, 'PowerShell\\([0-9]+(?:\.[0-9]+)+)\\pwsh\.exe$')
+Assert-True ($expectedPwshVerMatch.Success) 'host-preflight-manifest runtimes.pwsh 必须为版本化路径'
+foreach ($m in $cursorPwshMatches) {
+    Assert-True ($m.Groups[1].Value -ceq $expectedPwshVerMatch.Groups[1].Value) "cursor-host-hook.py PowerShell 版本 ($($m.Groups[1].Value)) 必须与 host-preflight-manifest ($($expectedPwshVerMatch.Groups[1].Value)) 一致"
 }
 
 [pscustomobject]@{

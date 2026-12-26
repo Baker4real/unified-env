@@ -20,7 +20,7 @@ $crashFixturePath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteCrashFixt
 $evidenceHome = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'uncertainrecovery'
 # pwsh resolution: pinned host runtime first (deterministic anchor), then PATH lookup
 # (GitHub runners preinstall pwsh), then the running $PSHOME; fail closed when all miss.
-$pwshPinPath = 'D:\Codex\tools\PowerShell\7.6.5\pwsh.exe'
+$pwshPinPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
 $pwshOnPath = Get-Command pwsh -ErrorAction SilentlyContinue
 $pwshPathCandidates = @(
     $pwshPinPath

@@ -55,6 +55,8 @@ intent: 记录家里设备的受控环境事实与差异
   `D:\Codex\tools\PowerShell\7.6.5` 放在首位。2026-08-18 新进程复核：
   `Get-Command pwsh.exe` 解析到该目录的 `pwsh.exe`，版本为 `7.6.5`；当前 Codex
   任务仍由既有 7.6.4 进程承载，需重启 Codex 后才会采用新 runtime。
+- 2026-12-26 现役收敛：本机受管 PowerShell 7 现役路径与版本以
+  `D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md` 为唯一真源（实测 `7.7.1`，旧 `7.6.5` 已被清理）；Codex Hooks（`managed/codex-hooks/host-preflight-manifest.json`、live `D:\Codex\.codex\hooks.json`）、`cursor-host-hook.py` 及相关脚本/测试已全部迁移至 `7.7.1` 并经 `Invoke-CodexHostHookReconciliation.ps1 -Mode Check` `7/7` 通过。同日 `tailcat` 经用户授权对 `D:\agents\projects\tailcat` 添加窄路径 Windows Defender 排除（全局实时防护保持开启）后升至 `v0.8.0`，详见 `D:\agents\projects\tailcat\AGENTS.md`。
 - 2026-08-31 pwsh 7.6.5 收敛：计划任务 `Reconcile CC Switch Skill Links`、
   Windows Terminal 默认 profile、`.codex\scripts` 三处本机引用
   （`purge-explicit-retired-artifacts.cjs`、`retired-skill-menu-surface.cjs`、
