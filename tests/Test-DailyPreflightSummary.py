@@ -204,10 +204,11 @@ class PreflightSummaryTests(unittest.TestCase):
             }}
             unrelated_task = {'status': 'active', 'record': {'title': 'Daily Inbox'}}
 
-            def write_tasks(tasks):
-                dsh_sched.write_text(json.dumps({
-                    'unit': {'name': 'schedule', 'version': 2}, 'tables': {'tasks': tasks},
-                }), encoding='utf-8')
+            def write_tasks(tasks, version=2, include_global=False):
+                doc = {'unit': {'name': 'schedule', 'version': version}, 'tables': {'tasks': tasks}}
+                if include_global:
+                    doc['global'] = None
+                dsh_sched.write_text(json.dumps(doc), encoding='utf-8')
 
             write_tasks({task_id: paused_task, 'inbox': unrelated_task})
 
@@ -293,6 +294,33 @@ class PreflightSummaryTests(unittest.TestCase):
                     res = run_gate()
                     self.assertTrue(res['ok'])
                     self.assertEqual(res['status'], 'unique-executor')
+
+            with self.subTest(dsh_schema='v3-valid'):
+                write_tasks({task_id: dict(paused_task, involvedSessionIds=[], deliveryHistory=[])}, version=3, include_global=True)
+                res = run_gate()
+                self.assertTrue(res['ok'])
+                self.assertEqual(res['status'], 'unique-executor')
+                self.assertEqual(res['dsh']['paused_task_status'], 'paused')
+
+            with self.subTest(dsh_schema='v3-active-duplicate-blocked'):
+                write_tasks({task_id: dict(paused_task, status='active')}, version=3, include_global=True)
+                assert_blocked()
+
+            for bad_version in (1, 4, True, '3'):
+                with self.subTest(dsh_bad_version=bad_version):
+                    write_tasks({task_id: paused_task}, version=bad_version)
+                    with self.assertRaisesRegex(ValueError, 'unknown schedule format'):
+                        run_gate()
+                    bad_cli = subprocess.run(
+                        [sys.executable, '-B', str(ROOT / 'scripts/daily-update/preflight-summary.py'), 'execution-gate'],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(bad_cli.returncode, 0)
+                    self.assertEqual(json.loads(bad_cli.stdout), {
+                        'ok': False, 'status': 'unknown', 'reason': 'unknown-schedule-format',
+                    })
 
             write_tasks({task_id: paused_task, 'inbox': unrelated_task})
             assert_blocked('Ready')

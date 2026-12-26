@@ -163,6 +163,7 @@ def runtime_recipe(component, expected):
 KNOWN_AGY_SIDECAR = 'codex-ecosystem-update'
 RETIRED_DSH_SCHEDULE = 'schedule-2a8292b0-5876-4d7c-a20a-080f98e18eab'
 PAUSED_DSH_SCHEDULE = 'schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770'
+SUPPORTED_DSH_SCHEDULE_VERSIONS = (2, 3)
 CANONICAL_PROMPT_PATH = 'D:/agents/projects/统一环境/docs/automation/daily-update-prompt.md'
 KNOWN_CURSOR_TASK = 'Cursor Daily Codex Ecosystem Update'
 DAILY_UPDATE_SCOPE_RE = re.compile(
@@ -253,7 +254,12 @@ def execution_gate_summary(sidecars_dir, antigravity_config_path, dsh_schedule_p
     dsh_tasks = {}
     if pathlib.Path(dsh_schedule_path).is_file():
         dsh_doc = json.loads(pathlib.Path(dsh_schedule_path).read_text(encoding='utf-8'))
-        if not isinstance(dsh_doc, dict) or dsh_doc.get('unit') != {'name': 'schedule', 'version': 2}:
+        unit = dsh_doc.get('unit') if isinstance(dsh_doc, dict) else None
+        if (not isinstance(unit, dict)
+                or set(unit.keys()) != {'name', 'version'}
+                or unit.get('name') != 'schedule'
+                or type(unit.get('version')) is not int
+                or unit.get('version') not in SUPPORTED_DSH_SCHEDULE_VERSIONS):
             raise ValueError('unknown schedule format')
         tables = dsh_doc.get('tables')
         if not isinstance(tables, dict) or not isinstance(tables.get('tasks'), dict):
@@ -465,7 +471,12 @@ def main():
             sys.stdout.buffer.write(b'{"ok":false,"status":"blocked","reason":"worktree-output-exists",'
                                     b'"hint":"Do not redirect stdout to the two worktree files. Check existing evidence."}\n')
             return 1
-        sys.stdout.buffer.write(b'{"ok":false,"status":"unknown","reason":"summary-unavailable"}\n')
+        fixed_reason = {
+            'unknown schedule format': 'unknown-schedule-format',
+            'missing schedule tasks': 'missing-schedule-tasks',
+        }.get(str(error), 'summary-unavailable') if args.mode == 'execution-gate' else 'summary-unavailable'
+        payload = json.dumps(dict(ok=False, status='unknown', reason=fixed_reason), separators=(',', ':')).encode('utf-8')
+        sys.stdout.buffer.write(payload + b'\n')
         return 1
 
 if __name__ == '__main__':
