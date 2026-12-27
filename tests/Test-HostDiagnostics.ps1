@@ -201,6 +201,11 @@ Assert-True ($recycle.failures -eq 0 -and @($recycle.results | Where-Object stat
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
     Assert-True ($recycle.binSettingsCheck.beforeCheck -eq $false -and $recycle.binSettingsCheck.afterCheck -eq $true) 'On a GitHub-hosted runner the passing Check case must start without bin settings and leave them created.'
 }
+# Local workstations already have BitBucket settings so $resetBinSettings is skipped locally; guard the CI contract structurally.
+$recycleTestSource = [IO.File]::ReadAllText((Join-Path $sourceRoot 'Test-ManagedRecycle.ps1'))
+$resetWindowMatch = [regex]::Match($recycleTestSource, '\$binSettingsCheck\.beforeCheck\s*=\s*Test-BinSettings(?<body>[\s\S]*?)\$binSettingsCheck\.afterCheck\s*=\s*Test-BinSettings')
+Assert-True $resetWindowMatch.Success 'Test-ManagedRecycle.ps1 must keep the beforeCheck/afterCheck BitBucket reset verification block.'
+Assert-True ([regex]::IsMatch($resetWindowMatch.Groups['body'].Value, '\bInvoke-EntrySubprocess\b')) 'Test-ManagedRecycle.ps1 must invoke Check via Invoke-EntrySubprocess after deleting BitBucket settings so shell32.dll per-process cache does not hide key recreation on CI.'
 Assert-True ($explorerSuite.skippedChecks -eq 1 -and $recycleSuite.skippedChecks -eq 1 -and $report.skippedChecks -eq 2) 'Skipped checks must be counted separately from passes.'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $explorer.EvidenceDirectory 'real-before.json'))) 'CI must not capture the real Explorer snapshot.'
 $powershellSuite = @($report.suites | Where-Object name -eq 'powershell')[0]

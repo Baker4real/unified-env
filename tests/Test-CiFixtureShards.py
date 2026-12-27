@@ -114,6 +114,22 @@ class FixtureShardTests(unittest.TestCase):
                 seen[suite].append(entry['name'])
         self.assertEqual({suite: names for suite, names in seen.items() if len(names) != 1}, {})
 
+    def test_skill_supply_chain_python_runtime_is_real_directory(self):
+        # install-skill-guarded.ps1 rejects any reparse point ancestor of D:\Codex\tools\python315-official,
+        # so the fixtures job's managed Python runtime for skill-supply-chain must be copied as a real directory.
+        step = next(
+            s for s in self.jobs['fixtures']['steps']
+            if s.get('name') == 'Prepare managed Python runtime'
+        )
+        run_script = step['run']
+        self.assertIn(r"D:\Codex\tools\python315-official", run_script)
+        self.assertRegex(run_script, r'(?i)\brobocopy\b.*\$managedPythonRoot')
+        self.assertNotRegex(
+            run_script,
+            r'(?i)(?:-ItemType\s+(?:Junction|SymbolicLink)|\bmklink\b)',
+            'skill-supply-chain Prepare managed Python runtime must not use a Junction or SymbolicLink',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

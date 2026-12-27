@@ -90,4 +90,75 @@ try {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }
 
+// End-to-end pre-push syntax gates via Git Bash (`git hook run pre-push`) on a real repo with
+// HEAD~1..HEAD commits touching .py, .cjs and .ps1 files. Ensures hook CLI invocations stay valid
+// (e.g. pwsh parameter passing) and validate committed HEAD bytes rather than dirty worktree files.
+const gateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-push-syntax-gates-'));
+try {
+  const repo = path.join(gateRoot, 'repo');
+  const refsPath = path.join(gateRoot, 'refs.txt');
+  fs.writeFileSync(refsPath, refLine('refs/heads/topic'));
+  const git = (...args) => {
+    const res = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res;
+  };
+  const runPrePush = () => spawnSync(
+    'git',
+    ['-C', repo, '-c', `core.hooksPath=${path.join(PROJECT_ROOT, '.githooks')}`,
+      'hook', 'run', `--to-stdin=${refsPath}`, 'pre-push', '--', 'origin', REMOTE],
+    { encoding: 'utf8', windowsHide: true },
+  );
+
+  fs.mkdirSync(path.join(repo, 'modules'), { recursive: true });
+  fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repo], { windowsHide: true }).status, 0);
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
+  fs.writeFileSync(path.join(repo, 'modules', 'manifest.json'), '{}\n');
+  fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'name: CI\n');
+  fs.writeFileSync(path.join(repo, 'scripts', 'Validate-ModuleBoundaries.cjs'), 'process.exit(0);\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+
+  fs.writeFileSync(path.join(repo, 'sample.py'), 'x = 1\n');
+  fs.writeFileSync(path.join(repo, 'sample.cjs'), "'use strict';\nconst x = 1;\n");
+  fs.writeFileSync(path.join(repo, 'sample.ps1'), '$x = 1\n');
+  git('add', 'sample.py', 'sample.cjs', 'sample.ps1');
+  git('commit', '-q', '-m', 'valid scripts');
+
+  // Corrupt worktree copies (simulating another session's unsaved edits): pre-push inspects HEAD bytes and must pass.
+  fs.writeFileSync(path.join(repo, 'sample.py'), 'def broken(:\n');
+  fs.writeFileSync(path.join(repo, 'sample.cjs'), 'const x = ;\n');
+  fs.writeFileSync(path.join(repo, 'sample.ps1'), 'if ($true {\n');
+  const passRes = runPrePush();
+  assert.equal(passRes.status, 0, `valid HEAD rejected despite clean commits: ${passRes.stderr}`);
+
+  // Committed PowerShell syntax error in HEAD must fail closed.
+  git('add', 'sample.ps1');
+  git('commit', '-q', '-m', 'broken ps1');
+  const badPs = runPrePush();
+  assert.notEqual(badPs.status, 0, 'broken .ps1 in HEAD must fail pre-push');
+  assert.match(badPs.stderr, /PowerShell syntax error in HEAD:sample\.ps1/, badPs.stderr);
+
+  // Restore .ps1 and commit broken Python in HEAD -> must fail closed.
+  fs.writeFileSync(path.join(repo, 'sample.ps1'), '$x = 2\n');
+  git('add', 'sample.ps1', 'sample.py');
+  git('commit', '-q', '-m', 'broken py');
+  const badPy = runPrePush();
+  assert.notEqual(badPy.status, 0, 'broken .py in HEAD must fail pre-push');
+  assert.match(badPy.stderr, /SyntaxError/, badPy.stderr);
+
+  // Restore .py and commit broken CommonJS in HEAD -> must fail closed.
+  fs.writeFileSync(path.join(repo, 'sample.py'), 'x = 2\n');
+  git('add', 'sample.py', 'sample.cjs');
+  git('commit', '-q', '-m', 'broken cjs');
+  const badCjs = runPrePush();
+  assert.notEqual(badCjs.status, 0, 'broken .cjs in HEAD must fail pre-push');
+  assert.match(badCjs.stderr, /SyntaxError/, badCjs.stderr);
+} finally {
+  fs.rmSync(gateRoot, { recursive: true, force: true, maxRetries: 3 });
+}
+
 console.log('PASS Test-WarnRedMainCi');
