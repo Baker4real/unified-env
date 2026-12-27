@@ -17,7 +17,16 @@ $null = New-Item -ItemType Directory -Path $fixture
 $wrapper = Join-Path $PSScriptRoot 'Invoke-CheckedPowerShell.ps1'
 $cases = [System.Collections.Generic.List[object]]::new()
 
-function Invoke-PublicCli {
+$script:CliSwitchParams = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('CheckOnly', 'TruncateValidatedJson', 'SpillValidatedJson'),
+    [StringComparer]::OrdinalIgnoreCase
+)
+$script:CliValueParams = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('ScriptPath', 'CommandText', 'RequiredJsonFields', 'TimeoutSeconds', 'MaxOutputChars', 'SpillDirectory'),
+    [StringComparer]::OrdinalIgnoreCase
+)
+
+function Invoke-PublicCliSubprocess {
     param([string[]]$CliArguments, [scriptblock]$AfterExit)
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = Join-Path $PSHOME 'pwsh.exe'
@@ -54,6 +63,60 @@ function Invoke-PublicCli {
     } finally {
         if (-not $process.HasExited) { $process.Kill($true) }
         $process.Dispose()
+    }
+}
+
+function Invoke-PublicCli {
+    param([string[]]$CliArguments, [scriptblock]$AfterExit)
+    if ($AfterExit -or -not ($CliArguments -contains '-CheckOnly')) {
+        return Invoke-PublicCliSubprocess -CliArguments $CliArguments -AfterExit $AfterExit
+    }
+    $splat = @{}
+    for ($idx = 0; $idx -lt $CliArguments.Count; $idx++) {
+        $tok = [string]$CliArguments[$idx]
+        if (-not $tok.StartsWith('-')) {
+            return Invoke-PublicCliSubprocess -CliArguments $CliArguments
+        }
+        $name = $tok.Substring(1)
+        if ($script:CliSwitchParams.Contains($name)) {
+            $splat[$name] = $true
+        } elseif ($script:CliValueParams.Contains($name) -and ($idx + 1) -lt $CliArguments.Count) {
+            $idx++
+            $splat[$name] = [string]$CliArguments[$idx]
+        } else {
+            return Invoke-PublicCliSubprocess -CliArguments $CliArguments
+        }
+    }
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        $psOut = & $wrapper @splat 2>&1
+        $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        foreach ($item in @($psOut)) {
+            if ($item -is [Management.Automation.ErrorRecord]) {
+                $errWriter.WriteLine($item.ToString())
+            } elseif ($null -ne $item) {
+                $outWriter.WriteLine([string]$item)
+            }
+        }
+    } catch {
+        $exitCode = 1
+        $errWriter.WriteLine($_.Exception.Message)
+    } finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        $global:LASTEXITCODE = 0
+    }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = $outWriter.ToString()
+        stderr = $errWriter.ToString()
     }
 }
 
@@ -1351,6 +1414,17 @@ Assert-Case 'preflight rejects PowerShell pipeline into remote ssh bare POSIX sh
         if ($ok.exitCode -ne 0) {
             throw "Valid ssh invocation was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
         }
+    }
+}
+
+Assert-Case 'public subprocess CLI enforces CheckOnly pass and rejection' {
+    $ok = Invoke-PublicCliSubprocess @('-CommandText', '[pscustomobject]@{ ok = $true } | ConvertTo-Json -Compress', '-CheckOnly')
+    if ($ok.exitCode -ne 0 -or $ok.stderr) {
+        throw "Subprocess CheckOnly pass failed: exit=$($ok.exitCode) stderr=$($ok.stderr)"
+    }
+    $bad = Invoke-PublicCliSubprocess @('-CommandText', 'Get-ChildItem | Select-Object Name; Get-ChildItem | Select-Object Length', '-CheckOnly')
+    if ($bad.exitCode -ne 2 -or $bad.stderr -notmatch 'id=MixedSelectObjectFormatting') {
+        throw "Subprocess CheckOnly rejection failed: exit=$($bad.exitCode) stderr=$($bad.stderr)"
     }
 }
 

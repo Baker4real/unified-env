@@ -104,7 +104,17 @@ foreach ($required in @('Invoke-RemotePython.ps1','codex_diagnostics.py','Test-C
 Assert-True (-not (Test-Path -LiteralPath $deployEvidence)) 'Check must not create an evidence directory.'
 Assert-True ((Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
 
-$missingLibrary = Invoke-PublicScript $deployEntry @('-Mode','Apply','-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-EvidenceRoot',$deployEvidence,'-Only','Open-DesktopShortcut.ps1')
+function Invoke-DeployInProcess([hashtable]$Parameters) {
+    $global:LASTEXITCODE = 0
+    $lines = @(& $deployEntry @Parameters)
+    [pscustomobject]@{
+        exitCode = [int]$LASTEXITCODE
+        stdout = ($lines -join "`n")
+        stderr = ''
+    }
+}
+
+$missingLibrary = Invoke-DeployInProcess @{Mode='Apply';SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence;Only=@('Open-DesktopShortcut.ps1')}
 $missingLibraryReport = $missingLibrary.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($missingLibrary.exitCode -eq 1 -and $missingLibraryReport.status -eq 'failed' -and $missingLibraryReport.writtenFiles -eq 0 -and
     $missingLibraryReport.error.Contains('requires a matching lib/AntigravityProcessIdentity.ps1') -and
@@ -121,22 +131,22 @@ Assert-True (Test-Path -LiteralPath (Join-Path $applyReport.evidenceDirectory 'm
 $after = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot)
 $afterReport = $after.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($after.exitCode -eq 0 -and $afterReport.status -eq 'in-sync' -and $afterReport.changedFiles -eq 0) 'An independent Check must confirm every deployed source hash.'
-$summary = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Summary')
+$summary = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Summary=$true}
 $summaryReport = $summary.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($summaryReport.status -eq 'in-sync' -and $summaryReport.changedFiles -eq 0 -and -not $summaryReport.PSObject.Properties.Name.Contains('files')) 'Summary must omit the full manifest while preserving status.'
 $global:LASTEXITCODE = 1
 $inProcSummary = (& $deployEntry -SourceRoot $sourceRoot -TargetRoot $targetRoot -Summary) | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($LASTEXITCODE -eq 0 -and $inProcSummary.status -eq 'in-sync') 'In-process Check must explicitly exit 0 and clear stale LASTEXITCODE.'
-$only = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Only','Read-BoundedProjection.ps1,Test-BoundedProjection.ps1')
+$only = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('Read-BoundedProjection.ps1,Test-BoundedProjection.ps1')}
 $onlyReport = $only.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($only.exitCode -eq 0 -and $onlyReport.status -eq 'in-sync' -and $onlyReport.files.Count -eq 2) 'Only must restrict the deployment readback to the selected files.'
-$shortcutOnly = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Only','Open-DesktopShortcut.ps1,lib/AntigravityProcessIdentity.ps1')
+$shortcutOnly = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('Open-DesktopShortcut.ps1,lib/AntigravityProcessIdentity.ps1')}
 $shortcutReport = $shortcutOnly.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($shortcutOnly.exitCode -eq 0 -and $shortcutReport.status -eq 'in-sync' -and ($shortcutReport.files.relative -join ',') -eq 'lib/AntigravityProcessIdentity.ps1,Open-DesktopShortcut.ps1') 'The shortcut pair must deploy the identity library first.'
-$unknownOnly = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Only','not-allowlisted.ps1')
+$unknownOnly = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('not-allowlisted.ps1')}
 $unknownOnlyReport = $unknownOnly.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($unknownOnly.exitCode -eq 1 -and $unknownOnlyReport.status -eq 'failed' -and $unknownOnlyReport.error.Contains('Only')) 'Only must reject a name outside the allowlist.'
-$failedSummary = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-Only','not-allowlisted.ps1','-Summary')
+$failedSummary = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('not-allowlisted.ps1');Summary=$true}
 $failedSummaryReport = $failedSummary.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($failedSummary.exitCode -eq 1 -and $failedSummaryReport.status -eq 'failed' -and "$($failedSummaryReport.error)".Contains('Only')) 'Summary must carry the failure message.'
 
@@ -151,12 +161,12 @@ $refusalCases = @(
 )
 foreach ($case in $refusalCases) {
     $refusedEvidence = Join-Path $deployRoot ($case.name + '-evidence')
-    $refused = Invoke-PublicScript $deployEntry @('-Mode','Apply','-SourceRoot',$case.source,'-TargetRoot',$case.target,'-EvidenceRoot',$refusedEvidence)
+    $refused = Invoke-DeployInProcess @{Mode='Apply';SourceRoot=$case.source;TargetRoot=$case.target;EvidenceRoot=$refusedEvidence}
     $refusedReport = $refused.stdout | ConvertFrom-Json -ErrorAction Stop
     Assert-True ($refused.exitCode -eq 1 -and $refusedReport.status -eq 'failed' -and $refusedReport.writtenFiles -eq 0 -and $refusedReport.error.Contains($case.reason)) ('Deployment must refuse ' + $case.name + ' before any replacement.')
     Assert-True (-not (Test-Path -LiteralPath $refusedEvidence)) ('Refused deployment must not create evidence for ' + $case.name + '.')
 }
-$unchanged = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot)
+$unchanged = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot}
 $unchangedReport = $unchanged.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($unchanged.exitCode -eq 0 -and $unchangedReport.status -eq 'in-sync') 'Refused deployments must leave the existing bundle unchanged.'
 Assert-True ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -eq $sentinelHash) 'Refused deployments must not modify unrelated files.'

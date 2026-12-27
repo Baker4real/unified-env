@@ -220,13 +220,24 @@ function Complete-DiagnosticSuiteProcess {
 }
 if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
     $orderedResults = [object[]]::new($suiteDefinitions.Count)
-    $serialNames = @('explorer', 'recycle', 'console')
+    # In live-desktop mode keep host-touching suites serial; under -SkipLiveSnapshot every suite is isolated.
+    $serialNames = if ($SkipLiveSnapshot) { @() } else { @('explorer', 'recycle', 'console') }
+    $priorityOrder = @('powershell', 'recycle', 'explorer')
     $parallelIndices = [Collections.Generic.Queue[int]]::new()
     $serialIndices = [Collections.Generic.List[int]]::new()
+    $queued = [Collections.Generic.HashSet[int]]::new()
+    foreach ($heavyName in $priorityOrder) {
+        if ($heavyName -in $serialNames) { continue }
+        for ($idx = 0; $idx -lt $suiteDefinitions.Count; $idx++) {
+            if ($suiteDefinitions[$idx].name -eq $heavyName -and $queued.Add($idx)) {
+                $parallelIndices.Enqueue($idx)
+            }
+        }
+    }
     for ($idx = 0; $idx -lt $suiteDefinitions.Count; $idx++) {
         if ($suiteDefinitions[$idx].name -in $serialNames) {
             $serialIndices.Add($idx)
-        } else {
+        } elseif ($queued.Add($idx)) {
             $parallelIndices.Enqueue($idx)
         }
     }

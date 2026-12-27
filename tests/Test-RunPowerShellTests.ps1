@@ -19,10 +19,12 @@ function Get-SpawnCall([string]$StartMarker) {
 
 $versionProbe = Get-SpawnCall 'spawnSync(POWERSHELL_EXECUTABLE'
 $testLaunch = Get-SpawnCall 'spawnSync(powershellExecutable'
+$parallelLaunch = Get-SpawnCall 'spawn(powershellExecutable'
 $hiddenOptionPattern = '(?m)^\s*windowsHide:\s*true,\s*$'
 
 Assert-True ($versionProbe -match $hiddenOptionPattern) 'PowerShell version probe must hide its Windows console.'
 Assert-True ($testLaunch -match $hiddenOptionPattern) 'PowerShell test launch must hide its Windows console.'
+Assert-True ($parallelLaunch -match $hiddenOptionPattern) 'Parallel PowerShell test launch must hide its Windows console.'
 
 function Invoke-RunnerList {
     param([Parameter(Mandatory)][string[]]$Arguments)
@@ -54,6 +56,14 @@ Assert-True (($noMatch.lines -join ' ') -match 'No tests selected') 'empty selec
 $badRegex = Invoke-RunnerList -Arguments @('--list', '--module', 'host-safety', '--profile', 'fixture', '--only', '[')
 Assert-True ($badRegex.exitCode -eq 1) 'an invalid --only regex must fail'
 
+$jobsList = Invoke-RunnerList -Arguments @('--list', '--jobs', '4', '--module', 'shared')
+Assert-True ($jobsList.exitCode -eq 0 -and $jobsList.lines.Count -gt 0) '--jobs 4 --list must succeed'
+
+foreach ($badJobs in @(@('--jobs', '0', '--list'), @('--jobs', 'abc', '--list'), @('--jobs'))) {
+    $res = Invoke-RunnerList -Arguments $badJobs
+    Assert-True ($res.exitCode -eq 1) "invalid --jobs args ($($badJobs -join ' ')) must fail"
+}
+
 Assert-True ($source.Contains('findLeakedReportsEntries(')) 'run() must check for leaked reports/ entries after each test'
 $leakProbe = & node -e "const r = require(process.argv[1]); const a = r.findLeakedReportsEntries(new Set(['keep']), new Set(['keep', 'leaked-dir'])); const b = r.findLeakedReportsEntries(new Set(['keep']), new Set(['keep'])); console.log(JSON.stringify({ a, b }));" $runnerPath 2>&1
 Assert-True ($LASTEXITCODE -eq 0) "reports leak helper probe failed: $($leakProbe -join ' ')"
@@ -79,5 +89,14 @@ finally {
         Remove-Item -LiteralPath $bomProbeDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+
+$conflictProbe = & node -e "const r = require(process.argv[1]); console.log(JSON.stringify({ serial: [...r.SERIAL_POWERSHELL_TESTS].sort(), deploy: r.getConflictGroup({ scriptPath: 'tests/Test-CodexHookDeployment.ps1' }), dirGuard: r.getConflictGroup({ scriptPath: 'tests/Test-CodexHookDirectoryGuard.ps1' }), repair: r.getConflictGroup({ scriptPath: 'tests/Test-CodexStatePathRepairHardening.ps1' }), healthA: r.getConflictGroup({ scriptPath: 'tests/Test-CodexHookRuntime.ps1' }), healthB: r.getConflictGroup({ scriptPath: 'tests/Test-CodexSerenaBehaviorHooks.ps1' }), isolated: r.getConflictGroup({ scriptPath: 'tests/Test-DDrivePolicyDocs.ps1' }) }));" $runnerPath 2>&1
+Assert-True ($LASTEXITCODE -eq 0) "conflict group probe failed: $($conflictProbe -join ' ')"
+$conflictObj = ($conflictProbe -join "`n") | ConvertFrom-Json
+Assert-True ($conflictObj.serial -contains 'test-codexsafetreedeletescratchresidue.ps1' -and $conflictObj.serial -contains 'test-codexsafetreedeleterealhistorybenchmark.ps1') 'SERIAL_POWERSHELL_TESTS must isolate git-status tests'
+Assert-True ($conflictObj.deploy -eq 'codex-hook-deployment-test' -and $conflictObj.dirGuard -eq 'codex-hook-deployment-test') 'codex-hook-deployment-test group must serialize colliding tests'
+Assert-True ($conflictObj.healthA -eq 'codex-hook-health-test' -and $conflictObj.healthB -eq 'codex-hook-health-test') 'codex-hook-health-test group must serialize colliding tests'
+Assert-True ($conflictObj.repair -eq 'codex-state-path-repair-test') 'codex-state-path-repair-test group must serialize parameterized repair cases'
+Assert-True ($null -eq $conflictObj.isolated) 'unrelated tests must not carry a conflict group'
 
 'ok=True'

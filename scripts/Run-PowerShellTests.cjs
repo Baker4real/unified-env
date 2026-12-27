@@ -1,6 +1,6 @@
 'use strict';
 
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -9,6 +9,31 @@ const TEST_DIRECTORY = path.join(PROJECT_ROOT, 'tests');
 const REPORTS_DIRECTORY = path.join(PROJECT_ROOT, 'reports');
 const MODULE_MANIFEST_PATH = path.join(PROJECT_ROOT, 'modules', 'manifest.json');
 const POWERSHELL_EXECUTABLE = process.env.PWSH_PATH || 'pwsh';
+// Tests that assert git status is clean while running must not overlap parallel suites that create transient reports/ fixtures.
+const SERIAL_POWERSHELL_TESTS = new Set([
+  'test-codexsafetreedeletescratchresidue.ps1',
+  'test-codexsafetreedeleterealhistorybenchmark.ps1',
+]);
+// Tests sharing a fixed reports/ fixture directory or lifecycle mutex must not overlap each other under --jobs > 1,
+// while still running in parallel with all unrelated tests.
+const POWERSHELL_CONFLICT_GROUPS = Object.freeze({
+  'test-codexhookdeployment.ps1': 'codex-hook-deployment-test',
+  'test-codexhookdirectoryguard.ps1': 'codex-hook-deployment-test',
+  'test-codexhookinventory.ps1': 'codex-hook-deployment-test',
+  'test-codexhookproductionfixtureconcurrency.ps1': 'codex-hook-deployment-test',
+  'test-codexhookproductionregistrationrepair.ps1': 'codex-hook-deployment-test',
+  'test-codexhookproductionregistrationrepairhardening.ps1': 'codex-hook-deployment-test',
+  'test-codexhookruntime.ps1': 'codex-hook-health-test',
+  'test-codexserenabehaviorhooks.ps1': 'codex-hook-health-test',
+  'test-codexstatepathrepair.ps1': 'codex-state-path-repair-test',
+  'test-codexstatepathrepairhardening.ps1': 'codex-state-path-repair-test',
+});
+
+function getConflictGroup(command) {
+  if (!command || !command.scriptPath) return null;
+  const baseName = path.basename(command.scriptPath).toLowerCase();
+  return POWERSHELL_CONFLICT_GROUPS[baseName] || null;
+}
 const HARDENING_CASES = Object.freeze([
   'semantic-noop', 'crash-applying-deployed', 'crash-applied-before',
   'crash-applying-before', 'terminal-incompatible', 'third-hash-rejected',
@@ -189,9 +214,92 @@ function run(command, powershellExecutable) {
   console.log(`Passed ${command.label} in ${seconds}s`);
 }
 
+function runParallel(commands, powershellExecutable, maxJobs) {
+  if (commands.length === 0) return Promise.resolve();
+  for (const command of commands) {
+    if (command.scriptPath && hasUtf8Bom(command.scriptPath)) {
+      throw new Error(`${command.label} has a UTF-8 BOM (EF BB BF); save as UTF-8 without BOM`);
+    }
+  }
+  const beforeReports = snapshotReportsEntries();
+  return new Promise((resolve, reject) => {
+    const failures = [];
+    const pending = commands.map((command, orderIndex) => ({
+      command,
+      orderIndex,
+      conflictGroup: getConflictGroup(command),
+    }));
+    const activeGroups = new Set();
+    let activeCount = 0;
+    let settled = false;
+
+    const launchNext = () => {
+      while (!settled && activeCount < maxJobs && pending.length > 0) {
+        const pickIndex = pending.findIndex((item) => (
+          !item.conflictGroup || !activeGroups.has(item.conflictGroup)
+        ));
+        if (pickIndex === -1) break;
+        const { command, orderIndex, conflictGroup } = pending.splice(pickIndex, 1)[0];
+        if (conflictGroup) activeGroups.add(conflictGroup);
+        activeCount += 1;
+        const startedAt = process.hrtime.bigint();
+        const child = spawn(powershellExecutable, command.arguments, {
+          cwd: PROJECT_ROOT,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+        child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+        child.on('error', (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        });
+        child.on('close', (code) => {
+          if (settled) return;
+          const seconds = (Number(process.hrtime.bigint() - startedAt) / 1e9).toFixed(1);
+          console.log(`Running ${command.label}`);
+          if (stdoutChunks.length > 0) process.stdout.write(Buffer.concat(stdoutChunks));
+          if (stderrChunks.length > 0) process.stderr.write(Buffer.concat(stderrChunks));
+          if (code !== 0) {
+            failures.push({
+              orderIndex,
+              message: `${command.label} failed with exit code ${code ?? 'unknown'} after ${seconds}s`,
+            });
+          } else {
+            console.log(`Passed ${command.label} in ${seconds}s`);
+          }
+          if (conflictGroup) activeGroups.delete(conflictGroup);
+          activeCount -= 1;
+          if (pending.length === 0 && activeCount === 0) {
+            if (failures.length > 0) {
+              failures.sort((left, right) => left.orderIndex - right.orderIndex);
+              reject(new Error(failures.map((item) => item.message).join('\n')));
+              return;
+            }
+            const leakedReports = findLeakedReportsEntries(beforeReports, snapshotReportsEntries());
+            if (leakedReports.length > 0) {
+              reject(new Error(`Parallel PowerShell batch leaked untracked artifact(s) under reports/: ${leakedReports.join(', ')}`));
+              return;
+            }
+            resolve();
+          } else {
+            launchNext();
+          }
+        });
+      }
+    };
+
+    launchNext();
+  });
+}
+
 function parseArguments(args) {
-  const options = { list: false, module: null, profile: 'fixture', only: null, skip: null };
+  const options = { list: false, module: null, profile: 'fixture', only: null, skip: null, jobs: 1 };
   let profileWasSet = false;
+  let jobsWasSet = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--list') {
@@ -212,6 +320,17 @@ function parseArguments(args) {
       if (profileWasSet) throw new Error('--profile may only be specified once');
       options.profile = args[index];
       profileWasSet = true;
+    } else if (argument === '--jobs') {
+      index += 1;
+      if (index >= args.length || args[index].startsWith('--')) {
+        throw new Error('--jobs requires a positive integer');
+      }
+      if (jobsWasSet) throw new Error('--jobs may only be specified once');
+      if (!/^[1-9]\d*$/.test(args[index])) {
+        throw new Error(`Invalid --jobs value: ${args[index]} (expected positive integer)`);
+      }
+      options.jobs = Number(args[index]);
+      jobsWasSet = true;
     } else if (argument === '--only' || argument === '--skip') {
       index += 1;
       if (index >= args.length || args[index].startsWith('--')) {
@@ -226,7 +345,7 @@ function parseArguments(args) {
       }
       options[key] = args[index];
     } else {
-      throw new Error('Usage: node scripts/Run-PowerShellTests.cjs [--list] [--module <id> [--profile <name>]] [--only <labelRegex>] [--skip <labelRegex>]');
+      throw new Error('Usage: node scripts/Run-PowerShellTests.cjs [--list] [--jobs <n>] [--module <id> [--profile <name>]] [--only <labelRegex>] [--skip <labelRegex>]');
     }
   }
   if (profileWasSet && !options.module) {
@@ -235,7 +354,7 @@ function parseArguments(args) {
   return options;
 }
 
-function main(args) {
+async function main(args) {
   const options = parseArguments(args);
   const commands = buildCommands(options.module, options.profile, options.only, options.skip);
   if ((options.only || options.skip) && commands.length === 0) {
@@ -247,22 +366,36 @@ function main(args) {
     return;
   }
 
-  for (const command of commands) run(command, powershellExecutable);
+  if (options.jobs <= 1 || commands.length <= 1) {
+    for (const command of commands) run(command, powershellExecutable);
+    return;
+  }
+  const serialCommands = commands.filter((command) => (
+    command.scriptPath && SERIAL_POWERSHELL_TESTS.has(path.basename(command.scriptPath).toLowerCase())
+  ));
+  const parallelCommands = commands.filter((command) => (
+    !command.scriptPath || !SERIAL_POWERSHELL_TESTS.has(path.basename(command.scriptPath).toLowerCase())
+  ));
+  for (const command of serialCommands) run(command, powershellExecutable);
+  await runParallel(parallelCommands, powershellExecutable, options.jobs);
 }
 
 module.exports = {
+  POWERSHELL_CONFLICT_GROUPS,
+  SERIAL_POWERSHELL_TESTS,
   buildCommands,
   findLeakedReportsEntries,
+  getConflictGroup,
   hasUtf8Bom,
   parseArguments,
   snapshotReportsEntries,
 };
 
 if (require.main === module) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+  Promise.resolve()
+    .then(() => main(process.argv.slice(2)))
+    .catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
 }

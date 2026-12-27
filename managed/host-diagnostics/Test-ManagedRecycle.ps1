@@ -51,7 +51,16 @@ $binSettingsAtStart = Test-BinSettings
 $resetBinSettings = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and [bool]$binSettingsKey
 $binSettingsCheck = [ordered]@{ reset = $false; removed = $null; beforeCheck = $null; afterCheck = $null }
 
-function Invoke-Entry {
+$script:EntrySwitchParams = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('ConfirmRecycle', 'ConfirmEmptyRecycleBin', 'AllowInternalHardLinks', 'AllowExternalHardLinks'),
+    [StringComparer]::OrdinalIgnoreCase
+)
+$script:EntryValueParams = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('Mode', 'TargetPath', 'DriveLetter', 'Purpose', 'Authorization', 'PlanPath', 'ApprovedPlanSha256', 'EvidenceRoot', 'KnowledgeBaseRoot', 'GitLossAuthorization'),
+    [StringComparer]::OrdinalIgnoreCase
+)
+
+function Invoke-EntrySubprocess {
     param([string[]]$EntryArguments, [switch]$UseOnlyEntryArguments)
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute = $false
@@ -80,6 +89,54 @@ function Invoke-Entry {
         if (-not $process.HasExited) { $process.Kill($true) }
         $process.Dispose()
     }
+}
+
+function Invoke-Entry {
+    param([string[]]$EntryArguments, [switch]$UseOnlyEntryArguments)
+    if ($UseOnlyEntryArguments) {
+        return Invoke-EntrySubprocess -EntryArguments $EntryArguments -UseOnlyEntryArguments
+    }
+    $fullArgs = @($EntryArguments) + @('-EvidenceRoot', $entryEvidence, '-KnowledgeBaseRoot', $knowledgeBase)
+    $splat = @{}
+    for ($idx = 0; $idx -lt $fullArgs.Count; $idx++) {
+        $tok = [string]$fullArgs[$idx]
+        if (-not $tok.StartsWith('-')) {
+            return Invoke-EntrySubprocess -EntryArguments $EntryArguments
+        }
+        $paramName = $tok.Substring(1)
+        if ($script:EntrySwitchParams.Contains($paramName)) {
+            $splat[$paramName] = $true
+        } elseif ($script:EntryValueParams.Contains($paramName) -and ($idx + 1) -lt $fullArgs.Count) {
+            $idx++
+            $splat[$paramName] = [string]$fullArgs[$idx]
+        } else {
+            return Invoke-EntrySubprocess -EntryArguments $EntryArguments
+        }
+    }
+    $global:LASTEXITCODE = 0
+    $errLines = [Collections.Generic.List[string]]::new()
+    $outLines = [Collections.Generic.List[string]]::new()
+    $exitCode = 0
+    try {
+        $captured = & $entry @splat 2>&1
+        $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        foreach ($item in @($captured)) {
+            if ($item -is [Management.Automation.ErrorRecord]) {
+                $errLines.Add($item.ToString())
+            } elseif ($null -ne $item) {
+                $outLines.Add([string]$item)
+            }
+        }
+    } catch {
+        $exitCode = 1
+        $errLines.Add($_.Exception.Message)
+    } finally {
+        $global:LASTEXITCODE = 0
+    }
+    $out = ($outLines -join "`n")
+    $err = ($errLines -join "`n")
+    $json = try { $out | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch { $null }
+    [pscustomobject]@{ exitCode = $exitCode; json = $json; stdout = $out; stderr = $err }
 }
 
 function Invoke-Plan([string]$Target) {
@@ -910,6 +967,14 @@ try {
                 Assert-Refused (Invoke-Entry @('-Mode', 'EmptyPlan', '-DriveLetter', 'D', '-Purpose', 'second empty', '-Authorization', 'CI disposable runner authorized empty')) 'bin-already-empty'
             }
         }
+    }
+    Assert-Case 'public subprocess CLI checks and refuses via fresh pwsh process' {
+        $tree = New-Tree 'tree-subprocess-boundary'
+        $ok = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
+        if ($ok.exitCode -ne 0 -or $ok.json.status -ne 'checked' -or $ok.stderr) {
+            throw "Subprocess Check failed: exit=$($ok.exitCode) out=$($ok.stdout) err=$($ok.stderr)"
+        }
+        Assert-Refused (Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', (Join-Path $fixtures 'missing-subprocess'))) 'target-missing'
     }
 }
 finally {
