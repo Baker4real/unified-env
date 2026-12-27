@@ -1,11 +1,15 @@
 """Exercise the managed publisher against isolated workstation evidence."""
+import contextlib
 import datetime as dt
 import hashlib
+import importlib.util
+import io
 import json
 import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -13,16 +17,49 @@ SCRIPTS = ROOT / 'scripts/daily-update'
 EVIDENCE = pathlib.Path('D:/agents/run-evidence')
 TAIPEI = dt.timezone(dt.timedelta(hours=8))
 
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+
+def _load_script_module(module_name, file_name):
+    spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / file_name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_FINALIZE_MOD = _load_script_module('daily_finalize_for_test', 'finalize-run.py')
+_IN_PROCESS_MAINS = {
+    'finalize-run.py': _FINALIZE_MOD.main,
+    'daily-update-resume.py': _FINALIZE_MOD.resume.main,
+}
+
 
 def put(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_script(name, *args):
+def run_script_subprocess(name, *args):
     result = subprocess.run([sys.executable, '-B', str(SCRIPTS / name), *map(str, args)],
                             capture_output=True, text=True, encoding='utf-8', timeout=60)
     return result, json.loads(result.stdout) if result.stdout else None
+
+
+def run_script(name, *args):
+    entry = _IN_PROCESS_MAINS.get(name)
+    if entry is None:
+        return run_script_subprocess(name, *args)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        try:
+            code = entry([str(a) for a in args])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+    out = stdout.getvalue()
+    err = stderr.getvalue()
+    result = types.SimpleNamespace(returncode=code, stdout=out, stderr=err)
+    return result, json.loads(out) if out else None
 
 
 class FinalizeTests(unittest.TestCase):
@@ -578,6 +615,23 @@ class FinalizeTests(unittest.TestCase):
         winner = outcomes[0]['published_run_id']
         self.assertEqual(outcomes[1]['published_run_id'], winner)
         self.assertEqual(self.latest.read_bytes(), (self.collection / winner / 'RESULT.md').read_bytes())
+
+    def test_cli_subprocess_entrypoint_indexes_publishes_and_refuses(self):
+        good = self.receipt('cli-good')
+        idx_res, idx_val = run_script_subprocess(
+            'daily-update-resume.py', 'index', '--run-directory', good, '--index-path', good / 'resume-index.json')
+        self.assertEqual(idx_res.returncode, 0, idx_res.stdout + idx_res.stderr)
+        self.assertTrue(idx_val['ok'])
+        pub_res, pub_val = run_script_subprocess('finalize-run.py', *self.finalize_args(good))
+        self.assertEqual(pub_res.returncode, 0, pub_res.stdout + pub_res.stderr)
+        self.assertEqual(pub_val['status'], 'published')
+        bad = self.receipt('cli-bad', include_office=False)
+        bad_idx, _ = run_script_subprocess(
+            'daily-update-resume.py', 'index', '--run-directory', bad, '--index-path', bad / 'resume-index.json')
+        self.assertEqual(bad_idx.returncode, 0, bad_idx.stdout + bad_idx.stderr)
+        ref_res, ref_val = run_script_subprocess('finalize-run.py', *self.finalize_args(bad))
+        self.assertEqual(ref_res.returncode, 2, ref_res.stdout + ref_res.stderr)
+        self.assertEqual(ref_val['reason'], 'office-inventory-required')
 
 
     def test_office_v2rayn_rules_sync_is_required_and_verified(self):

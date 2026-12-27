@@ -195,30 +195,13 @@ function Read-DecisionSection([string]$Root) {
     $resultFile = Assert-EvidencePath $resultFile
     $projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $reader = Join-Path $projectRoot 'managed/host-diagnostics/Read-BoundedProjection.ps1'
-    $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = (Join-Path $PSHOME 'pwsh.exe')
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = $utf8
-    $start.StandardErrorEncoding = $utf8
-    foreach ($arg in @('-NoProfile','-NonInteractive','-File',$reader,'-LiteralPath',$resultFile,
-        '-MarkdownSection','需要用户裁决','-MaxRows','6','-MaxValueChars','350','-MaxTotalBytes','2500')) {
-        [void]$start.ArgumentList.Add($arg)
-    }
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $start
-    try {
-        if (-not $process.Start()) { throw 'Projection did not start.' }
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(15000)) { $process.Kill($true); throw 'Projection timeout.' }
-        $stdout = $stdoutTask.GetAwaiter().GetResult()
-        [void]$stderrTask.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'decision-section-projection-failed' }
-        return ($stdout | ConvertFrom-Json -AsHashtable)
-    } finally { $process.Dispose() }
+    $global:LASTEXITCODE = 0
+    $rawLines = @(& $reader -LiteralPath $resultFile -MarkdownSection '需要用户裁决' -MaxRows 6 -MaxValueChars 350 -MaxTotalBytes 2500)
+    $readerExit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+    $global:LASTEXITCODE = 0
+    if ($readerExit -ne 0) { throw 'decision-section-projection-failed' }
+    $stdout = ($rawLines | ForEach-Object { [string]$_ }) -join "`n"
+    return ($stdout | ConvertFrom-Json -AsHashtable)
 }
 
 try {

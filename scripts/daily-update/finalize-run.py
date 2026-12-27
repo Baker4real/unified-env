@@ -550,14 +550,14 @@ def publish(args):
         return dict(result, status='published', published_run_id=run.root.name)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'Use a finalized checkpoint with finalize_schema_version=1 and an actual timezone-aware completed_at '
         'on the current Asia/Taipei day. Use the existing resume index with its explicitly recorded previous run.'))
     parser.add_argument('--run-directory', required=True, help=f'Current {COLLECTION} run directory')
     parser.add_argument('--index-path', required=True, help='Absolute path to the verified resume index in this run')
     parser.add_argument('--legacy-latest-run-directory', help='Explicit existing publishing run for an unmanaged LATEST')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         print(json.dumps(publish(args), ensure_ascii=False))
         return 0

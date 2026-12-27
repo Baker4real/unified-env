@@ -161,6 +161,23 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(value['status'], 'invalid-index-or-receipt')
         self.assertEqual(value['reason'], 'receipt-validation-failed:decision-section-projection-failed')
 
+    def test_python_reader_matches_powershell_reader_contract(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('daily_resume_parity', CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        py_out = mod.read_receipts(self.root / 'current', self.root / 'previous', 6000)
+        ps_proc = subprocess.run([
+            shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+            str(ROOT / 'scripts/daily-update/Read-DailyUpdateEvidence.ps1'),
+            '-RunDirectory', str(self.root / 'current'),
+            '-PreviousRunDirectory', str(self.root / 'previous'),
+            '-MaxTotalBytes', '6000',
+        ], capture_output=True, text=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(ps_proc.returncode, 0, ps_proc.stdout + ps_proc.stderr)
+        ps_out = json.loads(ps_proc.stdout)
+        self.assertEqual(py_out, ps_out)
+
 
 if __name__ == '__main__':
     unittest.main()
