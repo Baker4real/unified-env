@@ -1709,6 +1709,78 @@ class AntigravityTranscriptTests(unittest.TestCase):
         self.assertEqual(audited.returncode, 0, audited.stderr)
         self.assertIn("L2 run_command: exit_code=1 [rg -n '^#+ ' doc.md]", audited.stdout)
 
+    def test_audit_detects_antigravity_nonzero_with_duration_and_truncation_headers(self):
+        trunc = (
+            "The tool's output was truncated due to being too long. "
+            "You can find the full output in a file at file:///C:/tmp/output.txt.\n\n"
+            "Here is a preview with the middle of the output truncated:\n"
+        )
+        records = [
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": "2026-12-27T02:50:00Z", "content": "run checks"},
+            {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": "2026-12-27T02:50:01Z",
+             "tool_calls": [
+                 {"name": "run_command", "args": {"CommandLine": json.dumps("pwsh bg-fail-duration.ps1")}},
+                 {"name": "run_command", "args": {"CommandLine": json.dumps("pwsh bg-fail-trunc.ps1")}},
+                 {"name": "run_command", "args": {"CommandLine": json.dumps("pwsh bg-ok-body-fake.ps1")}},
+                 {"name": "run_command", "args": {"CommandLine": json.dumps("pwsh sync-fail-trunc.ps1")}},
+                 {"name": "run_command", "args": {"CommandLine": json.dumps("pwsh sync-ok-trunc-fake.ps1")}},
+             ]},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+             "created_at": "2026-12-27T02:50:02Z",
+             "content": "Created At: 2026-12-27T10:50:02+08:00\nTool is running as a background task with task id: conv-9/task-1"},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+             "created_at": "2026-12-27T02:50:03Z",
+             "content": "Created At: 2026-12-27T10:50:03+08:00\nTool is running as a background task with task id: conv-9/task-2"},
+            {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+             "created_at": "2026-12-27T02:50:04Z",
+             "content": "Created At: 2026-12-27T10:50:04+08:00\nTool is running as a background task with task id: conv-9/task-3"},
+            {"step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-12-27T02:50:05Z",
+             "content": (
+                 "Created At: 2026-12-27T10:50:05+08:00\n"
+                 "Completed At: 2026-12-27T10:50:06+08:00\n"
+                 + trunc
+                 + "Command exited with code 1.\n\nCommand output:\nfailed\n"
+             )},
+            {"step_index": 6, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": "2026-12-27T02:50:07Z",
+             "content": (
+                 "Created At: 2026-12-27T10:50:07+08:00\n"
+                 "Completed At: 2026-12-27T10:50:08+08:00\n"
+                 + trunc
+                 + "Command exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n"
+             )},
+            {"step_index": 7, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+             "created_at": "2026-12-27T02:50:50Z",
+             "content": '<SYSTEM_MESSAGE>\n[Message] content=Task id "conv-9/task-1" finished with result:\nDuration: 45s\nCommand exited with code 1.\n\nCommand output:\nfail\n</SYSTEM_MESSAGE>'},
+            {"step_index": 8, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+             "created_at": "2026-12-27T02:51:10Z",
+             "content": '<SYSTEM_MESSAGE>\n[Message] content=Task id "conv-9/task-2" finished with result:\n' + trunc + 'Duration: 2m37s\nCommand exited with code 2.\n\nCommand output:\nfail2\n</SYSTEM_MESSAGE>'},
+            {"step_index": 9, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+             "created_at": "2026-12-27T02:51:20Z",
+             "content": '<SYSTEM_MESSAGE>\n[Message] content=Task id "conv-9/task-3" finished with result:\nDuration: 12s\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>'},
+        ]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            path = Path(directory) / "transcript.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+            audited = run("audit", str(path))
+            expected = run("audit", str(path), "--expected-exit", "8:1")
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn("failed background job notices: 2", audited.stdout)
+        self.assertIn("L8 system_message: background task conv-9/task-1 exit_code=1", audited.stdout)
+        self.assertIn("L9 system_message: background task conv-9/task-2 exit_code=2", audited.stdout)
+        self.assertIn("nonzero exits requiring review: 3", audited.stdout)
+        self.assertIn("L6 run_command: exit_code=1 [pwsh sync-fail-trunc.ps1]", audited.stdout)
+        self.assertIn("L3 run_command: background task conv-9/task-1 -> L8 exit_code=1", audited.stdout)
+        self.assertIn("L4 run_command: background task conv-9/task-2 -> L9 exit_code=2", audited.stdout)
+        self.assertIn("L5 run_command: background task conv-9/task-3 -> L10 exit_code=0", audited.stdout)
+        self.assertNotIn("conv-9/task-3 exit_code=", audited.stdout)
+        self.assertNotIn("sync-ok-trunc-fake.ps1", audited.stdout)
+        self.assertIn("expected nonzero exits (operator annotations): 1", expected.stdout)
+        self.assertIn("nonzero exits requiring review: 2", expected.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

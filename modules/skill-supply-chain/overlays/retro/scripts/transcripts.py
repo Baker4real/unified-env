@@ -812,14 +812,27 @@ AG_TIMING = re.compile(
     r'\A(?:Created At: ([^\r\n]+)\r?\n(?:Completed At: ([^\r\n]+)\r?\n)?)+')
 AG_SINGLE_TIMING = re.compile(
     r'Created At: [^\r\n]+\r?\n(?:Completed At: [^\r\n]+\r?\n)?')
+AG_TRUNCATION_HEADER = (
+    r"(?:The tool's output was truncated due to being too long\.[^\r\n]*\r?\n"
+    r"(?:\r?\n)?Here is a preview[^\r\n]*:\r?\n)?"
+)
+AG_DURATION_HEADER = r"(?:Duration: [^\r\n]+\r?\n)?"
 AG_COMMAND_EXIT = re.compile(
-    r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Command exited with code (-?\d+)\.')
+    r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*'
+    + AG_TRUNCATION_HEADER
+    + AG_DURATION_HEADER
+    + r'Command exited with code (-?\d+)\.'
+)
 AG_TASK_LAUNCH = re.compile(
     r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Tool is running as a background task with task id: ([^\r\n]+)')
 AG_TASK_CANCEL = re.compile(
     r'\A(?:(?:Created|Completed) At: [^\r\n]+\r?\n)*Task "([^"]+)" cancelled\.')
 AG_TASK_FINISH = re.compile(
-    r'Task id "([^"]+)" (?:(finished) with result:\r?\n(?:Command exited with code (-?\d+)\.)?|(was canceled) with result:)')
+    r'Task id "([^"]+)" (?:(finished) with result:\r?\n'
+    + AG_TRUNCATION_HEADER
+    + AG_DURATION_HEADER
+    + r'(?:Command exited with code (-?\d+)\.)?|(was canceled) with result:)'
+)
 
 
 def is_antigravity_record(record):
@@ -1585,6 +1598,7 @@ def cmd_audit(args):
                         resolved.extend(f"{old} -> {terminal}" for old in active_pending.pop(("ag-task", task_id), []))
                         if code not in (None, 0):
                             row = f"L{number} system_message: background task {task_id} exit_code={code}"
+                            notice_errors.append(row)
                             if (number, code) in expectations:
                                 expected.append(row)
                                 used_expectations.add((number, code))
