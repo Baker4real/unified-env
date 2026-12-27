@@ -44,6 +44,32 @@ def ledger_bytes(data: dict) -> bytes:
 
 
 class CommitExactFilesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+        cls._template_dir = tempfile.TemporaryDirectory(prefix="commit-exact-files-tpl-", dir=TEMP_PARENT)
+        cls._template_repo = Path(cls._template_dir.name) / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(cls._template_repo)], check=True)
+        for key, value in (
+            ("user.name", "Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+            ("core.hooksPath", "__HOOKS_PATH__"),
+        ):
+            subprocess.run(["git", "-C", str(cls._template_repo), "config", key, value], capture_output=True, check=True)
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (cls._template_repo / name).write_bytes(f"{name[0]}1\n".encode())
+        subprocess.run(["git", "-C", str(cls._template_repo), "add", "-A"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(cls._template_repo), "commit", "-q", "-m", "base"], capture_output=True, check=True)
+        cls._template_base = subprocess.run(
+            ["git", "-C", str(cls._template_repo), "rev-parse", "HEAD"], capture_output=True, check=True
+        ).stdout.decode("utf-8").strip()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._template_dir.cleanup()
+
     def setUp(self) -> None:
         TEMP_PARENT.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(prefix="commit-exact-files-test-", dir=TEMP_PARENT)
@@ -52,20 +78,10 @@ class CommitExactFilesTests(unittest.TestCase):
         self.repo = self.temp / "repo"
         self.hooks = self.temp / "hooks"
         self.hooks.mkdir()
-        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
-        for key, value in (
-            ("user.name", "Test"),
-            ("user.email", "test@example.invalid"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("core.hooksPath", self.hooks.as_posix()),
-        ):
-            self.git("config", key, value)
-        for name in ("a.txt", "b.txt", "c.txt"):
-            self.write(name, f"{name[0]}1\n".encode())
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "base")
-        self.base = self.head()
+        shutil.copytree(self._template_repo, self.repo)
+        cfg = self.repo / ".git" / "config"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace("__HOOKS_PATH__", self.hooks.as_posix()), encoding="utf-8")
+        self.base = self._template_base
         self.message = self.temp / "message.txt"
         self.message.write_bytes(b"exact commit\n")
 
@@ -957,5 +973,74 @@ class CommitExactFilesTests(unittest.TestCase):
         self.assertEqual(processes[0], processes[1], f"git 进程数随文件数增长：{processes}")
 
 
+def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:
+    ids: list[str] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith("__main__."):
+                test_id = test_id[len("__main__."):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest() -> None:
+    import concurrent.futures
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    requested = os.environ.get("CODEX_UNITTEST_WORKERS", "").strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+    shards = [test_ids[i::workers] for i in range(workers)]
+    env = dict(os.environ)
+    env["CODEX_TEST_PARALLEL_WORKER"] = "1"
+    started = time.monotonic()
+
+    def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve()), *shard],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or "") + (completed.stderr or "")
+        match = re.search(r"^Ran (\d+) tests? in ", combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f"--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n")
+            sys.stderr.write(combined)
+            if not combined.endswith("\n"):
+                sys.stderr.write("\n")
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f"FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n")
+        raise SystemExit(1)
+    sys.stderr.write("." * ran_total + "\n")
+    sys.stderr.write("-" * 70 + "\n")
+    sys.stderr.write(f"Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get("CODEX_TEST_PARALLEL_WORKER") != "1":
+        _run_parallel_unittest()
+    else:
+        unittest.main()

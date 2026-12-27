@@ -132,7 +132,7 @@ function listManifestTests(...args) {
   return result.stdout.trim().split(/\r?\n/);
 }
 
-const { HOST_BOUND_TESTS, buildTestPlan } = require(MANIFEST_RUNNER_PATH);
+const { HOST_BOUND_TESTS, buildTestPlan, orderParallelTests } = require(MANIFEST_RUNNER_PATH);
 for (const kind of ['python', 'node']) {
   assert.deepEqual(
     listManifestTests('--kind', kind).sort(),
@@ -140,6 +140,16 @@ for (const kind of ['python', 'node']) {
     `manifest runner must list every ${kind} fixture test`,
   );
 }
+
+const onlyHeavy = listManifestTests('--only', 'Test-SkillCandidateStaging\\.py$|Test-CommitExactFiles\\.py$');
+const skipHeavy = listManifestTests('--skip', 'Test-SkillCandidateStaging\\.py$|Test-CommitExactFiles\\.py$');
+assert.equal(onlyHeavy.length, 2, '--only must select exact matching manifest tests');
+assert.equal(onlyHeavy.length + skipHeavy.length, listManifestTests().length, '--only and --skip must partition manifest tests');
+const orderedSample = orderParallelTests([
+  { kind: 'python', testPath: 'tests/Test-DailyPreflightSummary.py' },
+  { kind: 'python', testPath: 'tests/Test-SkillCandidateStaging.py' },
+]);
+assert.equal(orderedSample[0].testPath, 'tests/Test-SkillCandidateStaging.py', 'orderParallelTests must schedule heavy suites first');
 
 const ciList = runManifestRunner(['--list', '--exclude-host-bound'], { GITHUB_ACTIONS: 'true' });
 assert.equal(ciList.status, 0, String(ciList.stderr || ciList.stdout));

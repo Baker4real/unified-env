@@ -8,6 +8,25 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const MODULE_MANIFEST_PATH = path.join(PROJECT_ROOT, 'modules', 'manifest.json');
 const PYTHON_EXECUTABLE = process.env.PYTHON_PATH || 'python';
 const TEST_KINDS = Object.freeze(['python', 'node']);
+// Dispatch heaviest suites first in parallel mode so long suites do not sit at the tail leaving workers idle.
+const HEAVY_TEST_PRIORITY = Object.freeze([
+  'tests/Test-SkillCandidateStaging.py',
+  'modules/skill-supply-chain/tests/Test-CommitExactFiles.py',
+  'modules/skill-supply-chain/tests/Test-SkillInstallGuarded.py',
+  'modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemRepair.py',
+  'modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemOverlay.py',
+  'modules/skill-supply-chain/tests/Test-SystemProvenanceRepairPrepare.py',
+  'tests/Test-CodexStatePolicy.py',
+  'tests/Test-RetroTranscriptAudit.py',
+  'tests/Test-DailyUpdateStep.py',
+  'modules/skill-supply-chain/tests/Test-ExactSnapshot.py',
+  'tests/Test-DailyUpdateRuntime.py',
+  'tests/Test-DailyUpdateFinalize.py',
+  'tests/Test-DailyUpdateEvidence.py',
+  'tests/Test-ElevatedUpdateContract.py',
+  'tests/Test-CiFixtureShards.py',
+  'tests/Test-DailyUpdateResume.py',
+]);
 // Fixture tests that build temporary fixtures but launch a host script kept outside this repository,
 // which CI runners do not have. They keep running locally; --exclude-host-bound reports each one with
 // its reason instead of running it. Tests that read live host state belong in the host-live profile.
@@ -54,6 +73,8 @@ function buildTestPlan(manifest, {
   kinds = TEST_KINDS,
   excludeHostBound = false,
   hostBoundTests = HOST_BOUND_TESTS,
+  onlyPattern = null,
+  skipPattern = null,
 } = {}) {
   const stale = findStaleHostBoundTests(manifest, hostBoundTests);
   if (stale.length > 0) {
@@ -64,10 +85,14 @@ function buildTestPlan(manifest, {
   if (moduleId && !owners[0].tests?.[profileName]) {
     throw new Error(`Unknown test profile for ${moduleId}: ${profileName}`);
   }
+  const only = onlyPattern ? new RegExp(onlyPattern, 'i') : null;
+  const skip = skipPattern ? new RegExp(skipPattern, 'i') : null;
   const plan = { run: [], hostBound: [] };
   for (const kind of kinds) {
     for (const owner of owners) {
       for (const testPath of owner.tests?.[profileName]?.[kind] ?? []) {
+        if (only && !only.test(testPath)) continue;
+        if (skip && skip.test(testPath)) continue;
         const reason = hostBoundTests[testPath];
         if (excludeHostBound && reason) {
           plan.hostBound.push({ kind, testPath, reason });
@@ -77,7 +102,18 @@ function buildTestPlan(manifest, {
       }
     }
   }
+  if ((only || skip) && plan.run.length === 0 && plan.hostBound.length === 0) {
+    throw new Error('No tests selected by the given --only/--skip filters');
+  }
   return plan;
+}
+
+function orderParallelTests(tests) {
+  const rank = new Map(HEAVY_TEST_PRIORITY.map((testPath, idx) => [testPath, idx]));
+  return tests
+    .map((test, idx) => ({ test, idx, priority: rank.has(test.testPath) ? rank.get(test.testPath) : HEAVY_TEST_PRIORITY.length }))
+    .sort((left, right) => (left.priority - right.priority) || (left.idx - right.idx))
+    .map(({ test }) => test);
 }
 
 function escapeWorkflowCommandData(text) {
@@ -196,6 +232,8 @@ function parseArguments(args) {
     kinds: TEST_KINDS,
     excludeHostBound: false,
     jobs: 1,
+    only: null,
+    skip: null,
   };
   let profileWasSet = false;
   let kindWasSet = false;
@@ -219,6 +257,19 @@ function parseArguments(args) {
       }
       options.jobs = Number(args[index]);
       jobsWasSet = true;
+    } else if (argument === '--only' || argument === '--skip') {
+      index += 1;
+      if (index >= args.length || args[index].startsWith('--')) {
+        throw new Error(`${argument} requires a path regex`);
+      }
+      const key = argument === '--only' ? 'only' : 'skip';
+      if (options[key]) throw new Error(`${argument} may only be specified once`);
+      try {
+        new RegExp(args[index], 'i');
+      } catch {
+        throw new Error(`${argument} received an invalid regex: ${args[index]}`);
+      }
+      options[key] = args[index];
     } else if (argument === '--kind') {
       index += 1;
       if (index >= args.length || args[index].startsWith('--')) {
@@ -246,7 +297,7 @@ function parseArguments(args) {
       options.profile = args[index];
       profileWasSet = true;
     } else {
-      throw new Error('Usage: node scripts/Run-ManifestTests.cjs [--list] [--exclude-host-bound] [--jobs <n>] [--kind <python|node>] [--module <id> [--profile <name>]]');
+      throw new Error('Usage: node scripts/Run-ManifestTests.cjs [--list] [--exclude-host-bound] [--jobs <n>] [--only <regex>] [--skip <regex>] [--kind <python|node>] [--module <id> [--profile <name>]]');
     }
   }
   if (profileWasSet && !options.module) {
@@ -273,6 +324,8 @@ async function main(args) {
     profileName: options.profile,
     kinds: options.kinds,
     excludeHostBound: options.excludeHostBound,
+    onlyPattern: options.only,
+    skipPattern: options.skip,
   });
   if (options.list) {
     for (const test of plan.run) console.log(test.testPath);
@@ -289,7 +342,7 @@ async function main(args) {
     }
   } else {
     const serialTests = plan.run.filter((test) => test.testPath === 'tests/Test-ModuleBoundaries.cjs');
-    const parallelTests = plan.run.filter((test) => test.testPath !== 'tests/Test-ModuleBoundaries.cjs');
+    const parallelTests = orderParallelTests(plan.run.filter((test) => test.testPath !== 'tests/Test-ModuleBoundaries.cjs'));
     for (const test of serialTests) {
       const status = run(test, pythonExecutable);
       if (status !== 0) failures.push({ ...test, status });
@@ -310,7 +363,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  HEAVY_TEST_PRIORITY,
   HOST_BOUND_TESTS,
   buildTestPlan,
   findStaleHostBoundTests,
+  orderParallelTests,
 };

@@ -906,13 +906,13 @@ class Parser(argparse.ArgumentParser):
         raise StageError('invalid-arguments')
 
 
-def main():
+def main(argv=None):
     parser = Parser(description=__doc__)
     parser.add_argument('action', choices=('stage', 'verify'))
     parser.add_argument('--config', required=True, help='Absolute path to a same-run one-skill JSON config')
     parser.add_argument('--reviewed-candidate', help='Check a separate same-run review copy against the pinned upstream tree')
     try:
-        args = parser.parse_args()
+        args = parser.parse_args(argv)
         result = stage_or_verify(args.action, args.config, args.reviewed_candidate)
         code = 0
     except StageError as exc:

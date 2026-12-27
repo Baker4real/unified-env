@@ -1,20 +1,70 @@
 """Exercise the one-skill staging CLI using only disposable local Git repositories."""
 from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/daily-update/stage-skill-candidates.py'
+_SCRIPT_DIR = str(SCRIPT.parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+_STAGE_SPEC = importlib.util.spec_from_file_location('stage_skill_candidates_for_test', SCRIPT)
+_STAGE_MOD = importlib.util.module_from_spec(_STAGE_SPEC)
+_STAGE_SPEC.loader.exec_module(_STAGE_MOD)
 EVIDENCE_ROOT = Path('D:/agents/run-evidence')
 BASE_SKILL = b'# Sample\nupstream: old\none\ntwo\nthree\nfour\nlocal: old\n'
 SOURCE = b'\xef\xbb\xbf# Source\r\n\r\nOriginal record.\r\n'
 
 
 class SkillCandidateStagingTests(unittest.TestCase):
+    @classmethod
+    def _git_at(cls, repo, *args, input=None):
+        return subprocess.run([
+            'git', '-C', str(repo), '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false',
+            '-c', 'core.hooksPath=NUL', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+            *args,
+        ], input=input, check=True, capture_output=True, timeout=30).stdout
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
+        cls._template_temp = tempfile.TemporaryDirectory(dir=EVIDENCE_ROOT, prefix='skill-staging-template-')
+        template_root = Path(cls._template_temp.name)
+        cls._empty_repo_template = template_root / 'empty-repo'
+        cls._empty_repo_template.mkdir()
+        cls._git_at(cls._empty_repo_template, 'init', '--quiet')
+
+        cls._simple_repo_template = template_root / 'simple-repo'
+        shutil.copytree(cls._empty_repo_template, cls._simple_repo_template)
+        skill_file = cls._simple_repo_template / 'pack' / '中文 skill' / 'SKILL.md'
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        skill_file.write_bytes(BASE_SKILL)
+        cls._git_at(cls._simple_repo_template, 'add', '--all')
+        cls._git_at(cls._simple_repo_template, 'commit', '--quiet', '-m', 'Fixture')
+        cls._simple_old = cls._git_at(cls._simple_repo_template, 'rev-parse', 'HEAD').decode('ascii').strip()
+        skill_file.write_bytes(BASE_SKILL.replace(b'upstream: old', b'upstream: new'))
+        cls._git_at(cls._simple_repo_template, 'add', '--all')
+        cls._git_at(cls._simple_repo_template, 'commit', '--quiet', '-m', 'Fixture')
+        cls._simple_new = cls._git_at(cls._simple_repo_template, 'rev-parse', 'HEAD').decode('ascii').strip()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._template_temp.cleanup()
+        super().tearDownClass()
+
     def setUp(self):
         EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(dir=EVIDENCE_ROOT, prefix='skill-staging-fixture-')
@@ -25,8 +75,7 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.active = self.root / 'active'
         self.active.mkdir()
         self.repo = self.root / 'local upstream'
-        self.repo.mkdir()
-        self.git('init', '--quiet')
+        shutil.copytree(self._empty_repo_template, self.repo)
         self.upstream = self.repo / 'pack' / '中文 skill'
         self.old_path = 'pack/中文 skill'
         self.local = self.active / 'sample'
@@ -56,18 +105,34 @@ class SkillCandidateStagingTests(unittest.TestCase):
         path.write_text(json.dumps(value), encoding='utf-8')
         return path
 
-    def invoke(self, config, action='stage', *extra):
+    def invoke_subprocess(self, config, action='stage', *extra):
         return subprocess.run([sys.executable, '-B', str(SCRIPT), action, '--config', str(config), *extra],
                               capture_output=True, timeout=40)
 
+    def invoke(self, config, action='stage', *extra):
+        if threading.current_thread() is not threading.main_thread():
+            return self.invoke_subprocess(config, action, *extra)
+        raw_buf = io.BytesIO()
+        err_buf = io.StringIO()
+        fake_stdout = types.SimpleNamespace(buffer=raw_buf)
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+        try:
+            sys.stdout = fake_stdout
+            sys.stderr = err_buf
+            code = _STAGE_MOD.main([action, '--config', str(config), *[str(x) for x in extra]])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+        finally:
+            sys.stdout = old_stdout
+            sys.stderr = old_stderr
+        return types.SimpleNamespace(returncode=code, stdout=raw_buf.getvalue(), stderr=err_buf.getvalue().encode('utf-8'))
+
     def simple_update(self):
-        self.put(self.upstream, 'SKILL.md', BASE_SKILL)
-        old = self.commit()
-        self.put(self.upstream, 'SKILL.md', BASE_SKILL.replace(b'upstream: old', b'upstream: new'))
-        new = self.commit()
+        shutil.rmtree(self.repo)
+        shutil.copytree(self._simple_repo_template, self.repo)
         self.put(self.local, 'SKILL.md', BASE_SKILL)
         self.put(self.local, 'SOURCE.md', SOURCE)
-        return old, new
+        return self._simple_old, self._simple_new
 
     def ready(self, config, status='staged', action='stage'):
         completed = self.invoke(config, action)
@@ -907,5 +972,70 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.assertEqual((scope / 'receipt.json').read_bytes(), b'{')
 
 
+def _collect_test_ids(suite):
+    ids = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith('__main__.'):
+                test_id = test_id[len('__main__.'):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest():
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    requested = os.environ.get('CODEX_UNITTEST_WORKERS', '').strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+    shards = [test_ids[i::workers] for i in range(workers)]
+    env = dict(os.environ)
+    env['CODEX_TEST_PARALLEL_WORKER'] = '1'
+    started = time.monotonic()
+
+    def run_shard(shard):
+        return subprocess.run(
+            [sys.executable, '-B', str(Path(__file__).resolve()), *shard],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or '') + (completed.stderr or '')
+        match = re.search(r'^Ran (\d+) tests? in ', combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f'--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n')
+            sys.stderr.write(combined)
+            if not combined.endswith('\n'):
+                sys.stderr.write('\n')
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f'FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n')
+        raise SystemExit(1)
+    sys.stderr.write('.' * ran_total + '\n')
+    sys.stderr.write('-' * 70 + '\n')
+    sys.stderr.write(f'Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n')
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get('CODEX_TEST_PARALLEL_WORKER') != '1':
+        _run_parallel_unittest()
+    else:
+        unittest.main()
