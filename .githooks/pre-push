@@ -1,6 +1,6 @@
 #!/bin/sh
 # 推送更新 main 时查 main 上最近一次跑完的 CI，没通过就在推送输出里提醒并给出 run 链接；只提醒，不拦推送。
-# 本仓库存在模块清单与 CI 工作流时，推送前本地快检 HEAD 边界（< 0.5s），且在触及 CI 分片/清单时校验分片覆盖。
+# 本仓库存在模块清单与 CI 工作流时，推送前本地快检 HEAD 边界（< 0.5s），按改动文件执行受影响快检（语法/分片/受影响测试，数秒内阻断低级红灯）。
 # 新克隆先运行 git config core.hooksPath .githooks。
 node "$(dirname "$0")/../scripts/Warn-RedMainCi.cjs" "$@"
 
@@ -11,15 +11,79 @@ if [ -n "$REPO_TOP" ] && [ -f "$REPO_TOP/modules/manifest.json" ] && [ -f "$REPO
     exit 1
   }
   BASE_REF="$(git rev-parse --verify '@{u}' 2>/dev/null || git rev-parse --verify HEAD~1 2>/dev/null || true)"
-  if [ -n "$BASE_REF" ] && git diff --name-only "$BASE_REF..HEAD" -- 2>/dev/null | grep -qE '^(\.github/workflows/ci\.yml$|modules/manifest\.json$|scripts/Run-PowerShellTests\.cjs$|tests/Test-CiFixtureShards\.py$)'; then
+  if [ -n "$BASE_REF" ]; then
+    CHANGED="$(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$BASE_REF..HEAD" -- 2>/dev/null || true)"
     PY_BIN="python"
     if [ -x "D:/Codex/tools/python315-official/python.exe" ]; then
       PY_BIN="D:/Codex/tools/python315-official/python.exe"
     fi
-    SHARD_ERR="$("$PY_BIN" -B "$REPO_TOP/tests/Test-CiFixtureShards.py" 2>&1)" || {
-      printf '%s\n' "$SHARD_ERR" >&2
-      exit 1
+    if printf '%s\n' "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml$|modules/manifest\.json$|scripts/Run-(PowerShell|Manifest)Tests\.cjs$|tests/Test-CiFixtureShards\.py$)'; then
+      SHARD_ERR="$("$PY_BIN" -B "$REPO_TOP/tests/Test-CiFixtureShards.py" 2>&1)" || {
+        printf '%s\n' "$SHARD_ERR" >&2
+        exit 1
+      }
+    fi
+    if printf '%s\n' "$CHANGED" | grep -qE '^(scripts/Run-PowerShellTests\.cjs$|tests/Test-RunPowerShellTests\.ps1$)'; then
+      pwsh -NoProfile -NonInteractive -File "$REPO_TOP/tests/Test-RunPowerShellTests.ps1" >/dev/null || exit 1
+    fi
+    if printf '%s\n' "$CHANGED" | grep -qE '^(scripts/Run-ManifestTests\.cjs$|scripts/Validate-ModuleBoundaries\.cjs$|tests/Test-ModuleBoundaries\.cjs$)'; then
+      node "$REPO_TOP/tests/Test-ModuleBoundaries.cjs" >/dev/null || exit 1
+    fi
+    # 对 HEAD 中改动的 Python / JS / PowerShell 文件做单进程批量语法门禁（读 HEAD 字节，不受共享工作树其他会话未提交改动影响）。
+    PY_FILES="$(printf '%s\n' "$CHANGED" | grep -E '\.py$' || true)"
+    if [ -n "$PY_FILES" ]; then
+      printf '%s\n' "$PY_FILES" | "$PY_BIN" -B -c '
+import ast, subprocess, sys
+top = sys.argv[1]
+for line in sys.stdin:
+    rel = line.strip()
+    if not rel:
+        continue
+    raw = subprocess.check_output(["git", "-C", top, "show", f"HEAD:{rel}"])
+    ast.parse(raw.decode("utf-8"), filename=rel)
+' "$REPO_TOP" || exit 1
+    fi
+    JS_FILES="$(printf '%s\n' "$CHANGED" | grep -E '\.(cjs|mjs)$' || true)"
+    if [ -n "$JS_FILES" ]; then
+      printf '%s\n' "$JS_FILES" | node -e '
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const top = process.argv[1];
+const files = fs.readFileSync(0, "utf8").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prepush-js-"));
+try {
+  for (let i = 0; i < files.length; i += 1) {
+    const rel = files[i];
+    const ext = path.extname(rel);
+    const tmpFile = path.join(tmpDir, `${i}${ext}`);
+    fs.writeFileSync(tmpFile, execFileSync("git", ["-C", top, "show", `HEAD:${rel}`], { maxBuffer: 64 * 1024 * 1024 }));
+    execFileSync(process.execPath, ["--check", tmpFile], { stdio: "inherit" });
+  }
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+' "$REPO_TOP" || exit 1
+    fi
+    PS_FILES="$(printf '%s\n' "$CHANGED" | grep -E '\.(ps1|psm1)$' || true)"
+    if [ -n "$PS_FILES" ]; then
+      printf '%s\n' "$PS_FILES" | pwsh -NoProfile -NonInteractive -Command '
+param([string]$RepoTop)
+$ErrorActionPreference = "Stop"
+$paths = @([Console]::In.ReadToEnd() -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+foreach ($rel in $paths) {
+    $raw = (& git -C $RepoTop show "HEAD:$rel") -join "`n"
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    $tokens = $null; $errs = $null
+    [void][Management.Automation.Language.Parser]::ParseInput($raw, [ref]$tokens, [ref]$errs)
+    if ($errs.Count -gt 0) {
+        [Console]::Error.WriteLine("PowerShell syntax error in HEAD:$rel`: $($errs[0].Message) (line $($errs[0].Extent.StartLineNumber))")
+        exit 1
     }
+}
+' -args "$REPO_TOP" || exit 1
+    fi
   fi
 fi
 exit 0

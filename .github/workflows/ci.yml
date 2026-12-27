@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Classify changed paths and reject UTF-8 BOM
         id: classify
@@ -134,7 +135,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.19.0'
+          node-version: '24'
 
       - uses: actions/setup-python@v6
         if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared' || matrix.profile == 'diagnostics'
@@ -170,10 +171,8 @@ jobs:
           $managedPythonRoot = 'D:\Codex\tools\python315-official'
           $managedToolsRoot = Split-Path -Parent $managedPythonRoot
           New-Item -ItemType Directory -Path $managedToolsRoot -Force | Out-Null
-          New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
-          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          if (Test-Path -LiteralPath $managedPythonRoot) { Remove-Item -LiteralPath $managedPythonRoot -Force }
+          New-Item -ItemType Junction -Path $managedPythonRoot -Target $env:pythonLocation | Out-Null
 
           $managedPython = Join-Path $managedPythonRoot 'python.exe'
           & $managedPython -I -c 'import yaml; assert callable(yaml.safe_load)'
@@ -190,21 +189,30 @@ jobs:
           $selection = @()
           if ($env:FIXTURE_ONLY) { $selection += '--only', $env:FIXTURE_ONLY }
           if ($env:FIXTURE_SKIP) { $selection += '--skip', $env:FIXTURE_SKIP }
-          node .\scripts\Run-PowerShellTests.cjs --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
+          node .\scripts\Run-PowerShellTests.cjs --jobs 4 --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
   python-node-fixtures:
-    name: Python and Node fixtures
-    needs: changes
+    name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Python and Node fixtures (heavy git)
+            only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
+            jobs: 1
+          - name: Python and Node fixtures (rest)
+            skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
+            jobs: 4
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.19.0'
+          node-version: '24'
 
       - uses: actions/setup-python@v6
         with:
@@ -235,20 +243,18 @@ jobs:
           if ($pipExit -ne 0) { exit $pipExit }
 
           $managedPythonRoot = 'D:\Codex\tools\python315-official'
-          New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
-          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          New-Item -ItemType Directory -Path (Split-Path -Parent $managedPythonRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $managedPythonRoot) { Remove-Item -LiteralPath $managedPythonRoot -Force }
+          New-Item -ItemType Junction -Path $managedPythonRoot -Target $env:pythonLocation | Out-Null
           & (Join-Path $managedPythonRoot 'python.exe') -I -c 'import yaml; assert callable(yaml.safe_load)'
           $probeExit = $LASTEXITCODE
           if ($probeExit -ne 0) { exit $probeExit }
 
           # Tests launch this pwsh path to create junctions and run the overlay deployment fixture; the runner's PowerShell 7 stands in.
           $managedPwshRoot = 'D:\Codex\tools\PowerShell\7.7.1'
-          New-Item -ItemType Directory -Path $managedPwshRoot -Force | Out-Null
-          & robocopy $PSHOME $managedPwshRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          New-Item -ItemType Directory -Path (Split-Path -Parent $managedPwshRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $managedPwshRoot) { Remove-Item -LiteralPath $managedPwshRoot -Force }
+          New-Item -ItemType Junction -Path $managedPwshRoot -Target $PSHOME | Out-Null
           & (Join-Path $managedPwshRoot 'pwsh.exe') -NoProfile -NonInteractive -Command '"Managed pwsh stand-in: PowerShell $($PSVersionTable.PSVersion)"'
           $pwshExit = $LASTEXITCODE
           if ($pwshExit -ne 0) { exit $pwshExit }
@@ -264,9 +270,14 @@ jobs:
           # The skill catalog generator only accepts D: paths, so fixture temp roots must not land on the C: runner temp.
           TEMP: D:\Codex\temp
           TMP: D:\Codex\temp
+          MANIFEST_ONLY: ${{ matrix.only }}
+          MANIFEST_SKIP: ${{ matrix.skip }}
         run: |
           Set-Location -LiteralPath $env:CI_PROJECT_ROOT
-          node .\scripts\Run-ManifestTests.cjs --exclude-host-bound --jobs 4
+          $selection = @()
+          if ($env:MANIFEST_ONLY) { $selection += '--only', $env:MANIFEST_ONLY }
+          if ($env:MANIFEST_SKIP) { $selection += '--skip', $env:MANIFEST_SKIP }
+          node .\scripts\Run-ManifestTests.cjs --exclude-host-bound --jobs ${{ matrix.jobs }} @selection
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
@@ -310,15 +321,19 @@ jobs:
             only: '^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1$'
           - module: host-safety
             profile: fixture
+            name: host-safety fixtures (Deployment)
+            only: '^Test-CodexSafeTreeDeleteDeployment\.ps1$'
+          - module: host-safety
+            profile: fixture
             name: host-safety fixtures (rest D-M)
             only: '^Test-CodexSafeTreeDelete[D-M]\w*\.ps1$'
-            skip: '^Test-CodexSafeTreeDeleteHashReuse\.ps1$'
+            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$'
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.19.0'
+          node-version: '24'
 
       - name: Prepare canonical project path
         shell: pwsh
@@ -340,6 +355,6 @@ jobs:
           $selection = @()
           if ($env:FIXTURE_ONLY) { $selection += '--only', $env:FIXTURE_ONLY }
           if ($env:FIXTURE_SKIP) { $selection += '--skip', $env:FIXTURE_SKIP }
-          node .\scripts\Run-PowerShellTests.cjs --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
+          node .\scripts\Run-PowerShellTests.cjs --jobs 4 --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }

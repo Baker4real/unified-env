@@ -10,7 +10,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 RUNNER = ROOT / 'scripts/Run-PowerShellTests.cjs'
+MANIFEST_RUNNER = ROOT / 'scripts/Run-ManifestTests.cjs'
 FIXTURE_JOBS = ('fixtures', 'safe-delete-fixtures')
+MANIFEST_JOB = 'python-node-fixtures'
 DOCS_SKIPPABLE_JOB = 'safe-delete-fixtures'
 # A suite reads docs/ when it names a path under it: 'docs/...', "docs\...", or Join-Path $root 'docs'.
 DOCS_READ = re.compile(r"""['"/\\]docs[/\\]|['"]docs['"]""")
@@ -24,6 +26,17 @@ def list_suites(module, profile, only=None, skip=None):
         args += ['--skip', skip]
     result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=120)
     return result.returncode, result.stdout.splitlines(), result.stderr.strip()
+
+
+def list_manifest_suites(only=None, skip=None):
+    args = ['node', str(MANIFEST_RUNNER), '--list', '--exclude-host-bound']
+    if only:
+        args += ['--only', only]
+    if skip:
+        args += ['--skip', skip]
+    result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=120)
+    lines = [line for line in result.stdout.splitlines() if not line.startswith('Not run (host-bound): ')]
+    return result.returncode, lines, result.stderr.strip()
 
 
 def suite_file(label):
@@ -81,6 +94,25 @@ class FixtureShardTests(unittest.TestCase):
                     readers.setdefault(entry['name'], []).append(suite)
         # A suite listed here reads docs/: move it into a shard of the fixtures job, which every change runs.
         self.assertEqual(readers, {})
+
+    def test_python_node_manifest_shards_cover_every_suite_once(self):
+        job = self.jobs[MANIFEST_JOB]
+        step = next(s for s in job['steps'] if s.get('name') == 'Run manifest Python and Node fixture tests')
+        self.assertEqual(step['env']['MANIFEST_ONLY'], '${{ matrix.only }}')
+        self.assertEqual(step['env']['MANIFEST_SKIP'], '${{ matrix.skip }}')
+        self.assertIn("'--only', $env:MANIFEST_ONLY", step['run'])
+        self.assertIn("'--skip', $env:MANIFEST_SKIP", step['run'])
+        code, all_suites, error = list_manifest_suites()
+        self.assertEqual(code, 0, error)
+        self.assertTrue(all_suites)
+        seen = {suite: [] for suite in all_suites}
+        for entry in job['strategy']['matrix']['include']:
+            code, selected, error = list_manifest_suites(entry.get('only'), entry.get('skip'))
+            self.assertEqual(code, 0, f"{entry['name']}: {error}")
+            self.assertTrue(selected, f"{entry['name']} selects no manifest suite")
+            for suite in selected:
+                seen[suite].append(entry['name'])
+        self.assertEqual({suite: names for suite, names in seen.items() if len(names) != 1}, {})
 
 
 if __name__ == '__main__':
