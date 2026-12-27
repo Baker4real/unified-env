@@ -14,6 +14,35 @@ const SERIAL_POWERSHELL_TESTS = new Set([
   'test-codexsafetreedeletescratchresidue.ps1',
   'test-codexsafetreedeleterealhistorybenchmark.ps1',
 ]);
+// Dispatch heaviest suites first in parallel mode so long suites do not sit at the tail leaving workers idle.
+const HEAVY_POWERSHELL_PRIORITY = Object.freeze([
+  'test-codexsafetreedeleteparallelismbenchmark.ps1',
+  'test-codexsafetreedeletecontrolplane.ps1',
+  'test-codexsafetreedeletestatus.ps1',
+  'test-codexsafetreedeleterestore.ps1',
+  'test-codexsafetreedeletebatchhistoryscan.ps1',
+  'test-codexsafetreedeletestatusjsonequivalence.ps1',
+  'test-codexsafetreedeleteretiredevidenceroot.ps1',
+  'test-codexsafetreedeletepolicymaintenance.ps1',
+  'test-codexsafetreedeletestatusscope.ps1',
+  'test-codexsafetreedeletequietwindow.ps1',
+  'test-codexsafetreedeletenativepublishrace.ps1',
+  'test-codexsafetreedeletecrashsafety.ps1',
+  'test-codexsafetreedeletearchivebatch.ps1',
+  'test-codexstatepathrepairhardening.ps1',
+  'test-codexhookproductionregistrationrepairhardening.ps1',
+]);
+
+function orderParallelCommands(commands) {
+  const rank = new Map(HEAVY_POWERSHELL_PRIORITY.map((name, idx) => [name, idx]));
+  return commands
+    .map((command, idx) => {
+      const base = command.scriptPath ? path.basename(command.scriptPath).toLowerCase() : '';
+      return { command, idx, priority: rank.has(base) ? rank.get(base) : HEAVY_POWERSHELL_PRIORITY.length };
+    })
+    .sort((left, right) => (left.priority - right.priority) || (left.idx - right.idx))
+    .map(({ command }) => command);
+}
 // Tests sharing a fixed reports/ fixture directory or lifecycle mutex must not overlap each other under --jobs > 1,
 // while still running in parallel with all unrelated tests.
 const POWERSHELL_CONFLICT_GROUPS = Object.freeze({
@@ -373,20 +402,22 @@ async function main(args) {
   const serialCommands = commands.filter((command) => (
     command.scriptPath && SERIAL_POWERSHELL_TESTS.has(path.basename(command.scriptPath).toLowerCase())
   ));
-  const parallelCommands = commands.filter((command) => (
+  const parallelCommands = orderParallelCommands(commands.filter((command) => (
     !command.scriptPath || !SERIAL_POWERSHELL_TESTS.has(path.basename(command.scriptPath).toLowerCase())
-  ));
+  )));
   for (const command of serialCommands) run(command, powershellExecutable);
   await runParallel(parallelCommands, powershellExecutable, options.jobs);
 }
 
 module.exports = {
+  HEAVY_POWERSHELL_PRIORITY,
   POWERSHELL_CONFLICT_GROUPS,
   SERIAL_POWERSHELL_TESTS,
   buildCommands,
   findLeakedReportsEntries,
   getConflictGroup,
   hasUtf8Bom,
+  orderParallelCommands,
   parseArguments,
   snapshotReportsEntries,
 };

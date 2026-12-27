@@ -169,10 +169,11 @@ jobs:
           if ('${{ matrix.module }}' -eq 'shared') { exit 0 }
 
           $managedPythonRoot = 'D:\Codex\tools\python315-official'
-          $managedToolsRoot = Split-Path -Parent $managedPythonRoot
-          New-Item -ItemType Directory -Path $managedToolsRoot -Force | Out-Null
-          if (Test-Path -LiteralPath $managedPythonRoot) { Remove-Item -LiteralPath $managedPythonRoot -Force }
-          New-Item -ItemType Junction -Path $managedPythonRoot -Target $env:pythonLocation | Out-Null
+          New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
+          # install-skill-guarded.ps1 rejects any reparse point ancestor of the managed Python runtime, so copy a real directory here.
+          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          $global:LASTEXITCODE = 0
 
           $managedPython = Join-Path $managedPythonRoot 'python.exe'
           & $managedPython -I -c 'import yaml; assert callable(yaml.safe_load)'

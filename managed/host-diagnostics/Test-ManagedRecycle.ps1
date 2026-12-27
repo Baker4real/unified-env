@@ -730,7 +730,9 @@ try {
             $binSettingsCheck.reset = $true
         }
         $binSettingsCheck.beforeCheck = Test-BinSettings
-        $response = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
+        # shell32.dll caches BitBucket volume initialization per process; after deleting the key on CI,
+        # invoke Check in a fresh subprocess so SHQueryRecycleBinW recreates the registry settings.
+        $response = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
         $binSettingsCheck.afterCheck = Test-BinSettings
         if ($response.exitCode -ne 0 -or $response.json.status -ne 'checked' -or $response.stderr) { throw "Check failed: $($response.stdout)" }
         if ($response.json.fileCount -ne 2 -or $response.json.directoryCount -ne 2 -or $response.json.totalBytes -ne 1029) { throw 'Check totals changed.' }

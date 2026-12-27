@@ -68,9 +68,9 @@ try {
     fi
     PS_FILES="$(printf '%s\n' "$CHANGED" | grep -E '\.(ps1|psm1)$' || true)"
     if [ -n "$PS_FILES" ]; then
-      printf '%s\n' "$PS_FILES" | pwsh -NoProfile -NonInteractive -Command '
-param([string]$RepoTop)
+      printf '%s\n' "$PS_FILES" | PREPUSH_REPO_TOP="$REPO_TOP" pwsh -NoProfile -NonInteractive -Command '
 $ErrorActionPreference = "Stop"
+$RepoTop = $env:PREPUSH_REPO_TOP
 $paths = @([Console]::In.ReadToEnd() -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 foreach ($rel in $paths) {
     $raw = (& git -C $RepoTop show "HEAD:$rel") -join "`n"
@@ -82,7 +82,7 @@ foreach ($rel in $paths) {
         exit 1
     }
 }
-' -args "$REPO_TOP" || exit 1
+' || exit 1
     fi
   fi
 fi
