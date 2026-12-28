@@ -35,7 +35,7 @@ stdout 必须是单个 JSON 对象，每个字段必须存在且不为 null。�
 .PARAMETER MaxOutputChars
 stdout、stderr 各自回显的字符上限，默认 8000（未显式指定时另受 UTF-8 8500 字节预算约束）；0 不截断。按全文解析输出的程序传 0。
 .PARAMETER SpillDirectory
-截断时写全文的目录，默认 D:/Codex/temp/checked-powershell。文件不自动清理，也不脱敏。
+截断时写全文的目录，默认 D:/Temp/checked-powershell。文件不自动清理，也不脱敏。
 .PARAMETER TruncateValidatedJson
 与 RequiredJsonFields 同用时，先对完整 stdout 完成 JSON 与必填字段校验，再对超长 stdout 应用
 MaxOutputChars 截断并写入 SpillDirectory（别名 SpillValidatedJson）。默认不开启以兼容管道解析方。
@@ -73,7 +73,7 @@ param(
     [ValidateRange(0, 1000000000)]
     [int]$MaxOutputChars = 8000,
     [ValidateNotNullOrEmpty()]
-    [string]$SpillDirectory = 'D:/Codex/temp/checked-powershell',
+    [string]$SpillDirectory = 'D:/Temp/checked-powershell',
     [Parameter(Position = 1, ValueFromRemainingArguments)]
     [Alias('ScriptArguments')]
     [AllowEmptyString()]

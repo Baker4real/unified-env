@@ -470,16 +470,16 @@ function Assert-CodexHookManifest {
 
     $runtimeNames = @('pwsh', 'python', 'pythonw', 'serenaPython', 'serenaHooks')
     $expectedRuntimes = [ordered]@{
-        pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
-        python = 'D:\Codex\tools\python314-official\python.exe'
-        pythonw = 'D:\Codex\tools\python314-official\pythonw.exe'
-        serenaPython = 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
-        serenaHooks = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
+        pwsh = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
+        python = 'D:\Dev\runtimes\python\3.14\python.exe'
+        pythonw = 'D:\Dev\runtimes\python\3.14\pythonw.exe'
+        serenaPython = 'D:\Dev\tools\uv\tools\serena-agent\Scripts\python.exe'
+        serenaHooks = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
     }
     # The active preflight uses the current host runtime; legacy fixture contracts stay pinned.
     if (@($Manifest.hooks | Where-Object id -ceq 'codex-state-preflight').Count -gt 0) {
-        $expectedRuntimes.python = 'D:\Codex\tools\python315-official\python.exe'
-        $expectedRuntimes.pythonw = 'D:\Codex\tools\python315-official\pythonw.exe'
+        $expectedRuntimes.python = 'D:\Dev\runtimes\python\3.15\python.exe'
+        $expectedRuntimes.pythonw = 'D:\Dev\runtimes\python\3.15\pythonw.exe'
     }
     Assert-CodexHookExactProperties -Value $Manifest.runtimes -Names $runtimeNames -Scope 'runtimes'
     foreach ($name in $runtimeNames) {
@@ -824,10 +824,10 @@ function Assert-CodexHookManifest {
         if (
             $item.name -cne 'SERENA_HOME' -or
             $item.scope -cne 'User' -or
-            $item.desired -cne 'D:\Codex\.serena' -or
+            $item.desired -cne 'D:\agents\tooling\serena' -or
             -not $item.restartRequired
         ) {
-            throw 'environment[] 只允许 SERENA_HOME/User/D:\Codex\.serena/restartRequired=true。'
+            throw 'environment[] 只允许 SERENA_HOME/User/D:\agents\tooling\serena/restartRequired=true。'
         }
         if (-not $environmentNamesSeen.Add("$($item.name)`0$($item.scope)")) {
             throw "environment name/scope 重复：$($item.name)/$($item.scope)"
@@ -1078,11 +1078,11 @@ function Assert-CodexHookHostPreflightManifest {
     }
 
     $expectedHookIdentityHashes = @{
-        'codex-state-preflight' = '26f28000249cc7b2d42a2e3ebae7f2db4e62fb9ba163151db2f143e9bb41c6b4'
-        'serena-activate' = '3af73cde36f249682dc84cee33555026eeda4f131b23d5fa896696853c8e8237'
-        'github-cli' = '3263c0c5a643604d7c34f624f6772569d5ab77f3656201071c7cd9daaf2a4445'
-        'serena-cleanup' = '3f630c8a9794db9154f647204291f1dae6c00ec01c10d07541e429d4e709f969'
-        'serena-reminder' = '6a576cd6be2fcfb8fef6668421104ae05e94f9accb94aa454488a5f13c76fdae'
+        'codex-state-preflight' = '44f9d264aae5ba28ed447be655a359e6d1a5f903f16434040b5449df45462201'
+        'serena-activate' = '0c7a8fab810598483337246c8f8e99c0a675c14310cdaa1943695825f1d7941e'
+        'github-cli' = '67b27fd5172c4b9006cd6be8e2cb87d4d1719e56c21aef0189013af478932dff'
+        'serena-cleanup' = '92d7185af6f7a10654b3bc69059053e0814353448a93511732f565f62183d29f'
+        'serena-reminder' = 'f8f1d8ec12d3de4068b740226cf66fe86000ebfb743a13741b45f565bd26c846'
     }
     foreach ($hook in @($Manifest.hooks)) {
         $identity = [ordered]@{
@@ -1114,7 +1114,7 @@ function Assert-CodexHookHostPreflightManifest {
         if (
             $null -ne $hook.wrapperPath -or
             [string]$hook.launcherRuntimeId -cne 'python' -or
-            [string]$hook.commandPath -cne 'D:\Codex\tools\python315-official\python.exe' -or
+            [string]$hook.commandPath -cne 'D:\Dev\runtimes\python\3.15\python.exe' -or
             [string]$hook.launcherImplementationPath -cne 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py'
         ) {
             throw "host-preflight manifest 必须统一使用无 .cmd 包装器的 direct-managed-launcher：$($hook.id)"
@@ -1124,9 +1124,9 @@ function Assert-CodexHookHostPreflightManifest {
     $expectedFiles = @{
         'codex-state-policy-guard.py' = @('hooks/codex-state-policy-guard.py', '51076559bcaa7ca573b4c81b8af5856d83db654aebce8932bc05bf06cff521e9', 'codex-state-preflight')
         'codex-state-preflight.py' = @('hooks/codex-state-preflight.py', 'daa401d467867a2cf1201c2db95198bb6c3d5b96d19406bfa9a61b9766222a0e', 'codex-state-preflight')
-        'serena-behavior-guard.ps1' = @('hooks/serena-behavior-guard.ps1', '1fb5e8eeaf41c6895206bf695d1954ff3a5e3bea6525b8adf2f42890ed82daaf', 'serena-reminder', 'serena-cleanup', 'serena-activate')
-        'codex-github-cli-guard.ps1' = @('hooks/codex-github-cli-guard.ps1', '0a41c9d42e8c80ab1793d0c4554da8772c32e8fdd4b7dbd61065a02b8670212e', 'github-cli')
-        'lib/CodexGitHubCliGuardEntry.ps1' = @('hooks/lib/CodexGitHubCliGuardEntry.ps1', 'bf7239c8e24ca33d410e6f1c36855f187703f90a35e212a86386d9723740bad2', 'github-cli')
+        'serena-behavior-guard.ps1' = @('hooks/serena-behavior-guard.ps1', 'e3c920b612faa68f4e6d0d3c14264e8590870a5aee6b923143c275620ea945df', 'serena-reminder', 'serena-cleanup', 'serena-activate')
+        'codex-github-cli-guard.ps1' = @('hooks/codex-github-cli-guard.ps1', '634be47e01dcc23154bb0622a1bf30647627ff1164a6ef9a25cc90a62cf5ef44', 'github-cli')
+        'lib/CodexGitHubCliGuardEntry.ps1' = @('hooks/lib/CodexGitHubCliGuardEntry.ps1', 'a235c223bf41c5a6884be1c26c5757c8855af1b8d3999e505cd68ed9d25284a9', 'github-cli')
         'lib/hidden-console-launcher.py' = @('hooks/lib/hidden-console-launcher.py', 'c0a95d83b106dbba904af187b1a9f88102894317f163afb6c284114cf358973e', 'codex-state-preflight', 'serena-activate', 'github-cli', 'serena-cleanup', 'serena-reminder')
         'lib/CodexHookRuntime.ps1' = @('hooks/lib/CodexHookRuntime.ps1', 'c1a540c3768c491a863028ee8861d094346e300c73ce992e8b1b19d44a04c12a', 'serena-activate', 'serena-cleanup', 'serena-reminder', 'github-cli')
     }
@@ -1152,7 +1152,7 @@ function Assert-CodexHookHostPreflightManifest {
     $stateHook = @($Manifest.hooks | Where-Object id -ceq 'codex-state-preflight')
     if (
         $stateHook.Count -ne 1 -or
-        $stateHook[0].commandPath -cne 'D:\Codex\tools\python315-official\python.exe' -or
+        $stateHook[0].commandPath -cne 'D:\Dev\runtimes\python\3.15\python.exe' -or
         $null -ne $stateHook[0].wrapperPath -or
         $stateHook[0].launcherRuntimeId -cne 'python' -or
         $stateHook[0].launcherImplementationPath -cne 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' -or
@@ -1189,7 +1189,7 @@ function Assert-CodexHookHostPreflightManifest {
         $environment.Count -ne 1 -or
         $environment[0].name -cne 'SERENA_HOME' -or
         $environment[0].scope -cne 'User' -or
-        $environment[0].desired -cne 'D:\Codex\.serena' -or
+        $environment[0].desired -cne 'D:\agents\tooling\serena' -or
         -not [bool]$environment[0].restartRequired
     ) {
         throw 'host-preflight manifest 静态 cold ownership 必须精确声明 User SERENA_HOME。'
@@ -1873,7 +1873,7 @@ function Get-CodexHookWrapperReferenceFacts {
         if (
             $line -match '^(?i:echo\s+off)$' -or
             $line -match '^(?i:setlocal|endlocal)$' -or
-            $line -ceq 'set "SERENA_HOME=D:\Codex\.serena"' -or
+            $line -ceq 'set "SERENA_HOME=D:\agents\tooling\serena"' -or
             $line -match '^(?i:exit\s+/b\s+%ERRORLEVEL%)$'
         ) { continue }
         $effectiveLines.Add($line)
@@ -3086,7 +3086,7 @@ function Assert-CodexHookDeploymentPlanFresh {
         }
         if (
             $action.phase -cne 'environment' -or $action.kind -cne 'environment' -or
-            $action.name -cne 'SERENA_HOME' -or $action.scope -cne 'User' -or $action.after -cne 'D:\Codex\.serena'
+            $action.name -cne 'SERENA_HOME' -or $action.scope -cne 'User' -or $action.after -cne 'D:\agents\tooling\serena'
         ) { throw 'plan environment action 未授权。' }
         if (-not $actionIds.Add([string]$action.actionId)) { throw 'plan environment actionId 重复。' }
         Assert-CodexHookInteger -Value $action.restoreOrder -Name 'plan environment restoreOrder'
@@ -3142,7 +3142,7 @@ function Invoke-CodexHookEnvironmentAction {
         [AllowNull()][object]$RestoreValue
     )
 
-    if ($Action.name -cne 'SERENA_HOME' -or $Action.scope -cne 'User' -or $Action.after -cne 'D:\Codex\.serena') {
+    if ($Action.name -cne 'SERENA_HOME' -or $Action.scope -cne 'User' -or $Action.after -cne 'D:\agents\tooling\serena') {
         throw '拒绝未授权的环境动作。'
     }
     if ($Restore) {
@@ -3387,7 +3387,7 @@ function Restore-CodexHookDeploymentCore {
             'environmentBeforeBackupSha256'
         ) -Scope 'restore action'
         if ($action.kind -ceq 'environment') {
-            if ($action.environmentName -cne 'SERENA_HOME' -or $action.environmentScope -cne 'User' -or $action.environmentAfter -cne 'D:\Codex\.serena') {
+            if ($action.environmentName -cne 'SERENA_HOME' -or $action.environmentScope -cne 'User' -or $action.environmentAfter -cne 'D:\agents\tooling\serena') {
                 throw 'restore environment action 未授权。'
             }
             $backupPath = Join-Path $evidencePath ([string]$action.environmentBeforeBackupRelativePath)
@@ -3397,7 +3397,7 @@ function Restore-CodexHookDeploymentCore {
             Assert-CodexHookStrictJsonText -JsonText $backupSnapshot.text
             $beforeValue = $backupSnapshot.text | ConvertFrom-Json -Depth 10 -ErrorAction Stop
             Assert-CodexHookExactProperties -Value $beforeValue -Names @('present', 'value') -Scope 'environment backup value'
-            $current = Get-CodexHookEnvironmentValueFact -Name 'SERENA_HOME' -Scope 'User' -ReadValue $EnvironmentReadValue -Desired 'D:\Codex\.serena'
+            $current = Get-CodexHookEnvironmentValueFact -Name 'SERENA_HOME' -Scope 'User' -ReadValue $EnvironmentReadValue -Desired 'D:\agents\tooling\serena'
             $beforeHash = Get-CodexHookTextSha256 -Text ($(if ($beforeValue.present) { "present`0$($beforeValue.value)" } else { 'absent' }))
             $state = if ($current.valueSha256 -ceq $beforeHash) { 'already-before' } elseif ($current.valueSha256 -ceq $action.deployedSha256) { 'deployed' } else { 'drifted' }
             if ($state -ceq 'drifted') { throw 'environment restore preflight 检测到漂移。' }

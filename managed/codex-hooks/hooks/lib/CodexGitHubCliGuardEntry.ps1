@@ -8,8 +8,8 @@ function New-CodexGitHubCliGuardPayload {
     )
     return [ordered]@{
         ok = $Ok
-        sourcePath = 'D:\Codex\tools\gh\bin\gh.exe'
-        nativePath = 'D:\Codex\tools\bin\gh.exe'
+        sourcePath = 'D:\Dev\tools\gh\bin\gh.exe'
+        nativePath = 'D:\Dev\bin\gh.exe'
         sourceExists = $false
         sourceSignature = $null
         hardLinkState = $null

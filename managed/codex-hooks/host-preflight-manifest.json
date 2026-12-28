@@ -15,11 +15,11 @@
     "D:\\Codex\\projects\\codex-gsd-codex-c-skill"
   ],
   "runtimes": {
-    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
-    "python": "D:\\Codex\\tools\\python315-official\\python.exe",
-    "pythonw": "D:\\Codex\\tools\\python315-official\\pythonw.exe",
-    "serenaPython": "D:\\Codex\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
-    "serenaHooks": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+    "pwsh": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
+    "python": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
+    "pythonw": "D:\\Dev\\runtimes\\python\\3.15\\pythonw.exe",
+    "serenaPython": "D:\\Dev\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
+    "serenaHooks": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe"
   },
   "hooks": [
     {
@@ -28,7 +28,7 @@
       "order": 0,
       "matcher": null,
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+      "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
       "arguments": [
         "-I",
         "-S",
@@ -36,7 +36,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\python315-official\\python.exe",
+        "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
         "-I",
         "-S",
         "-B",
@@ -97,7 +97,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+        "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
         "arguments": [
           "-I",
           "-S",
@@ -110,7 +110,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+        "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
         "arguments": [
           "-I",
           "-S",
@@ -129,7 +129,7 @@
       "order": 2,
       "matcher": "startup|resume",
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+      "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
       "arguments": [
         "-I",
         "-S",
@@ -137,7 +137,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -180,7 +180,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -188,7 +188,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -204,7 +204,7 @@
       "order": 4,
       "matcher": null,
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+      "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
       "arguments": [
         "-I",
         "-S",
@@ -212,7 +212,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -232,11 +232,11 @@
       "readResources": [
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\bin"
+          "value": "D:\\Dev\\bin"
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\gh\\bin\\gh.exe"
+          "value": "D:\\Dev\\tools\\gh\\bin\\gh.exe"
         },
         {
           "kind": "path",
@@ -258,7 +258,7 @@
       "writeResources": [
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\bin"
+          "value": "D:\\Dev\\bin"
         },
         {
           "kind": "path",
@@ -285,7 +285,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -295,7 +295,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -312,7 +312,7 @@
       "order": 0,
       "matcher": null,
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+      "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
       "arguments": [
         "-I",
         "-S",
@@ -320,7 +320,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -346,7 +346,7 @@
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+          "value": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe"
         },
         {
           "kind": "abstract",
@@ -375,7 +375,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -383,7 +383,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -399,7 +399,7 @@
       "order": 0,
       "matcher": "Bash",
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\python315-official\\python.exe",
+      "commandPath": "D:\\Dev\\runtimes\\python\\3.15\\python.exe",
       "arguments": [
         "-I",
         "-S",
@@ -407,7 +407,7 @@
         "-X",
         "utf8",
         "D:\\Codex\\.codex\\hooks\\lib\\hidden-console-launcher.py",
-        "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy",
@@ -433,7 +433,7 @@
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+          "value": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe"
         },
         {
           "kind": "abstract",
@@ -462,7 +462,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -470,7 +470,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -503,7 +503,7 @@
     {
       "relativePath": "hooks/serena-behavior-guard.ps1",
       "liveRelativePath": "serena-behavior-guard.ps1",
-      "sha256": "1fb5e8eeaf41c6895206bf695d1954ff3a5e3bea6525b8adf2f42890ed82daaf",
+      "sha256": "e3c920b612faa68f4e6d0d3c14264e8590870a5aee6b923143c275620ea945df",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-reminder",
@@ -514,7 +514,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.ps1",
       "liveRelativePath": "codex-github-cli-guard.ps1",
-      "sha256": "0a41c9d42e8c80ab1793d0c4554da8772c32e8fdd4b7dbd61065a02b8670212e",
+      "sha256": "634be47e01dcc23154bb0622a1bf30647627ff1164a6ef9a25cc90a62cf5ef44",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -523,7 +523,7 @@
     {
       "relativePath": "hooks/lib/CodexGitHubCliGuardEntry.ps1",
       "liveRelativePath": "lib/CodexGitHubCliGuardEntry.ps1",
-      "sha256": "bf7239c8e24ca33d410e6f1c36855f187703f90a35e212a86386d9723740bad2",
+      "sha256": "a235c223bf41c5a6884be1c26c5757c8855af1b8d3999e505cd68ed9d25284a9",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -559,7 +559,7 @@
     {
       "name": "SERENA_HOME",
       "scope": "User",
-      "desired": "D:\\Codex\\.serena",
+      "desired": "D:\\agents\\tooling\\serena",
       "restartRequired": true
     }
   ]

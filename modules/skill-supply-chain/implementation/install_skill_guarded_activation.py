@@ -33,8 +33,8 @@ from install_skill_guarded_base import InstallError, RecoveryRequiredError
 # Magpie deploys skills to agents from its Library since Skills Manager was uninstalled on
 # 2026-11-08: an activated skill reaches the agents Magpie serves only once the Library lists
 # it.  Tests point these paths at fixtures.
-MAGPIE_LIBRARY = Path(r"D:\Codex\.config\magpie\library.json")
-MAGPIE_SCOPED_WRITER = Path(r"D:\Codex\tools\magpie-scoped-library\magpie-scoped-library.exe")
+MAGPIE_LIBRARY = Path(r"D:\UserData\.config\magpie\library.json")
+MAGPIE_SCOPED_WRITER = Path(r"D:\Dev\tools\magpie-scoped-library\magpie-scoped-library.exe")
 # Windows agents that Magpie deploys as static copies rather than symlinks (junctionBlind /
 # sandboxed Desktop plugin copies); updating the active root does not refresh them until Magpie
 # reconciles that skill.

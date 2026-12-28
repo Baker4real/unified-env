@@ -127,7 +127,7 @@ function New-CodexHostHookEvidenceSnapshot {
             "codex-file-tools.yml" = if ($State.desiredSerenaContext.changed) { Get-TextSha256 -Content $State.desiredSerenaContext.content } else { $null }
             "hooks.json" = if ($State.desiredHooks.changed) { Get-TextSha256 -Content $State.desiredHooks.content } else { $null }
             managedHooks = [ordered]@{}
-            environment = [ordered]@{ SERENA_HOME = 'D:\Codex\.serena' }
+            environment = [ordered]@{ SERENA_HOME = 'D:\agents\tooling\serena' }
         }
         attemptedResources = @()
         committedResources = @()

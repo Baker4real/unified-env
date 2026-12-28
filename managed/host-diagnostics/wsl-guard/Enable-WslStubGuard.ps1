@@ -14,8 +14,8 @@ if (-not $isAdmin) {
     throw 'Administrator privileges are required to configure HKLM Image File Execution Options.'
 }
 
-$exe = 'D:\Codex\tools\wsl-guard\wsl-disabled.exe'
-$cs = 'D:\Codex\tools\wsl-guard\wsl-disabled.cs'
+$exe = 'D:\SysTools\wsl-guard\wsl-disabled.exe'
+$cs = 'D:\SysTools\wsl-guard\wsl-disabled.cs'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     if (-not (Test-Path -LiteralPath $cs -PathType Leaf)) {
         throw "Missing guard executable ($exe) and source ($cs)"

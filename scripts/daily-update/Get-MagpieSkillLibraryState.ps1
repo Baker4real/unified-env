@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$LibraryPath = 'D:/Codex/.config/magpie/library.json',
-    [string]$LibrarySkillsDir = 'D:/Codex/.config/magpie/library/skills',
+    [string]$LibraryPath = 'D:/UserData/.config/magpie/library.json',
+    [string]$LibrarySkillsDir = 'D:/UserData/.config/magpie/library/skills',
     [string]$ActiveRoot = 'D:/agents/skills-manager/skills',
     [switch]$Json
 )

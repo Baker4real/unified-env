@@ -189,7 +189,7 @@ try {
     $registryCritical = Get-CodexHookFixtureFileSnapshot -Path $registryPath -Name 'registry critical recheck'
     Assert-CodexHookSnapshotExpectedState -Snapshot $registryCritical -ExpectedExists $true -ExpectedSha256 ([string]$registrySnapshot.sha256) -Scope 'registry critical recheck'
     foreach ($fact in @($environmentFacts)) {
-        $current = Get-CodexHookEnvironmentValueFact -Name ([string]$fact.name) -Scope ([string]$fact.scope) -ReadValue $EnvironmentReadValue -Desired 'D:\Codex\.serena'
+        $current = Get-CodexHookEnvironmentValueFact -Name ([string]$fact.name) -Scope ([string]$fact.scope) -ReadValue $EnvironmentReadValue -Desired 'D:\agents\tooling\serena'
         if ($current.valueSha256 -cne $fact.valueSha256) { throw 'environment critical recheck 检测到漂移。' }
     }
 

@@ -71,7 +71,7 @@ function Get-CodexHookProductionFullMappingIdentity {
 
 function Get-CodexHookProductionFullEnvironmentFact {
     param([Parameter(Mandatory)][scriptblock]$EnvironmentReadValue)
-    return Get-CodexHookEnvironmentValueFact -Name 'SERENA_HOME' -Scope 'User' -ReadValue $EnvironmentReadValue -Desired 'D:\Codex\.serena'
+    return Get-CodexHookEnvironmentValueFact -Name 'SERENA_HOME' -Scope 'User' -ReadValue $EnvironmentReadValue -Desired 'D:\agents\tooling\serena'
 }
 
 function Get-CodexHookProductionFullUnknownLiveProjection {
@@ -119,7 +119,7 @@ function Assert-CodexHookProductionFullPlan {
         foreach($fact in @($Plan.sourceFacts.files)){Assert-CodexHookExactProperties $fact @('relativePath','path','exists','probeState','sha256') 'production full source fact';[void](Assert-CodexHookRelativePath -Value $fact.relativePath -Name 'production full source relativePath');if(-not(Test-CodexHookPathWithin ([string]$fact.path) ([string]$Profile.sourceRoot))){throw 'production full source fact 越界。'}}
         foreach($fact in @($Plan.liveFacts.files)){Assert-CodexHookExactProperties $fact @('liveRelativePath','path','exists','probeState','sha256') 'production full live fact';[void](Assert-CodexHookRelativePath -Value $fact.liveRelativePath -Name 'production full live relativePath');if(-not(Test-CodexHookPathWithin ([string]$fact.path) ([string]$Profile.hooksRoot))){throw 'production full live fact 越界。'}}
         foreach($action in @($Plan.actions)){Assert-CodexHookExactProperties $action @('actionId','phase','kind','sourceRef','sourceSha256','logicalTarget','targetPath','beforeExists','beforeSha256','afterSha256','restoreOrder') 'production full action';if($action.kind -ceq 'registry'){if($action.targetPath -cne $Profile.registryPath -or $action.phase -cne 'registry'){throw 'production full registry action 非法。'}}elseif($action.kind -ceq 'file'){if(-not(Test-CodexHookPathWithin ([string]$action.targetPath) ([string]$Profile.hooksRoot))){throw 'production full file action 越界。'}}else{throw 'production full action kind 非法。'}}
-        foreach($action in @($Plan.environmentActions)){Assert-CodexHookExactProperties $action @('actionId','phase','kind','name','scope','after','beforePresent','beforeMatchesTarget','beforeValueSha256','afterValueSha256','restoreOrder') 'production full environment action';if($action.name -cne 'SERENA_HOME' -or $action.scope -cne 'User' -or $action.after -cne 'D:\Codex\.serena'){throw 'production full environment action 非法。'}}
+        foreach($action in @($Plan.environmentActions)){Assert-CodexHookExactProperties $action @('actionId','phase','kind','name','scope','after','beforePresent','beforeMatchesTarget','beforeValueSha256','afterValueSha256','restoreOrder') 'production full environment action';if($action.name -cne 'SERENA_HOME' -or $action.scope -cne 'User' -or $action.after -cne 'D:\agents\tooling\serena'){throw 'production full environment action 非法。'}}
     }
     $expectedFileActionIds=[string[]]@(
         'file:hooks/codex-github-cli-guard.cmd',
@@ -175,7 +175,7 @@ function New-CodexHookProductionFullState {
     Assert-CodexHookStrictJsonText -JsonText ([Text.UTF8Encoding]::new($false,$true).GetString([byte[]]$manifestSnapshot.bytes))
     $manifest = ([Text.UTF8Encoding]::new($false,$true).GetString([byte[]]$manifestSnapshot.bytes)) | ConvertFrom-Json -Depth 128
     [void](Assert-CodexHookManifest -Manifest $manifest)
-    if (@($manifest.environment).Count -ne 1 -or $manifest.environment[0].name -cne 'SERENA_HOME' -or $manifest.environment[0].scope -cne 'User' -or $manifest.environment[0].desired -cne 'D:\Codex\.serena') { throw 'production full environment manifest 必须是唯一 User SERENA_HOME。' }
+    if (@($manifest.environment).Count -ne 1 -or $manifest.environment[0].name -cne 'SERENA_HOME' -or $manifest.environment[0].scope -cne 'User' -or $manifest.environment[0].desired -cne 'D:\agents\tooling\serena') { throw 'production full environment manifest 必须是唯一 User SERENA_HOME。' }
     $sourceFacts = [Collections.Generic.List[object]]::new(); $liveFacts = [Collections.Generic.List[object]]::new(); $sourceBytes = @{}; $blockers=[Collections.Generic.List[string]]::new()
     foreach ($file in @($manifest.files)) {
         $sourcePath = [IO.Path]::GetFullPath((Join-Path ([string]$Profile.sourceRoot) ([string]$file.relativePath)))

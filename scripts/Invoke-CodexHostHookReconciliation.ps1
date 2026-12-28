@@ -976,7 +976,7 @@ function Test-IsLiveCodexHome {
 function Get-SerenaEnvironmentState {
     param([string]$ResolvedCodexHome)
 
-    $desired = 'D:\Codex\.serena'
+    $desired = 'D:\agents\tooling\serena'
     if (Test-IsLiveCodexHome -ResolvedCodexHome $ResolvedCodexHome) {
         $snapshot = [CodexHookGovernance.UserEnvironmentTransaction]::ReadUserSerenaHome()
         $value = $snapshot.Value
@@ -1429,13 +1429,23 @@ function Get-DesiredSerenaContext {
     [pscustomobject]@{ content = $desired; changed = $true }
 }
 
+function Resolve-SerenaHomeDirectory {
+    param([string]$ResolvedCodexHome)
+
+    $hostRoot = [System.IO.Directory]::GetParent($ResolvedCodexHome).FullName
+    if ($hostRoot.TrimEnd('\', '/').Equals('D:\Codex', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return 'D:\agents\tooling\serena'
+    }
+    return (Join-Path $hostRoot '.serena')
+}
+
 function Get-ReconciliationState {
     param([string]$ResolvedCodexHome)
 
     $hooksPath = Join-Path $ResolvedCodexHome "hooks.json"
     $hookDirectory = Join-Path $ResolvedCodexHome "hooks"
-    $hostRoot = [System.IO.Directory]::GetParent($ResolvedCodexHome).FullName
-    $serenaContextDirectory = Join-Path $hostRoot ".serena\contexts"
+    $serenaHomeDir = Resolve-SerenaHomeDirectory -ResolvedCodexHome $ResolvedCodexHome
+    $serenaContextDirectory = Join-Path $serenaHomeDir "contexts"
     $serenaContextPath = Join-Path $serenaContextDirectory "codex-file-tools.yml"
     foreach ($path in @($hooksPath, $hookDirectory, $serenaContextDirectory, $serenaContextPath)) {
         Assert-NoReparsePath -Path $path -RequireLeaf | Out-Null
@@ -1937,7 +1947,7 @@ function Invoke-Repair {
             $attempted.Add('environment:SERENA_HOME') | Out-Null
             $manifest.attemptedResources = @($attempted)
             Write-Manifest -Path $snapshot.manifestPath -Manifest $manifest
-            Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value 'D:\Codex\.serena' -ValueKind 'String' -ExpectedValue ([string]$InitialState.environmentState.value) -ExpectedValueKind ([string]$InitialState.environmentState.valueKind)
+            Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value 'D:\agents\tooling\serena' -ValueKind 'String' -ExpectedValue ([string]$InitialState.environmentState.value) -ExpectedValueKind ([string]$InitialState.environmentState.valueKind)
             $committed.Add('environment:SERENA_HOME')
             $manifest.committedResources = $committed.ToArray()
             Write-Manifest -Path $snapshot.manifestPath -Manifest $manifest
@@ -2017,11 +2027,11 @@ function Invoke-Repair {
         if ($attempted.Contains('environment:SERENA_HOME')) {
             try {
                 $currentEnvironment = Get-SerenaEnvironmentState -ResolvedCodexHome $ResolvedCodexHome
-                if ([string]$currentEnvironment.value -ceq 'D:\Codex\.serena') {
+                if ([string]$currentEnvironment.value -ceq 'D:\agents\tooling\serena') {
                     if (-not (Test-IsLiveCodexHome -ResolvedCodexHome $ResolvedCodexHome)) {
                         Write-AtomicText -Path ([string]$InitialState.environmentState.fixturePath) -Content ([string]$InitialState.environmentState.fixtureContent) -ExpectedCurrentSha256 ([string]$currentEnvironment.fixtureSha256) -ExpectedCurrentSddl ([string]$currentEnvironment.fixtureSddl)
                     } else {
-                        Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value ([string]$InitialState.environmentState.value) -ValueKind ([string]$InitialState.environmentState.valueKind) -ExpectedValue 'D:\Codex\.serena' -ExpectedValueKind 'String'
+                        Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value ([string]$InitialState.environmentState.value) -ValueKind ([string]$InitialState.environmentState.valueKind) -ExpectedValue 'D:\agents\tooling\serena' -ExpectedValueKind 'String'
                     }
                 } elseif ([string]$currentEnvironment.value -cne [string]$InitialState.environmentState.value) {
                     throw '检测到非本次 Repair 写入的 SERENA_HOME，拒绝覆盖'
@@ -2266,9 +2276,9 @@ function Invoke-Repair {
         if ($attempted.Contains('environment:SERENA_HOME')) {
             try {
                 $currentEnvironment = Get-SerenaEnvironmentState -ResolvedCodexHome $ResolvedCodexHome
-                if ([string]$currentEnvironment.value -ceq 'D:\Codex\.serena') {
+                if ([string]$currentEnvironment.value -ceq 'D:\agents\tooling\serena') {
                     if (Test-IsLiveCodexHome -ResolvedCodexHome $ResolvedCodexHome) {
-                        Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value ([string]$InitialState.environmentState.value) -ValueKind ([string]$InitialState.environmentState.valueKind) -ExpectedValue 'D:\Codex\.serena' -ExpectedValueKind 'String'
+                        Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value ([string]$InitialState.environmentState.value) -ValueKind ([string]$InitialState.environmentState.valueKind) -ExpectedValue 'D:\agents\tooling\serena' -ExpectedValueKind 'String'
                     } else {
                         Write-AtomicText -Path ([string]$InitialState.environmentState.fixturePath) -Content ([string]$InitialState.environmentState.fixtureContent) -ExpectedCurrentSha256 ([string]$currentEnvironment.fixtureSha256) -ExpectedCurrentSddl ([string]$currentEnvironment.fixtureSddl)
                     }
@@ -2549,7 +2559,12 @@ function New-RestoreAclTargetLease {
     )
 
     $fullPath = Assert-RestoreAclAuthorizedPath -ResolvedCodexHome $ResolvedCodexHome -Path $Path
-    $capabilityRoot = [IO.Directory]::GetParent($ResolvedCodexHome).FullName
+    $serenaHomeDir = Resolve-SerenaHomeDirectory -ResolvedCodexHome $ResolvedCodexHome
+    $capabilityRoot = if ($fullPath.StartsWith("$serenaHomeDir\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $serenaHomeDir
+    } else {
+        [IO.Directory]::GetParent($ResolvedCodexHome).FullName
+    }
     $parentPath = [IO.Path]::GetDirectoryName($fullPath)
     $guard = [CodexHookGovernance.VerifiedDirectoryChainGuard]::Acquire($capabilityRoot, $parentPath, $false)
     try {
@@ -2656,7 +2671,8 @@ function Assert-RestoreAclAuthorizedPath {
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
     $hooksPath = [IO.Path]::GetFullPath((Join-Path $ResolvedCodexHome 'hooks.json'))
     $hookRoot = [IO.Path]::GetFullPath((Join-Path $ResolvedCodexHome 'hooks')).TrimEnd('\')
-    $contextPath = [IO.Path]::GetFullPath((Join-Path ([IO.Directory]::GetParent($ResolvedCodexHome).FullName) '.serena\contexts\codex-file-tools.yml'))
+    $serenaHomeDir = Resolve-SerenaHomeDirectory -ResolvedCodexHome $ResolvedCodexHome
+    $contextPath = [IO.Path]::GetFullPath((Join-Path $serenaHomeDir 'contexts\codex-file-tools.yml'))
     if (-not ($full.Equals($hooksPath, [StringComparison]::OrdinalIgnoreCase) -or $full.Equals($contextPath, [StringComparison]::OrdinalIgnoreCase) -or $full.Equals($hookRoot, [StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith("$hookRoot\", [StringComparison]::OrdinalIgnoreCase))) {
         throw 'Restore ACL target 不属于固定 host profile'
     }
@@ -2757,9 +2773,10 @@ function Invoke-EvidenceRestore {
     foreach ($entry in @($manifest.restoreProgress)) { $progress.Add([string]$entry) }
     $preflight = [Collections.Generic.List[object]]::new()
 
+    $serenaHomeDir = Resolve-SerenaHomeDirectory -ResolvedCodexHome $ResolvedCodexHome
     $contentSpecs = @(
         [pscustomobject]@{ name='hooks.json'; path=(Join-Path $ResolvedCodexHome 'hooks.json'); backup=(Join-Path $evidence.path 'hooks.json'); capabilityRoot=$ResolvedCodexHome },
-        [pscustomobject]@{ name='codex-file-tools.yml'; path=(Join-Path ([IO.Directory]::GetParent($ResolvedCodexHome).FullName) '.serena\contexts\codex-file-tools.yml'); backup=(Join-Path $evidence.path 'codex-file-tools.yml'); capabilityRoot=([IO.Directory]::GetParent($ResolvedCodexHome).FullName) }
+        [pscustomobject]@{ name='codex-file-tools.yml'; path=(Join-Path $serenaHomeDir 'contexts\codex-file-tools.yml'); backup=(Join-Path $evidence.path 'codex-file-tools.yml'); capabilityRoot=$serenaHomeDir }
     )
     foreach ($spec in $contentSpecs) {
         if (@($authority.committedResources) -cnotcontains $spec.name) { continue }
@@ -2791,7 +2808,7 @@ function Invoke-EvidenceRestore {
             $environmentBackupSnapshot = Get-RequiredCapabilitySnapshot -Path $environmentBackupPath -CapabilityRoot ([string]$evidence.path) -Name 'Restore User 环境 backup snapshot'
             if (([string]$environmentBackupSnapshot.sha256).ToLowerInvariant() -cne $environmentBackupSha256.ToLowerInvariant()) { throw 'Restore User 环境 backup hash 漂移' }
         }
-        $environmentState = if ([string]$environment.value -ceq $beforeValue -and [string]$environment.valueKind -ceq $beforeKind) { 'before' } elseif ([string]$environment.value -ceq 'D:\Codex\.serena' -and [string]$environment.valueKind -ceq 'String') { 'deployed' } else { 'third' }
+        $environmentState = if ([string]$environment.value -ceq $beforeValue -and [string]$environment.valueKind -ceq $beforeKind) { 'before' } elseif ([string]$environment.value -ceq 'D:\agents\tooling\serena' -and [string]$environment.valueKind -ceq 'String') { 'deployed' } else { 'third' }
         $environmentBackupText = if ($null -eq $environmentBackupPath) { $null } else { Convert-StrictUtf8SnapshotText -Snapshot $environmentBackupSnapshot -Name 'Restore User 环境 backup' }
         $preflight.Add([pscustomobject]@{ kind='environment'; name='environment:SERENA_HOME'; state=$environmentState; beforeValue=$beforeValue; beforeKind=$beforeKind; current=$environment; backupText=$environmentBackupText; backupSha256=$environmentBackupSha256 })
     }
@@ -2875,7 +2892,7 @@ function Invoke-EvidenceRestore {
             if ($null -ne $item.backupText) {
                 Write-AtomicText -Path ([string]$item.current.fixturePath) -Content $item.backupText -ExpectedCurrentSha256 ([string]$item.current.fixtureSha256) -ExpectedCurrentSddl ([string]$item.current.fixtureSddl)
             } else {
-                Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value $item.beforeValue -ValueKind $item.beforeKind -ExpectedValue 'D:\Codex\.serena' -ExpectedValueKind 'String'
+                Set-SerenaEnvironmentValue -ResolvedCodexHome $ResolvedCodexHome -Value $item.beforeValue -ValueKind $item.beforeKind -ExpectedValue 'D:\agents\tooling\serena' -ExpectedValueKind 'String'
             }
         }
         Complete-RestoreAction -Name $item.name -Progress $progress -Manifest $manifest -ManifestState $manifestState

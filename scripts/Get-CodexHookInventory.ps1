@@ -160,7 +160,7 @@ $document = New-CodexHookInventoryDocument `
 
 $runtimeFacts = @(Get-CodexHookRuntimeFacts -Manifest $manifest)
 
-$serenaHomeTarget = 'D:\Codex\.serena'
+$serenaHomeTarget = 'D:\agents\tooling\serena'
 $serenaHomeObservation = @(
     foreach ($scope in @('User', 'Process')) {
         $value = [Environment]::GetEnvironmentVariable('SERENA_HOME', $scope)

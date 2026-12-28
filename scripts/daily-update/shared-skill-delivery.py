@@ -22,8 +22,8 @@ from evidence_io import RunEvidence, _is_reparse
 ROOT = Path(__file__).resolve().parents[2]
 ACTIVE = Path('D:/agents/skills-manager/skills')
 EVIDENCE = Path('D:/agents/run-evidence')
-MAGPIE_SCOPE_EXE = Path('D:/Codex/tools/magpie-scoped-library/magpie-scoped-library.exe')
-MAGPIE_STATE = Path('D:/Codex/.config/magpie/library.json')
+MAGPIE_SCOPE_EXE = Path('D:/Dev/tools/magpie-scoped-library/magpie-scoped-library.exe')
+MAGPIE_STATE = Path('D:/UserData/.config/magpie/library.json')
 SUPPORTED_AGENTS = frozenset(('dsh', 'claude', 'claude-desktop', 'codex', 'antigravity'))
 MAGPIE_MARKER = '.magpie-library'
 
@@ -580,8 +580,8 @@ def audit_artifacts(state, kind, name):
     antigravity = home / '.gemini/config'
     junctions = {
         Path('D:/Codex/.codex/skills'): ACTIVE,
-        antigravity / 'skills': Path('D:/Codex/.config/antigravity/skills'),
-        local / 'Claude-3p': Path('D:/Codex/.claude-home/AppData/Local/Claude-3p'),
+        antigravity / 'skills': Path('D:/agents/hosts/antigravity/config/skills'),
+        local / 'Claude-3p': Path('D:/agents/hosts/claude/AppData/Local/Claude-3p'),
     }
     artifacts = {
         'library.state': [state],

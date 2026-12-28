@@ -89,13 +89,13 @@ async function smoke(name, cmd, args, env, timeoutMs) {
 }
 
 (async () => {
-  const serena = await smoke('serena', 'D:\\Codex\\tools\\PowerShell\\current\\pwsh.exe',
+  const serena = await smoke('serena', 'D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe',
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'D:\\Codex\\.codex\\scripts\\start-serena-mcp.ps1',
-     'start-mcp-server', '--context=D:\\Codex\\.serena\\contexts\\codex-file-tools.yml', '--project-from-cwd',
+     'start-mcp-server', '--context=D:\\agents\\tooling\\serena\\contexts\\codex-file-tools.yml', '--project-from-cwd',
      '--enable-web-dashboard=true', '--open-web-dashboard=false'],
     {}, 120000);
   const cg = await smoke('codegraph', 'cmd.exe',
-    ['/c', 'D:\\Codex\\tools\\codegraph\\current\\bin\\codegraph.cmd', 'serve', '--mcp'],
+    ['/c', 'D:\\agents\\tooling\\codegraph\\current\\bin\\codegraph.cmd', 'serve', '--mcp'],
     { CODEGRAPH_NO_DAEMON: '0', CODEGRAPH_TELEMETRY: '0' }, 60000);
   const text = JSON.stringify(serena) + '\n' + JSON.stringify(cg) + '\n';
   fs.writeFileSync(path.join(outDir, 'mcp-smoke-result.json'), text, { encoding: 'utf8', flag: 'wx' });

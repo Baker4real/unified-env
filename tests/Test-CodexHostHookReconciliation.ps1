@@ -113,7 +113,7 @@ function Remove-ProjectRootMismatchFixture {
     # This cleanup path exists only for the negative ProjectRoot-authority
     # regression. It can delete exactly one marker-owned D:\Codex\.scratch
     # fixture root, never an arbitrary caller-supplied project root.
-    $negativeBase = [System.IO.Path]::GetFullPath('D:\Codex\.scratch').TrimEnd("\", "/")
+    $negativeBase = [System.IO.Path]::GetFullPath('D:\agents\tmp\codex-hook-scratch').TrimEnd("\", "/")
     $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd("\", "/")
     $expectedPath = Join-Path $negativeBase "host-hook-projectroot-mismatch-$RunId"
     Assert-True -Condition ($fullPath.Equals($expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) -Message "拒绝清理非显式 ProjectRoot mismatch fixture：$fullPath"
@@ -658,7 +658,7 @@ try {
     # Cleanup mode must not accept an arbitrary caller-supplied ProjectRoot.
     # This foreign D:\ root has the exact legacy-looking layout and markers
     # that the old parameter-trusting implementation would have deleted.
-    $foreignProjectRoot = Join-Path 'D:\Codex\.scratch' "host-hook-projectroot-mismatch-$testRunId"
+    $foreignProjectRoot = Join-Path 'D:\agents\tmp\codex-hook-scratch' "host-hook-projectroot-mismatch-$testRunId"
     $foreignFixtureRoot = Join-Path $foreignProjectRoot ".scratch\host-hook-reconciliation-tests-$testRunId"
     $foreignProjectMarker = Join-Path $foreignProjectRoot ".owned-by-projectroot-mismatch-$testRunId"
     $foreignFixtureMarker = Join-Path $foreignFixtureRoot ".owned-by-test-$testRunId"

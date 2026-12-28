@@ -244,7 +244,7 @@ function Get-AntigravityDesktopReadback([string[]]$ApplicationPaths, [int]$Sessi
         } else {
             $homePath = [Environment]::GetFolderPath('UserProfile')
             $configDirectory = Join-Path $homePath '.gemini\config'
-            $library = 'D:/Codex/.config/magpie/library.json'
+            $library = 'D:/UserData/.config/magpie/library.json'
             $data = [IO.File]::ReadAllText($library) | ConvertFrom-Json -AsHashtable
             $expected = @($data.skills | Where-Object { $_.agents -contains 'antigravity' -and !$_.offHere } | ForEach-Object name)
             # Electron overlays can occupy Process.MainWindowHandle alongside the real application window.

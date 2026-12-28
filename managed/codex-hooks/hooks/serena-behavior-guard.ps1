@@ -664,8 +664,8 @@ function Invoke-CodexSerenaBehaviorGuardCore {
         [switch]$AllowFixture
     )
 
-    $productionVendor = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
-    $productionHome = 'D:\Codex\.serena'
+    $productionVendor = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
+    $productionHome = 'D:\agents\tooling\serena'
     $productionRuntime = 'D:\Codex\.codex\hooks\lib\CodexHookRuntime.ps1'
     $productionHealth = 'D:\agents\run-evidence\codex-hook-health'
     $fixtureHome = 'D:\agents\projects\统一环境\reports\codex-hook-serena-behavior-fixture\.serena'
@@ -877,8 +877,8 @@ function Get-CodexSerenaBehaviorExecutionConfig {
     $liveRoot = [IO.Path]::GetFullPath('D:\Codex\.codex\hooks').TrimEnd('\', '/')
     if ($fullRoot.Equals($liveRoot, [StringComparison]::OrdinalIgnoreCase)) {
         return [pscustomobject]@{
-            vendorPath = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
-            serenaHome = 'D:\Codex\.serena'
+            vendorPath = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
+            serenaHome = 'D:\agents\tooling\serena'
             runtimePath = 'D:\Codex\.codex\hooks\lib\CodexHookRuntime.ps1'
             healthRoot = 'D:\agents\run-evidence\codex-hook-health'
             allowFixture = $false
@@ -893,7 +893,7 @@ function Get-CodexSerenaBehaviorExecutionConfig {
         throw 'Serena behavior fixture marker 非法'
     }
     [pscustomobject]@{
-        vendorPath = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
+        vendorPath = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
         serenaHome = Join-Path ([IO.Directory]::GetParent($codexHome).FullName) '.serena-hook-fixture'
         runtimePath = Join-Path $fullRoot 'lib\CodexHookRuntime.ps1'
         healthRoot = Join-Path $codexHome 'run-evidence\codex-hook-health'

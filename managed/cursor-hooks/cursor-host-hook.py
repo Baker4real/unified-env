@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any
 
 
-PWSH = Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe")
+PWSH = Path(r"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe")
 GUARD = Path(r"D:\Codex\.codex\hooks\serena-behavior-guard.ps1")
-SERENA_HOOKS = Path(r"D:\Codex\tools\uv\bin\serena-hooks.exe")
+SERENA_HOOKS = Path(r"D:\Dev\tools\uv\bin\serena-hooks.exe")
 GITHUB_CLI = Path(r"D:\Codex\.codex\hooks\codex-github-cli-guard.ps1")
-SERENA_HOME = r"D:\Codex\.serena"
+SERENA_HOME = r"D:\agents\tooling\serena"
 SESSION_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z")
 CREATE_NO_WINDOW = 0x08000000
 MODES = frozenset(
