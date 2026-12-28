@@ -259,25 +259,24 @@ $cases=4
 
 # Build all independent test cases with isolated per-case roots and run them in parallel (max 4 workers).
 $batchSpecs=[Collections.Generic.List[object]]::new()
-function Add-BatchSpec([string]$Tag,[string]$Mode,[string]$Case,[string]$Root,[scriptblock]$Check) {
-    $batchSpecs.Add([pscustomobject]@{tag=$Tag;mode=$Mode;case=$Case;root=$Root;check=$Check})
+function Add-BatchSpec([string]$Tag,[string]$Mode,[string]$Case,[string]$Root,[scriptblock]$Check,[hashtable]$Data=@{}) {
+    $batchSpecs.Add([pscustomobject]@{tag=$Tag;mode=$Mode;case=$Case;root=$Root;check=$Check;data=$Data})
 }
 
 foreach($case in @('running-wrong-path','running-wrong-session','running-wrong-parent','running-unhealthy','running-no-listener')){
     $caseRoot=Join-Path $evidence ('ro-' + $case)
     Copy-InstalledFixture $root $caseRoot
-    $c=$case
-    Add-BatchSpec $c 'Install' $c $caseRoot ({
-        param($result)
-        Assert ($result.exitCode -ne 0 -and $result.report.status -eq 'failed' -and $result.report.changes.Count -eq 0) "Unsafe process accepted: $c $($result.stdout)"
-    }.GetNewClosure())
+    Add-BatchSpec $case 'Install' $case $caseRoot {
+        param($result,$d)
+        Assert ($result.exitCode -ne 0 -and $result.report.status -eq 'failed' -and $result.report.changes.Count -eq 0) "Unsafe process accepted: $($d.c) $($result.stdout)"
+    } @{c=$case}
 }
 
 $empty=Join-Path $evidence 'plan-empty'
-Add-BatchSpec 'plan-empty' 'Plan' 'success' $empty ({
-    param($plan)
-    Assert ($plan.exitCode -eq 0 -and $plan.report.status -eq 'planned' -and -not (Test-Path -LiteralPath (Join-Path $empty 'app'))) 'Plan must not create the target application directory'
-}.GetNewClosure())
+Add-BatchSpec 'plan-empty' 'Plan' 'success' $empty {
+    param($plan,$d)
+    Assert ($plan.exitCode -eq 0 -and $plan.report.status -eq 'planned' -and -not (Test-Path -LiteralPath (Join-Path $d.empty 'app'))) 'Plan must not create the target application directory'
+} @{empty=$empty}
 
 foreach($case in @('bad-hash','wrong-device','wrong-context','different-exe','directory-at-exe','unknown-directory','shortcut-conflict','data-conflict')){
     $caseRoot=Join-Path $evidence $case
@@ -294,26 +293,25 @@ foreach($case in @('bad-hash','wrong-device','wrong-context','different-exe','di
         $link.TargetPath='D:\other\magpie.exe'
         $link.Save()
     }
-    $c=$case; $cr=$caseRoot; $ca=$app
-    Add-BatchSpec $c 'Install' $c $cr ({
-        param($result)
-        Assert ($result.exitCode -ne 0 -and ($c -eq 'wrong-context' -or ($null -ne $result.report -and $result.report.status -eq 'failed'))) "Conflict accepted: $c $($result.stdout) $($result.stderr)"
-        if($c -eq 'bad-hash'){
-            Assert (-not (Test-Path -LiteralPath (Join-Path $ca 'magpie.exe')) -and -not (Test-Path -LiteralPath (Join-Path $cr 'Desktop/Magpie.lnk')) -and (Test-Path -LiteralPath $result.report.downloadPath)) 'Integrity failure must retain the failed download but never publish exe/shortcut'
+    Add-BatchSpec $case 'Install' $case $caseRoot {
+        param($result,$d)
+        Assert ($result.exitCode -ne 0 -and ($d.c -eq 'wrong-context' -or ($null -ne $result.report -and $result.report.status -eq 'failed'))) "Conflict accepted: $($d.c) $($result.stdout) $($result.stderr)"
+        if($d.c -eq 'bad-hash'){
+            Assert (-not (Test-Path -LiteralPath (Join-Path $d.ca 'magpie.exe')) -and -not (Test-Path -LiteralPath (Join-Path $d.cr 'Desktop/Magpie.lnk')) -and (Test-Path -LiteralPath $result.report.downloadPath)) 'Integrity failure must retain the failed download but never publish exe/shortcut'
         }else{
-            Assert (($c -eq 'wrong-context' -or $result.report.changes.Count -eq 0) -and -not (Test-Path -LiteralPath (Join-Path $cr 'downloads.txt'))) "Conflict caused writes: $c"
+            Assert (($d.c -eq 'wrong-context' -or $result.report.changes.Count -eq 0) -and -not (Test-Path -LiteralPath (Join-Path $d.cr 'downloads.txt'))) "Conflict caused writes: $($d.c)"
         }
-        if($c -eq 'different-exe'){Assert ([IO.File]::ReadAllText((Join-Path $ca 'magpie.exe')) -eq 'user-owned-executable') 'Existing different executable was overwritten'}
-    }.GetNewClosure())
+        if($d.c -eq 'different-exe'){Assert ([IO.File]::ReadAllText((Join-Path $d.ca 'magpie.exe')) -eq 'user-owned-executable') 'Existing different executable was overwritten'}
+    } @{c=$case;cr=$caseRoot;ca=$app}
 }
 
 $raceRoot=Join-Path $evidence 'shortcut-race'
-Add-BatchSpec 'shortcut-race' 'Install' 'shortcut-race' $raceRoot ({
-    param($race)
+Add-BatchSpec 'shortcut-race' 'Install' 'shortcut-race' $raceRoot {
+    param($race,$d)
     Assert ($race.exitCode -ne 0 -and $race.report.status -eq 'failed') 'Shortcut created during download must not be overwritten'
     $shell=New-Object -ComObject WScript.Shell
-    Assert ($shell.CreateShortcut((Join-Path $raceRoot 'Desktop/Magpie.lnk')).TargetPath -eq 'D:\other\magpie.exe') 'Racing shortcut target was overwritten'
-}.GetNewClosure())
+    Assert ($shell.CreateShortcut((Join-Path $d.raceRoot 'Desktop/Magpie.lnk')).TargetPath -eq 'D:\other\magpie.exe') 'Racing shortcut target was overwritten'
+} @{raceRoot=$raceRoot}
 
 $pinnedRoot=Join-Path $evidence 'ro-pinned'
 Copy-InstalledFixture $root $pinnedRoot
@@ -338,21 +336,20 @@ Add-BatchSpec 'running-required' 'Verify' 'running-required' $reqHealthyRoot {
 
 foreach($case in @('untrusted-url','missing-hash')){
     $invalidRoot=Join-Path $evidence $case
-    $c=$case; $ir=$invalidRoot
-    Add-BatchSpec $c 'Install' $c $ir ({
-        param($invalid)
-        Assert ($invalid.exitCode -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $ir 'transport.json')) -and -not (Test-Path -LiteralPath (Join-Path $ir 'app'))) "Invalid official metadata reached remote execution: $c"
-    }.GetNewClosure())
+    Add-BatchSpec $case 'Install' $case $invalidRoot {
+        param($invalid,$d)
+        Assert ($invalid.exitCode -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $d.ir 'transport.json')) -and -not (Test-Path -LiteralPath (Join-Path $d.ir 'app'))) "Invalid official metadata reached remote execution: $($d.c)"
+    } @{c=$case;ir=$invalidRoot}
 }
 
 $junctionRoot=Join-Path $evidence 'reparse'
 $redirectRoot=Join-Path $evidence 'redirect-target'
 $null=New-Item -ItemType Directory -Path $junctionRoot,$redirectRoot -Force
 $null=New-Item -ItemType Junction -Path (Join-Path $junctionRoot 'app') -Target $redirectRoot
-Add-BatchSpec 'reparse' 'Install' 'success' $junctionRoot ({
-    param($junction)
-    Assert ($junction.exitCode -ne 0 -and @(Get-ChildItem -LiteralPath $redirectRoot -Force).Count -eq 0) 'Reparse installation path must be refused before writes'
-}.GetNewClosure())
+Add-BatchSpec 'reparse' 'Install' 'success' $junctionRoot {
+    param($junction,$d)
+    Assert ($junction.exitCode -ne 0 -and @(Get-ChildItem -LiteralPath $d.redirectRoot -Force).Count -eq 0) 'Reparse installation path must be refused before writes'
+} @{redirectRoot=$redirectRoot}
 
 $startupTime=([datetimeoffset]'2026-11-10T22:42:20+08:00').LocalDateTime.ToString('yyyy/MM/dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
 $startupLineTemplate="$startupTime magpie 0.1.3616 started (app, pid 14124, windows/amd64); this log: __PORTABLE_LOG__"
@@ -380,22 +377,20 @@ $badLogs=[ordered]@{
 foreach($name in $badLogs.Keys){
     $badLogRoot=Join-Path $evidence ('ro-badlog-' + $name)
     Copy-InstalledFixture $root $badLogRoot $exeStartupUtc ($badLogs[$name]+"`n")
-    $n=$name
-    Add-BatchSpec ('badlog-' + $n) 'Verify' 'running-update-exited' $badLogRoot ({
-        param($invalid)
-        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid startup log accepted: $n"
+    Add-BatchSpec ('badlog-' + $name) 'Verify' 'running-update-exited' $badLogRoot {
+        param($invalid,$d)
+        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid startup log accepted: $($d.n)"
         Assert ($invalid.stdout -notmatch 'unrelated-private-fixture-line') 'Private log content leaked'
-    }.GetNewClosure())
+    } @{n=$name}
 }
 
 foreach($case in @('running-wrong-owner','running-update-wrong-owner','running-update-live-bad-owner','running-update-live-bad-session','running-update-live-bad-name','running-update-live-bad-path','running-update-live-newer-parent')){
     $ownerRoot=Join-Path $evidence ('ro-' + $case)
     Copy-InstalledFixture $root $ownerRoot $exeStartupUtc ($startupLineTemplate+"`n")
-    $c=$case
-    Add-BatchSpec $c 'Verify' $c $ownerRoot ({
-        param($invalid)
-        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid owner/live parent accepted: $c $($invalid.stdout)"
-    }.GetNewClosure())
+    Add-BatchSpec $case 'Verify' $case $ownerRoot {
+        param($invalid,$d)
+        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid owner/live parent accepted: $($d.c) $($invalid.stdout)"
+    } @{c=$case}
 }
 
 $liveParentRoot=Join-Path $evidence 'ro-running-update-live'
@@ -435,7 +430,7 @@ Add-BatchSpec 'multi-explorer-cross-session' 'Verify' 'multi-explorer-cross-sess
 
 $batchResults=Invoke-CaseBatch $batchSpecs.ToArray() 4
 for($i=0;$i -lt $batchSpecs.Count;$i++){
-    & $batchSpecs[$i].check $batchResults[$i]
+    & $batchSpecs[$i].check $batchResults[$i] $batchSpecs[$i].data
     $cases++
 }
 [ordered]@{status='passed';cases=$cases;evidence=$evidence}|ConvertTo-Json -Compress

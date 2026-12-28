@@ -11,15 +11,70 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Invoke-Lint([string[]]$File) {
+$pwshPath = Join-Path $PSHOME 'pwsh.exe'
+
+function Start-LintProcess([string[]]$File) {
     # Out of process, so the exit code and the single-JSON stdout contract are what callers see.
     $command = "& '{0}'" -f ($scriptPath -replace "'", "''")
     if ($File) { $command += ' -Path @({0})' -f (($File | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ',') }
-    $stdout = & pwsh -NoProfile -NonInteractive -Command $command
-    $exitCode = $LASTEXITCODE
-    $lines = @($stdout | Where-Object { $_ -ne '' })
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshPath)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-Command', $command)) { $psi.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    return [pscustomobject]@{
+        process = $proc
+        stdout = $proc.StandardOutput.ReadToEndAsync()
+        stderr = $proc.StandardError.ReadToEndAsync()
+    }
+}
+
+function Complete-LintProcess($Handle) {
+    $proc = $Handle.process
+    try {
+        if (-not $proc.WaitForExit(60000)) { $proc.Kill($true); throw 'Lint subprocess timed out' }
+        $stdoutText = $Handle.stdout.GetAwaiter().GetResult()
+        $exitCode = $proc.ExitCode
+    } finally {
+        if (-not $proc.HasExited) { try { $proc.Kill($true) } catch {} }
+        $proc.Dispose()
+    }
+    $lines = @($stdoutText -split "`r?`n" | Where-Object { $_ -ne '' })
     Assert-True ($lines.Count -eq 1) "Lint must print exactly one JSON line, got $($lines.Count)"
     [pscustomobject]@{ exitCode = $exitCode; report = ($lines[0] | ConvertFrom-Json) }
+}
+
+function Invoke-LintBatch([object[]]$Specs, [int]$MaxParallel = 4) {
+    $results = @{}
+    $active = [Collections.Generic.List[object]]::new()
+    $next = 0
+    try {
+        while ($next -lt $Specs.Count -or $active.Count -gt 0) {
+            while ($next -lt $Specs.Count -and $active.Count -lt $MaxParallel) {
+                $spec = $Specs[$next]
+                $active.Add([pscustomobject]@{ name = $spec.name; handle = (Start-LintProcess $spec.files) })
+                $next++
+            }
+            $done = -1
+            for ($i = 0; $i -lt $active.Count; $i++) {
+                if ($active[$i].handle.process.HasExited) { $done = $i; break }
+            }
+            if ($done -lt 0) { Start-Sleep -Milliseconds 15; continue }
+            $item = $active[$done]
+            $active.RemoveAt($done)
+            $results[$item.name] = Complete-LintProcess $item.handle
+        }
+    } finally {
+        foreach ($item in $active) {
+            try { if (-not $item.handle.process.HasExited) { $item.handle.process.Kill($true) } } catch {}
+            try { $item.handle.process.Dispose() } catch {}
+        }
+    }
+    return $results
 }
 
 function Get-Listing($Report) {
@@ -73,9 +128,16 @@ function Get-Nothing {
 '@, $utf8)
     [System.IO.File]::WriteAllText($broken, "function Get-Broken {`n", $utf8)
 
+    $runs = Invoke-LintBatch @(
+        @{ name = 'repo'; files = $null }
+        @{ name = 'overwrites'; files = @($overwrites, $clean) }
+        @{ name = 'clean'; files = @($clean) }
+        @{ name = 'broken'; files = @($broken) }
+    ) 4
+
     # Every rebinding form is listed against the function or method that declares the parameter. Find-Record has
     # the shape that made managed recycle read back the wrong bin record before 5ac0f50.
-    $result = Invoke-Lint @($overwrites, $clean)
+    $result = $runs['overwrites']
     Assert-True ($result.exitCode -eq 1 -and $result.report.status -eq 'error') "Overwrites must exit 1 with status error, got $($result.exitCode)"
     $expected = @(@(
         '3 Find-Record assigns $original, which is the parameter $Original'
@@ -95,16 +157,16 @@ function Get-Nothing {
 
     # Same-spelling overwrites, reads through another spelling, a nested function's own locals and an empty
     # param() block are clean.
-    $result = Invoke-Lint @($clean)
+    $result = $runs['clean']
     Assert-True ($result.exitCode -eq 0 -and $result.report.status -eq 'ok' -and @($result.report.findings).Count -eq 0) ("Clean file must pass:`n" + ((Get-Listing $result.report) -join "`n"))
 
     # A file that does not parse fails instead of passing unchecked.
-    $result = Invoke-Lint @($broken)
+    $result = $runs['broken']
     $codes = @($result.report.findings | ForEach-Object { '{0}:{1}' -f $_.code, $_.path })
     Assert-True ($result.exitCode -eq 1 -and ($codes -join ',') -ceq "parse-error:$broken") "A parse error must be reported, got: $($codes -join ',')"
 
     # The repository's tracked PowerShell is clean.
-    $result = Invoke-Lint
+    $result = $runs['repo']
     Assert-True ($result.report.files -gt 0) 'The lint must check the tracked PowerShell files'
     Assert-True ($result.exitCode -eq 0) ("Tracked PowerShell overwrites parameters through another spelling:`n" + ((Get-Listing $result.report) -join "`n"))
 } finally {
