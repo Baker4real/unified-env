@@ -191,11 +191,11 @@ intent: 记录家里设备的受控环境事实与差异
 
 守卫默认只读；只有显式 `-Repair` 才允许修改入口、环境或 health 状态。完整验收使用 `-Json -CheckAuth -Strict`，预期 `ok:true`、`authProbe.success:true`、`restartRequired:false`。GitHub 登录和认证验收必须在设备的交互终端执行；SSH 网络登录会话可能无法读取 Windows Credential Manager 中的 DPAPI 凭据，不能复制 token 或配置文件绕过该边界。
 
-## Android 调试工具（当前无可用入口）
+## Android 调试工具（2026-12-28 实测）
 
-- 当前没有可解析的 `adb` 命令，且已知 D 盘 Platform-Tools 与 `adb.cmd` 历史入口均不存在；不得使用这些失效路径。本页不据此推断其他位置是否存在 SDK 组件。
-- 若未来需要手机调试，先取得单独授权安装并记录真实 D 盘入口与版本；安装前不执行任何 `adb` 操作。
-- 手机型号、序列号、当前授权状态、已安装应用版本和密钥位置属于本地易变或敏感事实，不写入仓库，也不能从本页推断当前可访问范围。
+- 本机现役 `adb` 入口经 Scoop 安装在 D 盘：`D:\Scoop\shims\adb.exe` -> `D:\Scoop\apps\adb\current\platform-tools\adb.exe`（2026-12-28 实测 `Android Debug Bridge version 1.0.41` / `Version 37.0.3-16887417`）；历史上已不存在的旧 `adb.cmd` 路径仍不可用。本机默认不常驻 Android SDK / Build-Tools，临时构建时按需装入 `D:\agents\tmp\` 并显式把 `ANDROID_HOME`、`ANDROID_USER_HOME` 与 `GRADLE_USER_HOME` 指到 D 盘。
+- 手机调试默认优先走无线 ADB；在 Antigravity `run_command` 隐藏桌面（`exebox`）下每次命令结束会回收 `adb` daemon，因此无线会话须在单条命令前显式重连目标地址再执行后续 `adb -s` 命令。
+- 手机型号、序列号、私网地址、当前授权状态、已安装应用版本和密钥位置属于本地易变或敏感事实，不写入仓库，也不能从本页推断当前可访问范围。
 
 ## ASUS AI Suite 登录任务（2026-09-27）
 
