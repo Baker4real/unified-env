@@ -148,6 +148,12 @@ jobs:
           path: ~\AppData\Local\pip\Cache
           key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
 
+      - uses: actions/cache@v6
+        if: matrix.module == 'host-safety' || matrix.module == 'shared'
+        with:
+          path: D:\Codex\temp\unified-env-addtype
+          key: ${{ runner.os }}-host-safety-native-${{ hashFiles('scripts/lib/Codex*.cs', 'scripts/lib/CodexHostSafetyNativeLoader.ps1') }}
+
       - name: Prepare canonical project path
         shell: pwsh
         run: |
@@ -171,7 +177,8 @@ jobs:
           $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
           New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
           # install-skill-guarded.ps1 rejects any reparse point ancestor of the managed Python runtime, so copy a real directory here.
-          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
+          # Exclude docs, tests, Tcl/Tk and bytecode caches not needed by skill-supply-chain fixtures to cut copy time.
+          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /XD Doc tcl Tools test idlelib tkinter __pycache__ /NFL /NDL /NJH /NJS /NP
           if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
           $global:LASTEXITCODE = 0
 
@@ -204,7 +211,7 @@ jobs:
         include:
           - name: Python and Node fixtures (heavy git)
             only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
-            jobs: 1
+            jobs: 2
           - name: Python and Node fixtures (rest)
             skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
             jobs: 4
@@ -304,16 +311,8 @@ jobs:
         include:
           - module: host-safety
             profile: fixture
-            name: host-safety fixtures (PurgeBatch)
-            only: '^Test-CodexSafeTreeDeletePurgeBatch\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (PurgeHashReuse)
-            only: '^Test-CodexSafeTreeDeletePurgeHashReuse\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (HashReuse)
-            only: '^Test-CodexSafeTreeDeleteHashReuse\.ps1$'
+            name: host-safety fixtures (HashReuse & Purge)
+            only: '^Test-CodexSafeTreeDelete(HashReuse|PurgeBatch|PurgeHashReuse)\.ps1$'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (Phase1)
@@ -341,6 +340,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+
+      - uses: actions/cache@v6
+        with:
+          path: D:\Codex\temp\unified-env-addtype
+          key: ${{ runner.os }}-host-safety-native-${{ hashFiles('scripts/lib/Codex*.cs', 'scripts/lib/CodexHostSafetyNativeLoader.ps1') }}
 
       - name: Prepare canonical project path
         shell: pwsh
