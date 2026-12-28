@@ -9,6 +9,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -23,7 +24,8 @@ HOST_MANIFEST = MANAGED_ROOT / "host-preflight-manifest.json"
 PREFLIGHT = HOOK_ROOT / "codex-state-preflight.py"
 LAUNCHER = HOOK_ROOT / "lib" / "hidden-console-launcher.py"
 RETIRED_WRAPPER = HOOK_ROOT / "codex-state-preflight.cmd"
-PYTHON = Path(r"D:\Codex\tools\python315-official\python.exe")
+MANIFEST_PYTHON = Path(r"D:\Dev\runtimes\python\3.15\python.exe")
+PYTHON = MANIFEST_PYTHON if MANIFEST_PYTHON.is_file() else Path(sys.executable)
 FIXTURE_ROOT = CANONICAL_FIXTURE_PROJECT_ROOT / "reports" / "codex-state-preflight-test"
 SUBPROCESS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -82,7 +84,7 @@ class CodexStatePreflightTests(unittest.TestCase):
         ]
         self.assertEqual(len(matches), 1)
         hook = matches[0]
-        self.assertEqual(hook["commandPath"], str(PYTHON))
+        self.assertEqual(hook["commandPath"], str(MANIFEST_PYTHON))
         self.assertIsNone(hook["wrapperPath"])
         self.assertEqual(hook["runtimeId"], "python")
         self.assertEqual(hook["launcherRuntimeId"], "python")
@@ -103,7 +105,7 @@ class CodexStatePreflightTests(unittest.TestCase):
                 "-X",
                 "utf8",
                 r"D:\Codex\.codex\hooks\lib\hidden-console-launcher.py",
-                str(PYTHON),
+                str(MANIFEST_PYTHON),
                 "-I",
                 "-S",
                 "-B",
