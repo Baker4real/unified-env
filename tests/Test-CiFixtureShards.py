@@ -115,14 +115,14 @@ class FixtureShardTests(unittest.TestCase):
         self.assertEqual({suite: names for suite, names in seen.items() if len(names) != 1}, {})
 
     def test_skill_supply_chain_python_runtime_is_real_directory(self):
-        # install-skill-guarded.ps1 rejects any reparse point ancestor of D:\Codex\tools\python315-official,
+        # install-skill-guarded.ps1 rejects any reparse point ancestor of D:\Dev\runtimes\python\3.15,
         # so the fixtures job's managed Python runtime for skill-supply-chain must be copied as a real directory.
         step = next(
             s for s in self.jobs['fixtures']['steps']
             if s.get('name') == 'Prepare managed Python runtime'
         )
         run_script = step['run']
-        self.assertIn(r"D:\Codex\tools\python315-official", run_script)
+        self.assertIn(r"D:\Dev\runtimes\python\3.15", run_script)
         self.assertRegex(run_script, r'(?i)\brobocopy\b.*\$managedPythonRoot')
         self.assertNotRegex(
             run_script,

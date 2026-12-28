@@ -168,7 +168,7 @@ jobs:
           if ($pipExit -ne 0) { exit $pipExit }
           if ('${{ matrix.module }}' -eq 'shared') { exit 0 }
 
-          $managedPythonRoot = 'D:\Codex\tools\python315-official'
+          $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
           New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
           # install-skill-guarded.ps1 rejects any reparse point ancestor of the managed Python runtime, so copy a real directory here.
           & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /NFL /NDL /NJH /NJS /NP
@@ -243,13 +243,19 @@ jobs:
           $pipExit = $LASTEXITCODE
           if ($pipExit -ne 0) { exit $pipExit }
 
-          $managedPythonRoot = 'D:\Codex\tools\python315-official'
+          $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
           New-Item -ItemType Directory -Path (Split-Path -Parent $managedPythonRoot) -Force | Out-Null
           if (Test-Path -LiteralPath $managedPythonRoot) { Remove-Item -LiteralPath $managedPythonRoot -Force }
           New-Item -ItemType Junction -Path $managedPythonRoot -Target $env:pythonLocation | Out-Null
           & (Join-Path $managedPythonRoot 'python.exe') -I -c 'import yaml; assert callable(yaml.safe_load)'
           $probeExit = $LASTEXITCODE
           if ($probeExit -ne 0) { exit $probeExit }
+
+          # Legacy alias kept until remaining non-migrated modules switch away from D:\Codex\tools\python315-official.
+          $legacyPythonRoot = 'D:\Codex\tools\python315-official'
+          New-Item -ItemType Directory -Path (Split-Path -Parent $legacyPythonRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $legacyPythonRoot) { Remove-Item -LiteralPath $legacyPythonRoot -Force }
+          New-Item -ItemType Junction -Path $legacyPythonRoot -Target $env:pythonLocation | Out-Null
 
           # Tests launch this pwsh path to create junctions and run the overlay deployment fixture; the runner's PowerShell 7 stands in.
           $managedPwshRoot = 'D:\Codex\tools\PowerShell\7.7.1'
@@ -267,7 +273,7 @@ jobs:
       - name: Run manifest Python and Node fixture tests
         shell: pwsh
         env:
-          PYTHON_PATH: D:\Codex\tools\python315-official\python.exe
+          PYTHON_PATH: D:\Dev\runtimes\python\3.15\python.exe
           # The skill catalog generator only accepts D: paths, so fixture temp roots must not land on the C: runner temp.
           TEMP: D:\Codex\temp
           TMP: D:\Codex\temp
