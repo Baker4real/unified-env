@@ -112,15 +112,14 @@ jobs:
           - module: skill-supply-chain
             profile: fixture
           # The host-safety fixture suites split by name into shards across two jobs. The 10k-file scale suites take
-          # most of the time, so each runs in its own heavy shard; rest A-C and rest D-M take Test-CodexSafeTreeDelete.ps1
-          # and Test-CodexSafeTreeDelete[A-M]*.ps1 except HashReuse. Those seven shards make up the safe-delete-fixtures
-          # job below. rest, here, skips the heavy suites and those names, so a new suite lands in exactly one shard.
-          # rest stays in this job, which a docs-only change still runs, because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1
-          # reads docs/specs.
+          # most of the time, so each runs in its own heavy shard; rest A-C and rest D-Q take Test-CodexSafeTreeDelete.ps1
+          # and Test-CodexSafeTreeDelete[A-Q]*.ps1 except the dedicated shards. Those six shards make up the safe-delete-fixtures
+          # job below. rest, here, skips those names so a new suite lands in exactly one shard, and stays in this job
+          # (which a docs-only change still runs) because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1 reads docs/specs.
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (rest)
-            skip: '^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration|[A-M]\w*)?\.ps1$'
+            skip: '^Test-CodexSafeTreeDelete([A-Q]\w*)?\.ps1$'
           # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish in ~2 minutes.
           - module: host-safety
             profile: diagnostics
@@ -149,7 +148,7 @@ jobs:
           key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
 
       - uses: actions/cache@v6
-        if: matrix.module == 'host-safety' || matrix.module == 'shared'
+        if: matrix.module == 'host-safety' && matrix.profile == 'fixture'
         with:
           path: D:\Codex\temp\unified-env-addtype
           key: ${{ runner.os }}-host-safety-native-${{ hashFiles('scripts/lib/Codex*.cs', 'scripts/lib/CodexHostSafetyNativeLoader.ps1') }}
@@ -210,10 +209,10 @@ jobs:
       matrix:
         include:
           - name: Python and Node fixtures (heavy git)
-            only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
+            only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
-            skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py)$'
+            skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
             jobs: 4
     steps:
       - uses: actions/checkout@v6
@@ -295,7 +294,7 @@ jobs:
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
-  # The heavy host-safety shards and rest A-C / D-M (see the fixtures matrix). Their suites read no docs/ file
+  # The heavy host-safety shards and rest A-C / D-Q (see the fixtures matrix). Their suites read no docs/ file
   # (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
   safe-delete-fixtures:
     name: ${{ matrix.name }}
@@ -331,9 +330,9 @@ jobs:
             only: '^Test-CodexSafeTreeDeleteDeployment\.ps1$'
           - module: host-safety
             profile: fixture
-            name: host-safety fixtures (rest D-M)
-            only: '^Test-CodexSafeTreeDelete[D-M]\w*\.ps1$'
-            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$'
+            name: host-safety fixtures (rest D-Q)
+            only: '^Test-CodexSafeTreeDelete[D-Q]\w*\.ps1$'
+            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse|PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$'
     steps:
       - uses: actions/checkout@v6
 
