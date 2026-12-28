@@ -257,7 +257,7 @@ class RuntimeMigrationAuditTests(unittest.TestCase):
 
         red_old = auditor.audit_migration(
             roots=[],
-            old_prefixes=[r"D:\Codex"],
+            old_prefixes=[r"D:\Codex\tools", r"D:\Codex\.cache"],
             config_files=[npmrc, manager_paths],
             check_missing_targets=True,
         )
@@ -285,7 +285,7 @@ class RuntimeMigrationAuditTests(unittest.TestCase):
 
         red_missing = auditor.audit_migration(
             roots=[],
-            old_prefixes=[r"D:\Codex"],
+            old_prefixes=[r"D:\Codex\tools", r"D:\Codex\.cache"],
             config_files=[npmrc, manager_paths],
             check_missing_targets=True,
         )
@@ -308,7 +308,7 @@ class RuntimeMigrationAuditTests(unittest.TestCase):
 
         green = auditor.audit_migration(
             roots=[],
-            old_prefixes=[r"D:\Codex"],
+            old_prefixes=[r"D:\Codex\tools", r"D:\Codex\.cache"],
             config_files=[npmrc, manager_paths],
             check_missing_targets=True,
         )
@@ -346,7 +346,9 @@ class RuntimeMigrationAuditTests(unittest.TestCase):
             "-I",
             str(SCRIPT_DIR / "runtime_migration_audit.py"),
             "--old-prefix",
-            r"D:\Codex",
+            r"D:\Codex\tools",
+            "--old-prefix",
+            r"D:\Codex\.cache",
             "--include-default-user-configs",
             "--check-missing-targets",
             "--json",
