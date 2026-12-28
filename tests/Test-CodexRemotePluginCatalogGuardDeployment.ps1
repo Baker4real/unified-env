@@ -24,8 +24,8 @@ $entry = Get-Content -Raw -LiteralPath $entryPath
 foreach ($required in @(
     "[ValidateSet('Check', 'Repair', 'Remove')]",
     'D:\Codex\.codex\catalog-guard',
-    'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe',
-    'D:\Codex\tools\python315-official\pythonw.exe',
+    'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe',
+    'D:\Dev\runtimes\python\3.15\pythonw.exe',
     'Codex Remote Plugin Catalog Guard',
     'New-ScheduledTaskTrigger -AtLogOn',
     'CreateNoWindow'

@@ -3,7 +3,7 @@ param(
  [Parameter(Mandatory)][ValidateSet('Validate','Launch','Worker')][string]$Mode,
  [Parameter(Mandatory)][string]$Spec,
  [Parameter(Mandatory)][string]$Receipt,
- [string]$Python='D:/Codex/tools/python315-official/python.exe',
+ [string]$Python='D:/Dev/runtimes/python/3.15/python.exe',
  [string]$ExpectedSpecSha256,
  [string]$ExpectedScriptSha256,
  [switch]$ConfirmApply

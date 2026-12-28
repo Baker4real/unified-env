@@ -20,8 +20,8 @@ $deployedStateRoot = Join-Path $deployedRoot 'state'
 $deployedStatePath = Join-Path $deployedStateRoot 'state.json'
 $catalogRoot = 'D:\Codex\.codex\cache\remote_plugin_catalog'
 $evidenceRoot = 'D:\agents\run-evidence\remote-plugin-catalog-guard'
-$pwshPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
-$pythonwPath = 'D:\Codex\tools\python315-official\pythonw.exe'
+$pwshPath = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
+$pythonwPath = 'D:\Dev\runtimes\python\3.15\pythonw.exe'
 $taskName = 'Codex Remote Plugin Catalog Guard'
 $taskPath = '\'
 $taskDescription = 'Managed by D:\agents\projects\统一环境\scripts\Invoke-CodexRemotePluginCatalogGuard.ps1; owner=codex-remote-plugin-catalog-guard-v1'
@@ -677,7 +677,7 @@ function Get-CatalogFacts {
         if (-not $process.Start()) { throw 'runtime Audit 无法启动。' }
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(30000)) { throw 'runtime Audit 超时。' }
+        if (-not $process.WaitForExit(180000)) { throw 'runtime Audit 超时。' }
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         [void]$stderrTask.GetAwaiter().GetResult()
         $audit = if ([string]::IsNullOrWhiteSpace($stdout)) { $null } else { $stdout | ConvertFrom-Json -Depth 64 -DateKind String }
@@ -980,7 +980,7 @@ function Invoke-Repair {
         $actions.Add('Start-ScheduledTask')
     }
     $processReady = $false
-    for ($attempt = 0; $attempt -lt 80; $attempt++) {
+    for ($attempt = 0; $attempt -lt 720; $attempt++) {
         $processFacts = Get-ProcessFacts -SkipDescendantAudit
         if ($processFacts.ok) { $processReady = $true; break }
         Start-Sleep -Milliseconds 250
