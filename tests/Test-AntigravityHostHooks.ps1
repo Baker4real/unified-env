@@ -8,7 +8,7 @@ $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $managedRoot = Join-Path $projectRoot 'managed\antigravity-hooks'
 $productionProjectRoot = 'D:\agents\projects\统一环境'
 $registeredRoot = Join-Path $productionProjectRoot 'managed\antigravity-hooks'
-$node = 'D:\Codex\tools\bin\node.exe'
+$node = 'D:\Dev\bin\node.exe'
 $guardPath = Join-Path $managedRoot 'antigravity-pretool-guard.mjs'
 $managedHooksPath = Join-Path $managedRoot 'hooks.json'
 $liveHooksPath = Join-Path $env:USERPROFILE '.gemini\config\hooks.json'
@@ -67,7 +67,7 @@ Assert-Equal $LASTEXITCODE 0 "antigravity guard --self-test 必须成功：$self
 $managedJson = Get-Content -LiteralPath $managedHooksPath -Raw -Encoding utf8 | ConvertFrom-Json
 $pwshEntry = $managedJson.'pwsh-preflight-guard'.PreToolUse[0]
 Assert-Equal $pwshEntry.matcher 'run_command|send_message' 'pwsh-preflight-guard matcher 不符'
-Assert-Equal $pwshEntry.hooks[0].command 'python -B -X utf8 D:/Codex/.codex/scripts/antigravity_pretool_guard.py' 'pwsh-preflight-guard command 不符'
+Assert-Equal $pwshEntry.hooks[0].command 'D:/Dev/runtimes/python/3.15/python.exe -B -X utf8 D:/Codex/.codex/scripts/antigravity_pretool_guard.py' 'pwsh-preflight-guard command 不符'
 $entry = $managedJson.'pretool-guard'.PreToolUse[0]
 Assert-Equal $entry.matcher 'run_command|write_file|edit_file|write_to_file|replace_file_content' 'matcher 不符'
 $expectedCommand = "$node $(Join-Path $registeredRoot 'antigravity-pretool-guard.mjs')"

@@ -49,6 +49,7 @@ HOME_PROTECTED_DIRS = (
     r"d:\agents\work",
     r"d:\agents\knowledge-base",
     r"d:\codex\.dotnet-cli",
+    r"d:\dev\dotnet-cli-home",
     r"d:\cdrive-moved",
     r"d:\hermes-data",
     r"d:\apps",
@@ -179,6 +180,7 @@ def resolve_pwsh(pwsh="pwsh"):
             if probe.is_file():
                 return str(probe)
     for fallback in (
+        r"D:\Dev\runtimes\PowerShell\current\pwsh.exe",
         r"D:\Codex\tools\PowerShell\current\pwsh.exe",
         r"C:\Program Files\PowerShell\7\pwsh.exe",
     ):
@@ -254,7 +256,7 @@ def check_reboot_pending():
 
 
 def resolve_powershell_active_version(ps_root):
-    """Resolve current junction target under D:\\Codex\\tools\\PowerShell."""
+    """Resolve current junction target under a PowerShell root (e.g. D:\\Dev\\runtimes\\PowerShell)."""
     cur_link = ps_root / "current"
     if not cur_link.exists():
         return None
@@ -485,26 +487,26 @@ def discover_home_candidates(
         for _, old_exe in archived[1:]:
             maybe_add(old_exe, "d-claude-old", 10 * MB, 3, "Superseded Claude Code binary (newest rollback retained)")
 
-    # 6. D:\Codex\tools\PowerShell\7.*: keep active current target, hook-pinned versions, + newest 1 rollback version
-    ps_root = d_root / "Codex" / "tools" / "PowerShell"
-    if ps_root.is_dir() and not is_reparse_or_symlink(ps_root):
-        active_ver = resolve_powershell_active_version(ps_root)
-        pinned_vers = discover_pinned_powershell_versions(d_root=d_root, pin_files=hook_pin_files)
-        ver_dirs = []
-        for entry in ps_root.iterdir():
-            if entry.is_dir() and not is_reparse_or_symlink(entry) and VERSION_DIR_RE.match(entry.name):
-                ver_dirs.append((version_tuple(entry.name), entry))
-        ver_dirs.sort(key=lambda pair: pair[0], reverse=True)
-        keep_names = set()
-        if active_ver:
-            keep_names.add(active_ver)
-        for _, vd in ver_dirs:
-            if len(keep_names) < 2:
-                keep_names.add(vd.name)
-        keep_names.update(pinned_vers)
-        for _, vd in ver_dirs:
-            if vd.name not in keep_names:
-                maybe_add(vd, "d-pwsh-old", 10 * MB, 7, "Superseded PowerShell 7 version (active + 1 rollback retained)")
+    # 6. D:\Dev\runtimes\PowerShell\7.* (and legacy D:\Codex\tools\PowerShell\7.*): keep active current target, hook-pinned versions, + newest 1 rollback version
+    for ps_root in (d_root / "Dev" / "runtimes" / "PowerShell", d_root / "Codex" / "tools" / "PowerShell"):
+        if ps_root.is_dir() and not is_reparse_or_symlink(ps_root):
+            active_ver = resolve_powershell_active_version(ps_root)
+            pinned_vers = discover_pinned_powershell_versions(d_root=d_root, pin_files=hook_pin_files)
+            ver_dirs = []
+            for entry in ps_root.iterdir():
+                if entry.is_dir() and not is_reparse_or_symlink(entry) and VERSION_DIR_RE.match(entry.name):
+                    ver_dirs.append((version_tuple(entry.name), entry))
+            ver_dirs.sort(key=lambda pair: pair[0], reverse=True)
+            keep_names = set()
+            if active_ver:
+                keep_names.add(active_ver)
+            for _, vd in ver_dirs:
+                if len(keep_names) < 2:
+                    keep_names.add(vd.name)
+            keep_names.update(pinned_vers)
+            for _, vd in ver_dirs:
+                if vd.name not in keep_names:
+                    maybe_add(vd, "d-pwsh-old", 10 * MB, 7, "Superseded PowerShell 7 version (active + 1 rollback retained)")
 
     # 7. D:\Quark\<ver>: keep VERSION active dir + any dir modified in last 7 days
     quark_root = d_root / "Quark"
@@ -838,7 +840,10 @@ def run_home(run_directory, mode="apply", output_path=None, pwsh="pwsh", recycle
     if check_reboot_pending():
         warnings.append("reboot-pending-dism-deferred")
 
-    active_ps = resolve_powershell_active_version(pathlib.Path(r"D:\Codex\tools\PowerShell"))
+    active_ps = (
+        resolve_powershell_active_version(pathlib.Path(r"D:\Dev\runtimes\PowerShell"))
+        or resolve_powershell_active_version(pathlib.Path(r"D:\Codex\tools\PowerShell"))
+    )
     if active_ps:
         for pinned_ver in sorted(discover_pinned_powershell_versions()):
             if pinned_ver != active_ps:

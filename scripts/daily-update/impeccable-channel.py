@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 REPO = 'https://api.github.com/repos/pbakaus/impeccable'
-GH = 'D:/Codex/tools/gh/bin/gh.exe' if os.name == 'nt' else '/usr/bin/gh'
+GH = 'D:/Dev/tools/gh/bin/gh.exe' if os.name == 'nt' else '/usr/bin/gh'
 SITE = 'https://impeccable.style/api/version'
 NPM = 'https://registry.npmjs.org/-/package/impeccable/dist-tags'
 VERSION = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}')

@@ -23,7 +23,7 @@ reports = sibling('closeout_reports', 'report-summary.py')
 PREPARE = str(ROOT / 'modules/skill-supply-chain/implementation/prepare_system_provenance_repair.py')
 MENU = 'D:/Codex/.codex/scripts/apply-skill-menu-i18n-overlay.cjs'
 GUARD = 'D:/Codex/.codex/scripts/install-skill-guarded.ps1'
-NODE = 'D:/Codex/tools/bin/node.exe'
+NODE = 'D:/Dev/bin/node.exe'
 
 
 class StepFailure(Exception):

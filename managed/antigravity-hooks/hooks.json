@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -B -X utf8 D:/Codex/.codex/scripts/antigravity_pretool_guard.py",
+            "command": "D:/Dev/runtimes/python/3.15/python.exe -B -X utf8 D:/Codex/.codex/scripts/antigravity_pretool_guard.py",
             "timeout": 15
           }
         ]
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "D:\\Codex\\tools\\bin\\node.exe D:\\agents\\projects\\统一环境\\managed\\antigravity-hooks\\antigravity-pretool-guard.mjs",
+            "command": "D:\\Dev\\bin\\node.exe D:\\agents\\projects\\统一环境\\managed\\antigravity-hooks\\antigravity-pretool-guard.mjs",
             "timeout": 10
           }
         ]

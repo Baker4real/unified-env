@@ -116,7 +116,7 @@ class ImpeccableChannelTests(unittest.TestCase):
             return BytesIO(json.dumps(responses.pop(request.full_url)).encode())
 
         def github(argv, **options):
-            self.assertEqual(argv[0], 'D:/Codex/tools/gh/bin/gh.exe' if os.name == 'nt' else '/usr/bin/gh')
+            self.assertEqual(argv[0], 'D:/Dev/tools/gh/bin/gh.exe' if os.name == 'nt' else '/usr/bin/gh')
             self.assertLessEqual(options['timeout'], 15)
             self.assertEqual(argv[1:4], ['api', '--hostname', 'github.com'])
             self.assertFalse(options.get('shell'))

@@ -30,7 +30,7 @@ python -B scripts/daily-update/store-update-gate.py verify --config <同一当�
 python -B scripts/daily-update/codex-store-plugins.py --expected-appx-version <已注册版本>
 ~~~
 
-独立插件探针为只读；手工直接调用官方 CLI 列举本地插件时带 `--no-daemon --disable remote_plugin`（如 `D:\Codex\tools\bin\codex.exe --no-daemon plugin list --disable remote_plugin --json`），避免隔离 shell 中因守护进程缺失或远端插件目录拉取阻塞 30 秒以上。`codex-plugins` 发布单位必须同时绑定 `codex-plugin-adoption.json`（`equals: {"ok": true, "status": "verified"}`）和 `post-refresh/result.json`（`equals: {"ok": true, "status": "healthy"}`）。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
+独立插件探针为只读；手工直接调用官方 CLI 列举本地插件时带 `--no-daemon --disable remote_plugin`（如 `D:\Dev\bin\codex.exe --no-daemon plugin list --disable remote_plugin --json`），避免隔离 shell 中因守护进程缺失或远端插件目录拉取阻塞 30 秒以上。`codex-plugins` 发布单位必须同时绑定 `codex-plugin-adoption.json`（`equals: {"ok": true, "status": "verified"}`）和 `post-refresh/result.json`（`equals: {"ok": true, "status": "healthy"}`）。新流程可绑定同时包含这两项的 Store Apply 或 Verify 回执。修复失败并获准回退时，用 `store-update-gate.py rollback --config <同一当次.json>` 恢复旧注册包。保留 Apply 和 Rollback 的各自收据。另行核对应用配置中的版本化路径，以及回退后的客户端和插件行为。
 
 ### HTTP 发布包元数据
 
@@ -404,7 +404,7 @@ go test -mod=readonly -tags nogui -count=1 -run 'TestLibraryScoped|TestEveryRout
 go build -mod=readonly -tags nogui -trimpath -ldflags '-s -w -X main.version=v0.1.4652+libraryscope.1' -o <D盘候选产物路径> .
 ~~~
 
-`register`、`deliver` 和 `scoped-mcp` 使用独立的 [Magpie 限定写入器](D:/Codex/tools/magpie-scoped-library/magpie-scoped-library.exe)。在候选验收和批准后部署。分发前核对 `--version` 的 `+libraryscope.1` 能力标识、`GET /api/library/scoped` 的 `scopeVersion` 和后端实际 `statePath`。任一不匹配则停止分发。`verify` 只读。
+`register`、`deliver` 和 `scoped-mcp` 使用独立的 [Magpie 限定写入器](D:/Dev/tools/magpie-scoped-library/magpie-scoped-library.exe)。在候选验收和批准后部署。分发前核对 `--version` 的 `+libraryscope.1` 能力标识、`GET /api/library/scoped` 的 `scopeVersion` 和后端实际 `statePath`。任一不匹配则停止分发。`verify` 只读。
 
 受管写入按同一 Library 状态文件加跨进程锁，撞到正在进行的写入时返回 `magpie-scoped-write-busy`。在锁持有期间暂缓普通 Magpie 的 Library 页面、CLI 写入及云同步。普通 Magpie 使用自己的进程内锁，Library 读取、应用启动和全库 `sync` 也可能触发独立调和。
 

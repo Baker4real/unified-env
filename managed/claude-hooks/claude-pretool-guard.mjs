@@ -657,7 +657,7 @@ function rgAsarPath(command) {
 
 function rgAsarReason(path) {
   return `rg 把 ${path} 当成一个文件整个搜：命中是一整行压缩 JS，看不出在包里哪个文件，带上下文时输出动辄上万字符。` +
-    '改用 python -B -I D:\\Codex\\tools\\asar-extract\\asar_extract.py grep <asar> <正则>，每条命中带包内文件名和偏移；' +
+    '改用 python -B -I D:\\Dev\\tools\\asar-extract\\asar_extract.py grep <asar> <正则>，每条命中带包内文件名和偏移；' +
     "--paths <正则> 只搜部分文件（如 '^out/' 跳过 node_modules），--context N 改两侧字符数。" +
     '要读整段代码时，用同一脚本的 list <asar> --grep <正则> 找文件，extract <asar> <包内路径> --out <空目录> 解到 scratchpad，再对解出的文件用 rg' +
     `（${GUIDANCE}\\windows-pwsh-command-guidelines\\rg-and-grep-tool.md）。`
@@ -1593,7 +1593,7 @@ function fileDeleteDecision(command) {
 // in the same script hides a parameter error; only parameter-error lines deny here. The entry reads .ps1 files only, and
 // the command text itself is not checked because one pwsh start costs about half a second.
 const PWSH = [
-  'D:\\Codex\\tools\\PowerShell\\current\\pwsh.exe',
+  'D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe',
   'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
 ].find(existsSync) || 'pwsh'
 const CHECKED_POWERSHELL = 'D:\\Codex\\.codex\\scripts\\Invoke-CheckedPowerShell.ps1'
@@ -2470,7 +2470,7 @@ if (process.argv.includes('--self-test')) {
     ['Bash', "rg -a -o 'wsl.exe' /c/x/resources/app.asar", true],
     ['PowerShell', 'rg -n wsl D:\\x\\resources\\app.asar.unpacked', false],
     ['PowerShell', "rg --files D:\\x\\resources -g '*.asar'", false],
-    ['PowerShell', "python -B -I D:\\Codex\\tools\\asar-extract\\asar_extract.py grep 'D:\\x\\resources\\app.asar' 'wsl\\.exe' --paths '^out/' --context 120", false],
+    ['PowerShell', "python -B -I D:\\Dev\\tools\\asar-extract\\asar_extract.py grep 'D:\\x\\resources\\app.asar' 'wsl\\.exe' --paths '^out/' --context 120", false],
     ['PowerShell', "rg -n 'app\\.asar' D:\\x\\notes.md", false]
   ]
   const scripts = new Map(Object.entries({

@@ -1080,7 +1080,7 @@ function Assert-CodexHookHostPreflightManifest {
     $expectedHookIdentityHashes = @{
         'codex-state-preflight' = '44f9d264aae5ba28ed447be655a359e6d1a5f903f16434040b5449df45462201'
         'serena-activate' = '0c7a8fab810598483337246c8f8e99c0a675c14310cdaa1943695825f1d7941e'
-        'github-cli' = '67b27fd5172c4b9006cd6be8e2cb87d4d1719e56c21aef0189013af478932dff'
+        'github-cli' = '3f1161b51ab3ccde3de62f2ec7ccf2f4989015ba64bc19c41820db95c8637f48'
         'serena-cleanup' = '92d7185af6f7a10654b3bc69059053e0814353448a93511732f565f62183d29f'
         'serena-reminder' = 'f8f1d8ec12d3de4068b740226cf66fe86000ebfb743a13741b45f565bd26c846'
     }

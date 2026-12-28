@@ -10,7 +10,7 @@ $managedRoot = Join-Path $projectRoot 'managed\claude-hooks'
 # 从导出快照等其他位置运行时，行为测试用的是本目录下的副本。
 $productionProjectRoot = 'D:\agents\projects\统一环境'
 $registeredRoot = Join-Path $productionProjectRoot 'managed\claude-hooks'
-$node = 'D:\Codex\tools\bin\node.exe'
+$node = 'D:\Dev\bin\node.exe'
 $guardPath = Join-Path $managedRoot 'claude-pretool-guard.mjs'
 $stopHookPath = Join-Path $managedRoot 'claude-stop-handoff-lint.mjs'
 $pushGuardPath = Join-Path $managedRoot 'claude-public-push-guard.mjs'

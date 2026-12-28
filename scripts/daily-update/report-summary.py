@@ -22,7 +22,7 @@ KINDS = ('menu', 'closure', 'catalog')
 
 def command(kind):
     if kind == 'menu':
-        return ['D:/Codex/tools/bin/node.exe', 'D:/Codex/.codex/scripts/audit-skill-menu-i18n.cjs', '--json']
+        return ['D:/Dev/bin/node.exe', 'D:/Codex/.codex/scripts/audit-skill-menu-i18n.cjs', '--json']
     if kind == 'closure':
         return [sys.executable, '-B', 'D:/agents/skills-manager/skills/skill-install-guard/scripts/skill_resource_closure.py',
                 '--root', 'D:/agents/skills-manager/skills', '--strict', '--format', 'json']
