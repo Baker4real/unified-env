@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('All', 'S1-S4', 'S5-S9', 'S10', 'S11a-S12', 'S11b')]
+    [string]$Slice = 'All'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -18,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $deployTool = Join-Path $projectRoot 'scripts\Deploy-CodexSafeTreeDelete.ps1'
 . (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDeleteClosure.ps1')
+$runNonce = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $fixtureRoot = Join-Path $projectRoot ("reports\safe-tree-delete-test-{0}" -f ([guid]::NewGuid().ToString('N')))
 
 function Assert-True {
@@ -58,7 +62,7 @@ exit $(if (Test-Path Variable:LASTEXITCODE) { $LASTEXITCODE } else { 0 })
         StateRoot = $stateRoot
         ShimPath = $shimPath
         ProjectRoot = $projectRoot
-        MutexName = ('Local\std-deploy-test-{0}' -f $Name)
+        MutexName = ('Local\std-deploy-test-{0}-{1}' -f $Name, $runNonce)
         OriginalShimSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
             [IO.File]::ReadAllBytes($shimPath))).ToLowerInvariant()
     }
@@ -278,9 +282,90 @@ if ($null -ne $env:CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER) {
     Remove-Item Env:\CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER -ErrorAction Stop
 }
 
+if ($Slice -ceq 'All') {
+    # S1-S12 各切片使用独立 fixtureRoot/stateRoot/MutexName，并行执行缩短墙钟而不缩短任何等待窗口。
+    $sliceOrder = @('S1-S4', 'S5-S9', 'S10', 'S11a-S12', 'S11b')
+    $dispatchOrder = @('S5-S9', 'S1-S4', 'S10', 'S11b', 'S11a-S12')
+    $maxParallel = 4
+    $sliceOutputs = @{}
+    $active = [Collections.Generic.List[object]]::new()
+    $nextIndex = 0
+    try {
+        while ($nextIndex -lt $dispatchOrder.Count -or $active.Count -gt 0) {
+            while ($nextIndex -lt $dispatchOrder.Count -and $active.Count -lt $maxParallel) {
+                $sliceName = $dispatchOrder[$nextIndex]
+                $psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+                $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+                foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-Slice', $sliceName)) {
+                    $psi.ArgumentList.Add($arg)
+                }
+                $proc = [Diagnostics.Process]::Start($psi)
+                $active.Add([pscustomobject]@{
+                    Slice = $sliceName
+                    Process = $proc
+                    Stdout = $proc.StandardOutput.ReadToEndAsync()
+                    Stderr = $proc.StandardError.ReadToEndAsync()
+                })
+                $nextIndex++
+            }
+            $doneIdx = -1
+            for ($i = 0; $i -lt $active.Count; $i++) {
+                if ($active[$i].Process.HasExited) { $doneIdx = $i; break }
+            }
+            if ($doneIdx -lt 0) {
+                Start-Sleep -Milliseconds 50
+                continue
+            }
+            $item = $active[$doneIdx]
+            $active.RemoveAt($doneIdx)
+            $item.Process.WaitForExit()
+            $outText = $item.Stdout.GetAwaiter().GetResult()
+            $errText = $item.Stderr.GetAwaiter().GetResult()
+            $code = $item.Process.ExitCode
+            $item.Process.Dispose()
+            $sliceOutputs[$item.Slice] = [pscustomobject]@{ ExitCode = $code; Stdout = $outText; Stderr = $errText }
+        }
+    } finally {
+        foreach ($item in $active) {
+            try { if (-not $item.Process.HasExited) { $item.Process.Kill($true) } } catch {}
+            try { $item.Process.Dispose() } catch {}
+        }
+        if ($null -ne $ambientPlanWalkerEnv -and $ambientPlanWalkerEnv.Length -gt 0) {
+            $env:CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER = $ambientPlanWalkerEnv
+        } elseif (Test-Path Env:\CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER) {
+            Remove-Item Env:\CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER -ErrorAction SilentlyContinue
+        }
+    }
+    $failedSlices = [Collections.Generic.List[string]]::new()
+    foreach ($sliceName in $sliceOrder) {
+        $res = $sliceOutputs[$sliceName]
+        if (-not [string]::IsNullOrEmpty($res.Stdout)) {
+            [Console]::Out.Write($res.Stdout)
+        }
+        if (-not [string]::IsNullOrEmpty($res.Stderr)) {
+            [Console]::Error.Write($res.Stderr)
+        }
+        if ($res.ExitCode -ne 0) {
+            $failedSlices.Add(('{0}(exit={1})' -f $sliceName, $res.ExitCode))
+        }
+    }
+    if ($failedSlices.Count -gt 0) {
+        throw ('Deployment 切片失败：{0}' -f ($failedSlices -join ', '))
+    }
+    Write-Output 'DEPLOYMENT-TESTS OK'
+    Write-Output 'DEPLOYMENT DONE'
+    return
+}
+
 try {
     [void][IO.Directory]::CreateDirectory($fixtureRoot)
 
+    if ($Slice -ceq 'S1-S4') {
     # ---- S1：BootstrapGate → Deploy 全路径 ----
     $s1 = New-ScenarioRoot -Name 's1'
     Write-Output 'STEP s1-bootstrap'
@@ -348,7 +433,9 @@ try {
     Assert-True (-not [IO.File]::Exists($markerPath)) '回滚后 marker 必须删除'
     Assert-True (([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
         [IO.File]::ReadAllBytes($s4.ShimPath))).ToLowerInvariant()) -ceq $s4.OriginalShimSha) '回滚后 shim 必须恢复原字节'
+    }
 
+    if ($Slice -ceq 'S5-S9') {
     # ---- S5：崩溃@60 → previous closure 前置 + 回滚 ----
     $s5 = New-ScenarioRoot -Name 's5'
     Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'crash60' -Scenario $s5 -PreviousClosureSha256 ('dead' * 8) | Out-Null
@@ -426,7 +513,9 @@ try {
     Assert-True ($markerRefuseOutput -match 'maintenance') 'marker 在场时 shim 必须失败闭锁'
     [void][IO.File]::Delete($markerPath9)
     Invoke-DeployTool -Mode RecoverRollback -DeploymentId 'gate-proof' -Scenario $s9 | Out-Null
+    }
 
+    if ($Slice -ceq 'S10') {
     # ---- S10：#77 等锁超时报告持锁者（gate holder 面包屑）；#93 起等锁时长走测试 seam ----
     # 等锁覆盖 seam 不带测试 seam 时必须拒绝（生产入口无可达路径）。
     $misuseWait = Assert-Throws -Message 'GateWaitSecondsForTest 不带测试 seam 必须拒绝' -Action {
@@ -579,10 +668,12 @@ exit 3
     $liveResult = Complete-FixturePwsh -Call $liveHolder -TimeoutSeconds 90
     Assert-True ($liveResult.ExitCode -eq 7) "持锁 shim 必须透传 entry 退出码：$($liveResult.ExitCode)"
     Assert-True (-not [IO.File]::Exists($liveBreadcrumbPath)) '持锁 shim 释放锁前必须删除面包屑'
+    }
+
+    if ($Slice -cin @('S11a-S12', 'S11b')) {
     # ---- S11：#93 legacy drain 范围 seam（其他会话的受管调用不阻塞 fixture 部署）----
     # 模拟进程的命令行带入口标记（既有 drain 的全机匹配条件）：生产 drain 会把它们计入。
     # 测试 seam 生效时 drain 只认命令行同时含本次 state root 的进程。
-    Write-Output 'STEP s11-drain-scope'
     $drainSimScript = Join-Path $fixtureRoot 'invoke-safe-tree-delete-foreign-sim.ps1'
     [IO.File]::WriteAllText($drainSimScript, @'
 param([string]$SignalRoot, [string]$Marker)
@@ -615,6 +706,8 @@ exit 0
             '-ProjectRootForTest', $Scenario.ProjectRoot, '-MutexNameForTest', $Scenario.MutexName)
     }
 
+    if ($Slice -ceq 'S11a-S12') {
+    Write-Output 'STEP s11-drain-scope'
     # Leg A：命令行含入口标记、但不含本次 state root 的外部进程（模拟其他会话经 shim 调用）
     # 不得阻塞 fixture 部署；部署完成时它仍在运行。
     $s11a = New-ScenarioRoot -Name 's11a'
@@ -630,7 +723,9 @@ exit 0
     [IO.File]::WriteAllText((Join-Path $s11aSignals 'sim-release'), '')
     $foreignResult = Complete-FixturePwsh -Call $foreign -TimeoutSeconds 60
     Assert-True ($foreignResult.ExitCode -eq 0) "外部模拟进程必须正常退出：$($foreignResult.Stderr)"
+    }
 
+    if ($Slice -ceq 'S11b') {
     # Leg B：命令行含入口标记且含本次 state root 的进程仍阻塞 drain（seam 不是关掉 drain）；
     # 它退出后 drain 收敛、部署完成。
     $s11b = New-ScenarioRoot -Name 's11b'
@@ -659,7 +754,10 @@ exit 0
     Assert-True ([IO.File]::Exists($drainedPath)) '标记进程退出后 40-legacy-drained 必须落盘'
     [void](Complete-FixturePwsh -Call $marked -TimeoutSeconds 60)
     Write-Output 'S11 drain-scope OK'
+    }
+    }
 
+    if ($Slice -ceq 'S11a-S12') {
     # ---- S12：legacy drain 排除自身祖先链时，被复用的父 PID 不算祖先，父链成环也必须终止 ----
     # 祖先链上溯是部署工具里的纯函数：取出它的源码，在独立 runspace 里对合成进程表求值并
     # 设超时，回归成死循环时报错，而不是挂住整个套件。
@@ -717,8 +815,7 @@ exit 0
     $selfChain = @{ 500 = (New-ProcessRow 500 50) }
     Assert-True ((Get-AncestorIdText -Table $selfChain -Start 500) -ceq '500') '父 PID 等于自身时的祖先集合不对'
     Write-Output 'S12 ancestor-chain OK'
-
-    Write-Output 'DEPLOYMENT-TESTS OK'
+    }
 } finally {
     foreach ($call in $gateHolderProcesses) {
         try { Stop-FixturePwsh -Call $call } catch { }
@@ -742,4 +839,4 @@ exit 0
         Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Write-Output 'DEPLOYMENT DONE'
+if ($Slice -ceq 'All') { Write-Output 'DEPLOYMENT DONE' }

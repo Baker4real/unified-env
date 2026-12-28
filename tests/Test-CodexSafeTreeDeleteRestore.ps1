@@ -144,7 +144,7 @@ function Invoke-Restore {
         -FixtureEvidenceRoot $evidenceRoot
 }
 
-function Start-RestoreCrash {
+function Start-RestoreCrashProcess {
     param(
         [Parameter(Mandatory)][object]$Case,
         [Parameter(Mandatory)]
@@ -170,10 +170,23 @@ function Start-RestoreCrash {
         [void]$processInfo.ArgumentList.Add($argument)
     }
     $process = [Diagnostics.Process]::Start($processInfo)
+    return [pscustomobject]@{
+        Scenario = $Scenario
+        MarkerPath = $markerPath
+        Process = $process
+        Stdout = $process.StandardOutput.ReadToEndAsync()
+        Stderr = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Complete-RestoreCrashProcess {
+    param([Parameter(Mandatory)][object]$Handle)
+
+    $process = $Handle.Process
     try {
-        Assert-True ($process.WaitForExit(15000)) "Restore crash $Scenario 必须在超时内退出"
-        Assert-True ($process.ExitCode -ne 0) "Restore crash $Scenario 必须非零退出"
-        Assert-True ([IO.File]::Exists($markerPath)) "Restore crash $Scenario 必须到达精确 checkpoint"
+        Assert-True ($process.WaitForExit(30000)) "Restore crash $($Handle.Scenario) 必须在超时内退出"
+        Assert-True ($process.ExitCode -ne 0) "Restore crash $($Handle.Scenario) 必须非零退出"
+        Assert-True ([IO.File]::Exists($Handle.MarkerPath)) "Restore crash $($Handle.Scenario) 必须到达精确 checkpoint"
     } finally {
         if (-not $process.HasExited) { $process.Kill($true) }
         [void]$process.WaitForExit(10000)
@@ -381,9 +394,34 @@ try {
     [IO.File]::WriteAllText($quarantineChild, 'restore-child', [Text.UTF8Encoding]::new($false))
     [void](Invoke-Restore -Case $treeDriftCase -ApprovedTransactionSha256 $treeDriftCase.apply.transactionSha256)
 
-    foreach ($scenario in @('after-intent', 'after-rename', 'after-target-verification', 'after-complete-journal')) {
+    # Launch all 5 independent crash subprocesses in parallel, then verify & replay each deterministically.
+    $crashScenarios = @('after-intent', 'after-rename', 'after-target-verification', 'after-complete-journal')
+    $crashEntries = [Collections.Generic.List[object]]::new()
+    foreach ($scenario in $crashScenarios) {
         $crashCase = New-RestoreCase -Name ("crash-$($scenario.Replace('after-', ''))")
-        Start-RestoreCrash -Case $crashCase -Scenario $scenario
+        $crashEntries.Add([pscustomobject]@{ Scenario = $scenario; Case = $crashCase })
+    }
+    $renameDriftCase = New-RestoreCase -Name 'rename-crash-tree-drift'
+    $crashHandles = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($entry in $crashEntries) {
+            $crashHandles.Add((Start-RestoreCrashProcess -Case $entry.Case -Scenario $entry.Scenario))
+        }
+        $renameDriftHandle = Start-RestoreCrashProcess -Case $renameDriftCase -Scenario 'after-rename'
+        $crashHandles.Add($renameDriftHandle)
+        foreach ($handle in $crashHandles) {
+            Complete-RestoreCrashProcess -Handle $handle
+        }
+        $crashHandles.Clear()
+    } finally {
+        foreach ($handle in $crashHandles) {
+            try { if (-not $handle.Process.HasExited) { $handle.Process.Kill($true) } } catch {}
+            try { $handle.Process.Dispose() } catch {}
+        }
+    }
+    foreach ($entry in $crashEntries) {
+        $crashCase = $entry.Case
+        $scenario = $entry.Scenario
         $transactionSha = (Get-FileSnapshot -Path $crashCase.apply.transactionPath).sha256
         $crashReplay = Invoke-Restore -Case $crashCase -ApprovedTransactionSha256 $transactionSha
         Assert-True ($crashReplay.restored -eq $true) "Restore crash $scenario 必须可重放"
@@ -391,8 +429,6 @@ try {
             "Restore crash $scenario 只能留下四份一致 journal"
     }
 
-    $renameDriftCase = New-RestoreCase -Name 'rename-crash-tree-drift'
-    Start-RestoreCrash -Case $renameDriftCase -Scenario 'after-rename'
     $renamedChild = Join-Path $renameDriftCase.targetPath 'nested\child.txt'
     [IO.File]::WriteAllText($renamedChild, 'post-rename-drift', [Text.UTF8Encoding]::new($false))
     $renameCrashSha = (Get-FileSnapshot -Path $renameDriftCase.apply.transactionPath).sha256

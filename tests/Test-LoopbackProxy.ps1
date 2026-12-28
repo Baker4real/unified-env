@@ -103,7 +103,7 @@ $serverPsi.CreateNoWindow = $true
 $server = [Diagnostics.Process]::Start($serverPsi)
 try {
     $port = $null
-    for ($i = 0; $i -lt 50 -and -not $port; $i++) {
+    for ($i = 0; $i -lt 150 -and -not $port; $i++) {
         if (Test-Path -LiteralPath $portPath -PathType Leaf) { $port = [IO.File]::ReadAllText($portPath).Trim() }
         if (-not $port) { Start-Sleep -Milliseconds 100 }
     }

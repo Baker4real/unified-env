@@ -14,7 +14,9 @@ passes a fixture knowledge base under the run directory, so the live knowledge b
 [CmdletBinding()]
 param(
     [string]$EvidenceRoot = 'D:/agents/run-evidence/managed-recycle-tests',
-    [switch]$SkipLiveRecycle
+    [switch]$SkipLiveRecycle,
+    [ValidateSet('All', 'Git1', 'Git2', 'Git3')]
+    [string]$GitSlice = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -214,6 +216,30 @@ $longTree = Join-Path $fixtures 'tree-long'
 $longFile = $null
 
 try {
+    if ($GitSlice -eq 'All') {
+    # Launch the 3 independent git-heavy case groups in parallel child processes while running the fast non-git cases.
+    $gitSliceOrder = @('Git1', 'Git2', 'Git3')
+    $gitSliceHandles = [Collections.Generic.List[object]]::new()
+    foreach ($sliceName in $gitSliceOrder) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-EvidenceRoot', $EvidenceRoot, '-SkipLiveRecycle', '-GitSlice', $sliceName)) {
+            $psi.ArgumentList.Add($arg)
+        }
+        $proc = [Diagnostics.Process]::Start($psi)
+        $gitSliceHandles.Add([pscustomobject]@{
+            Slice = $sliceName
+            Process = $proc
+            Stdout = $proc.StandardOutput.ReadToEndAsync()
+            Stderr = $proc.StandardError.ReadToEndAsync()
+        })
+    }
+
     Assert-Case 'plan refuses relative and missing targets' {
         Assert-Refused (Invoke-Plan 'relative\target') 'target-not-fully-qualified'
         Assert-Refused (Invoke-Plan (Join-Path $fixtures 'missing')) 'target-missing'
@@ -390,7 +416,9 @@ try {
         $cleared = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
         if ($cleared.exitCode -ne 0 -or $cleared.json.status -ne 'checked') { throw "Check still refused after the pages were repointed: $($cleared.stdout)" }
     }
+    } # end non-git pre-cases when GitSlice -eq 'All'
 
+    if ($GitSlice -eq 'Git1') {
     Assert-Case 'check and plan refuse git work the recycle would lose, and apply rechecks with the authorization the plan recorded' {
         $remote = Join-Path $fixtures 'git-remote.git'
         $repo = New-Tree 'tree-git'
@@ -512,7 +540,9 @@ try {
             throw "The unreadable nested repository was not reported as an error: $($broken.stdout)"
         }
     }
+    } # end Git1
 
+    if ($GitSlice -eq 'Git2') {
     Assert-Case 'check reads a target typed in another letter case and a nested repository whose name has a space' {
         $remote = Join-Path $fixtures 'git-remote-space.git'
         Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
@@ -606,7 +636,9 @@ try {
             }
         }
     }
+    } # end Git2
 
+    if ($GitSlice -eq 'Git3') {
     Assert-Case 'check matches index paths whose letter case differs from the disk' {
         $repo = New-Tree 'tree-git-index-case'
         $docs = Join-Path $repo 'Docs'
@@ -717,6 +749,34 @@ try {
         $linkedWork = @($response.json.gitUnsavedWork)
         if ($linkedWork.Count -ne 1 -or $linkedWork[0].workTree -ne $linked -or $linkedWork[0].headOnlyCommits -ne 1 -or $linkedWork[0].uncommitted -ne 0) {
             throw "The commit only the linked worktree's HEAD holds was not counted: $($response.stdout)"
+        }
+    }
+    } # end Git3
+
+    if ($GitSlice -eq 'All') {
+    # Collect the 3 parallel git slice results in deterministic order before continuing.
+    try {
+        foreach ($handle in $gitSliceHandles) {
+            if (-not $handle.Process.WaitForExit(120000)) {
+                $handle.Process.Kill($true)
+                throw "ManagedRecycle git slice $($handle.Slice) timed out."
+            }
+            $sliceOut = $handle.Stdout.GetAwaiter().GetResult()
+            $sliceErr = $handle.Stderr.GetAwaiter().GetResult()
+            $sliceExit = $handle.Process.ExitCode
+            $handle.Process.Dispose()
+            $parsedSlice = try { $sliceOut | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($null -eq $parsedSlice -or $null -eq $parsedSlice.results) {
+                $cases.Add([pscustomobject]@{ name = "git-slice-$($handle.Slice)"; status = 'failed'; reason = "Invalid slice output (exit $sliceExit): $sliceErr" })
+            } else {
+                foreach ($row in @($parsedSlice.results)) { $cases.Add($row) }
+            }
+        }
+        $gitSliceHandles.Clear()
+    } finally {
+        foreach ($handle in $gitSliceHandles) {
+            try { if (-not $handle.Process.HasExited) { $handle.Process.Kill($true) } } catch {}
+            try { $handle.Process.Dispose() } catch {}
         }
     }
 
@@ -978,6 +1038,7 @@ try {
         }
         Assert-Refused (Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', (Join-Path $fixtures 'missing-subprocess'))) 'target-missing'
     }
+    } # end non-git post-cases when GitSlice -eq 'All'
 }
 finally {
     # Leave fixtures as evidence, minus the two shapes later tools trip on: junction links and a path over MAX_PATH.

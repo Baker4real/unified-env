@@ -144,11 +144,12 @@ if ($Case -in @('require-running','running-required')) { $extra.RequireRunning=$
 & $Entry -Mode $Mode -Target office -ExpectedComputerName FIXTURE-PC -InteractiveUser 'FIXTURE-PC\DesktopUser' -Architecture amd64 -InstallDirectory (Join-Path $Root 'app') -EvidenceRoot (Join-Path $Root 'evidence') @extra
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 '@ | Set-Content -LiteralPath (Join-Path $bin 'caller.ps1') -Encoding utf8
-function Invoke-Case([string]$Mode,[string]$Case,[string]$Root) {
+function Start-CaseProcess([string]$Mode,[string]$Case,[string]$Root) {
     $null=New-Item -ItemType Directory -Path (Join-Path $Root 'Desktop') -Force
     $psi=[Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     foreach($arg in @('-NoProfile','-File',(Join-Path $bin 'caller.ps1'),(Join-Path $bin 'Invoke-RemoteMagpiePortable.ps1'),$Mode,$Root,(Join-Path $evidence 'metadata.json'),$Case)){ $psi.ArgumentList.Add($arg) }
     $psi.UseShellExecute=$false
+    $psi.CreateNoWindow=$true
     $psi.RedirectStandardOutput=$true
     $psi.RedirectStandardError=$true
     $psi.StandardOutputEncoding=$utf8
@@ -157,13 +158,81 @@ function Invoke-Case([string]$Mode,[string]$Case,[string]$Root) {
     $psi.Environment['MAGPIE_CASE_ROOT']=$Root
     $psi.Environment['MAGPIE_BYTES']=$bytes
     $p=[Diagnostics.Process]::Start($psi)
-    $outTask=$p.StandardOutput.ReadToEndAsync()
-    $errTask=$p.StandardError.ReadToEndAsync()
-    if(-not $p.WaitForExit(30000)){ $p.Kill($true);throw 'Public entry timeout' }
-    $text=$outTask.GetAwaiter().GetResult()
-    $report=$null
-    try{$report=$text|ConvertFrom-Json}catch{}
-    [pscustomobject]@{exitCode=$p.ExitCode;report=$report;stdout=$text;stderr=$errTask.GetAwaiter().GetResult()}
+    [pscustomobject]@{
+        process=$p
+        outTask=$p.StandardOutput.ReadToEndAsync()
+        errTask=$p.StandardError.ReadToEndAsync()
+    }
+}
+function Complete-CaseProcess($Handle) {
+    $p=$Handle.process
+    try {
+        if(-not $p.WaitForExit(30000)){ $p.Kill($true);throw 'Public entry timeout' }
+        $text=$Handle.outTask.GetAwaiter().GetResult()
+        $report=$null
+        try{$report=$text|ConvertFrom-Json}catch{}
+        [pscustomobject]@{exitCode=$p.ExitCode;report=$report;stdout=$text;stderr=$Handle.errTask.GetAwaiter().GetResult()}
+    } finally {
+        if(-not $p.HasExited){ try{ $p.Kill($true) }catch{} }
+        $p.Dispose()
+    }
+}
+function Invoke-Case([string]$Mode,[string]$Case,[string]$Root) {
+    Complete-CaseProcess (Start-CaseProcess $Mode $Case $Root)
+}
+function Copy-InstalledFixture([string]$SourceRoot,[string]$DestRoot,[Nullable[datetime]]$ExeWriteUtc=$null,[string]$LogTemplate=$null) {
+    $destApp=Join-Path $DestRoot 'app'
+    $destData=Join-Path $destApp 'data'
+    $destDesktop=Join-Path $DestRoot 'Desktop'
+    $null=New-Item -ItemType Directory -Path $destApp,$destData,$destDesktop -Force
+    $destExe=Join-Path $destApp 'magpie.exe'
+    [IO.File]::Copy((Join-Path $SourceRoot 'app/magpie.exe'),$destExe,$true)
+    if($null -ne $ExeWriteUtc){ [IO.File]::SetLastWriteTimeUtc($destExe,[datetime]$ExeWriteUtc) }
+    else { [IO.File]::SetLastWriteTimeUtc($destExe,(Get-Item -LiteralPath (Join-Path $SourceRoot 'app/magpie.exe')).LastWriteTimeUtc) }
+    $shell=New-Object -ComObject WScript.Shell
+    $link=$shell.CreateShortcut((Join-Path $destDesktop 'Magpie.lnk'))
+    $link.TargetPath=$destExe
+    $link.WorkingDirectory=$destApp
+    $link.Save()
+    [IO.File]::Copy((Join-Path $SourceRoot 'downloads.txt'),(Join-Path $DestRoot 'downloads.txt'),$true)
+    if(-not [string]::IsNullOrEmpty($LogTemplate)){
+        $destLogDir=Join-Path $destData 'logs'
+        $null=New-Item -ItemType Directory -Path $destLogDir -Force
+        $destLog=Join-Path $destLogDir 'app.log'
+        [IO.File]::WriteAllText($destLog,$LogTemplate.Replace('__PORTABLE_LOG__',$destLog),$utf8)
+    }
+}
+function Invoke-CaseBatch([object[]]$Specs,[int]$MaxParallel=4) {
+    $results=[object[]]::new($Specs.Count)
+    $active=[Collections.Generic.List[object]]::new()
+    $next=0
+    try {
+        while($next -lt $Specs.Count -or $active.Count -gt 0){
+            while($next -lt $Specs.Count -and $active.Count -lt $MaxParallel){
+                $spec=$Specs[$next]
+                $handle=Start-CaseProcess $spec.mode $spec.case $spec.root
+                $active.Add([pscustomobject]@{index=$next;spec=$spec;handle=$handle})
+                $next++
+            }
+            $completedIndex=-1
+            for($i=0;$i -lt $active.Count;$i++){
+                if($active[$i].handle.process.HasExited){ $completedIndex=$i; break }
+            }
+            if($completedIndex -lt 0){
+                Start-Sleep -Milliseconds 15
+                continue
+            }
+            $item=$active[$completedIndex]
+            $active.RemoveAt($completedIndex)
+            $results[$item.index]=Complete-CaseProcess $item.handle
+        }
+    } finally {
+        foreach($item in $active){
+            try{ if(-not $item.handle.process.HasExited){ $item.handle.process.Kill($true) } }catch{}
+            try{ $item.handle.process.Dispose() }catch{}
+        }
+    }
+    ,$results
 }
 function Assert([bool]$Condition,[string]$Message){if(-not $Condition){[Console]::Error.WriteLine($Message);throw $Message}}
 $root=Join-Path $evidence 'success'
@@ -187,15 +256,29 @@ $running=Invoke-Case Install running $root
 Assert ($running.exitCode -eq 0 -and $running.report.status -eq 'unchanged' -and $running.report.processState -eq 'running-verified' -and $running.report.processes[0].parentPid -eq 11) "Healthy existing process must pass without relaunch: $($running.stdout)"
 Assert ($running.report.changes.Count -eq 0 -and @(Get-Content -LiteralPath (Join-Path $root 'downloads.txt')).Count -eq 1) 'Already-running install performed writes'
 $cases=4
-foreach($case in @('running-wrong-path','running-wrong-session','running-wrong-parent','running-unhealthy','running-no-listener')){
-    $result=Invoke-Case Install $case $root
-    Assert ($result.exitCode -ne 0 -and $result.report.status -eq 'failed' -and $result.report.changes.Count -eq 0) "Unsafe process accepted: $case $($result.stdout)"
-    $cases++
+
+# Build all independent test cases with isolated per-case roots and run them in parallel (max 4 workers).
+$batchSpecs=[Collections.Generic.List[object]]::new()
+function Add-BatchSpec([string]$Tag,[string]$Mode,[string]$Case,[string]$Root,[scriptblock]$Check) {
+    $batchSpecs.Add([pscustomobject]@{tag=$Tag;mode=$Mode;case=$Case;root=$Root;check=$Check})
 }
+
+foreach($case in @('running-wrong-path','running-wrong-session','running-wrong-parent','running-unhealthy','running-no-listener')){
+    $caseRoot=Join-Path $evidence ('ro-' + $case)
+    Copy-InstalledFixture $root $caseRoot
+    $c=$case
+    Add-BatchSpec $c 'Install' $c $caseRoot ({
+        param($result)
+        Assert ($result.exitCode -ne 0 -and $result.report.status -eq 'failed' -and $result.report.changes.Count -eq 0) "Unsafe process accepted: $c $($result.stdout)"
+    }.GetNewClosure())
+}
+
 $empty=Join-Path $evidence 'plan-empty'
-$plan=Invoke-Case Plan success $empty
-Assert ($plan.exitCode -eq 0 -and $plan.report.status -eq 'planned' -and -not (Test-Path -LiteralPath (Join-Path $empty 'app'))) 'Plan must not create the target application directory'
-$cases++
+Add-BatchSpec 'plan-empty' 'Plan' 'success' $empty ({
+    param($plan)
+    Assert ($plan.exitCode -eq 0 -and $plan.report.status -eq 'planned' -and -not (Test-Path -LiteralPath (Join-Path $empty 'app'))) 'Plan must not create the target application directory'
+}.GetNewClosure())
+
 foreach($case in @('bad-hash','wrong-device','wrong-context','different-exe','directory-at-exe','unknown-directory','shortcut-conflict','data-conflict')){
     $caseRoot=Join-Path $evidence $case
     $app=Join-Path $caseRoot 'app'
@@ -211,97 +294,148 @@ foreach($case in @('bad-hash','wrong-device','wrong-context','different-exe','di
         $link.TargetPath='D:\other\magpie.exe'
         $link.Save()
     }
-    $result=Invoke-Case Install $case $caseRoot
-    Assert ($result.exitCode -ne 0 -and ($case -eq 'wrong-context' -or ($null -ne $result.report -and $result.report.status -eq 'failed'))) "Conflict accepted: $case $($result.stdout) $($result.stderr)"
-    if($case -eq 'bad-hash'){
-        Assert (-not (Test-Path -LiteralPath (Join-Path $app 'magpie.exe')) -and -not (Test-Path -LiteralPath (Join-Path $caseRoot 'Desktop/Magpie.lnk')) -and (Test-Path -LiteralPath $result.report.downloadPath)) 'Integrity failure must retain the failed download but never publish exe/shortcut'
-    }else{
-        Assert (($case -eq 'wrong-context' -or $result.report.changes.Count -eq 0) -and -not (Test-Path -LiteralPath (Join-Path $caseRoot 'downloads.txt'))) "Conflict caused writes: $case"
-    }
-    if($case -eq 'different-exe'){Assert ([IO.File]::ReadAllText((Join-Path $app 'magpie.exe')) -eq 'user-owned-executable') 'Existing different executable was overwritten'}
-    $cases++
+    $c=$case; $cr=$caseRoot; $ca=$app
+    Add-BatchSpec $c 'Install' $c $cr ({
+        param($result)
+        Assert ($result.exitCode -ne 0 -and ($c -eq 'wrong-context' -or ($null -ne $result.report -and $result.report.status -eq 'failed'))) "Conflict accepted: $c $($result.stdout) $($result.stderr)"
+        if($c -eq 'bad-hash'){
+            Assert (-not (Test-Path -LiteralPath (Join-Path $ca 'magpie.exe')) -and -not (Test-Path -LiteralPath (Join-Path $cr 'Desktop/Magpie.lnk')) -and (Test-Path -LiteralPath $result.report.downloadPath)) 'Integrity failure must retain the failed download but never publish exe/shortcut'
+        }else{
+            Assert (($c -eq 'wrong-context' -or $result.report.changes.Count -eq 0) -and -not (Test-Path -LiteralPath (Join-Path $cr 'downloads.txt'))) "Conflict caused writes: $c"
+        }
+        if($c -eq 'different-exe'){Assert ([IO.File]::ReadAllText((Join-Path $ca 'magpie.exe')) -eq 'user-owned-executable') 'Existing different executable was overwritten'}
+    }.GetNewClosure())
 }
+
 $raceRoot=Join-Path $evidence 'shortcut-race'
-$race=Invoke-Case Install shortcut-race $raceRoot
-Assert ($race.exitCode -ne 0 -and $race.report.status -eq 'failed') 'Shortcut created during download must not be overwritten'
-$shell=New-Object -ComObject WScript.Shell
-Assert ($shell.CreateShortcut((Join-Path $raceRoot 'Desktop/Magpie.lnk')).TargetPath -eq 'D:\other\magpie.exe') 'Racing shortcut target was overwritten'
-$cases++
-$pinned=Invoke-Case Verify pinned $root
-Assert ($pinned.exitCode -eq 0 -and $pinned.report.status -eq 'verified') 'Pinned official metadata verification failed'
-$cases++
-$requireRunning=Invoke-Case Verify require-running $root
-Assert ($requireRunning.exitCode -ne 0 -and $requireRunning.report.error -like 'Magpie is not running*' -and $requireRunning.report.changes.Count -eq 0) 'RequireRunning must fail read-only when absent'
-$cases++
-$requireHealthy=Invoke-Case Verify running-required $root
-Assert ($requireHealthy.exitCode -eq 0 -and $requireHealthy.report.processState -eq 'running-verified' -and $requireHealthy.report.changes.Count -eq 0) 'RequireRunning did not accept a healthy existing process'
-$cases++
+Add-BatchSpec 'shortcut-race' 'Install' 'shortcut-race' $raceRoot ({
+    param($race)
+    Assert ($race.exitCode -ne 0 -and $race.report.status -eq 'failed') 'Shortcut created during download must not be overwritten'
+    $shell=New-Object -ComObject WScript.Shell
+    Assert ($shell.CreateShortcut((Join-Path $raceRoot 'Desktop/Magpie.lnk')).TargetPath -eq 'D:\other\magpie.exe') 'Racing shortcut target was overwritten'
+}.GetNewClosure())
+
+$pinnedRoot=Join-Path $evidence 'ro-pinned'
+Copy-InstalledFixture $root $pinnedRoot
+Add-BatchSpec 'pinned' 'Verify' 'pinned' $pinnedRoot {
+    param($pinned)
+    Assert ($pinned.exitCode -eq 0 -and $pinned.report.status -eq 'verified') 'Pinned official metadata verification failed'
+}
+
+$reqRunRoot=Join-Path $evidence 'ro-require-running'
+Copy-InstalledFixture $root $reqRunRoot
+Add-BatchSpec 'require-running' 'Verify' 'require-running' $reqRunRoot {
+    param($requireRunning)
+    Assert ($requireRunning.exitCode -ne 0 -and $requireRunning.report.error -like 'Magpie is not running*' -and $requireRunning.report.changes.Count -eq 0) 'RequireRunning must fail read-only when absent'
+}
+
+$reqHealthyRoot=Join-Path $evidence 'ro-running-required'
+Copy-InstalledFixture $root $reqHealthyRoot
+Add-BatchSpec 'running-required' 'Verify' 'running-required' $reqHealthyRoot {
+    param($requireHealthy)
+    Assert ($requireHealthy.exitCode -eq 0 -and $requireHealthy.report.processState -eq 'running-verified' -and $requireHealthy.report.changes.Count -eq 0) 'RequireRunning did not accept a healthy existing process'
+}
+
 foreach($case in @('untrusted-url','missing-hash')){
     $invalidRoot=Join-Path $evidence $case
-    $invalid=Invoke-Case Install $case $invalidRoot
-    Assert ($invalid.exitCode -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $invalidRoot 'transport.json')) -and -not (Test-Path -LiteralPath (Join-Path $invalidRoot 'app'))) "Invalid official metadata reached remote execution: $case"
-    $cases++
+    $c=$case; $ir=$invalidRoot
+    Add-BatchSpec $c 'Install' $c $ir ({
+        param($invalid)
+        Assert ($invalid.exitCode -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $ir 'transport.json')) -and -not (Test-Path -LiteralPath (Join-Path $ir 'app'))) "Invalid official metadata reached remote execution: $c"
+    }.GetNewClosure())
 }
+
 $junctionRoot=Join-Path $evidence 'reparse'
 $redirectRoot=Join-Path $evidence 'redirect-target'
 $null=New-Item -ItemType Directory -Path $junctionRoot,$redirectRoot -Force
 $null=New-Item -ItemType Junction -Path (Join-Path $junctionRoot 'app') -Target $redirectRoot
-$junction=Invoke-Case Install success $junctionRoot
-Assert ($junction.exitCode -ne 0 -and @(Get-ChildItem -LiteralPath $redirectRoot -Force).Count -eq 0) 'Reparse installation path must be refused before writes'
-$cases++
-$logDirectory=Join-Path $root 'app/data/logs'
-$null=New-Item -ItemType Directory -Path $logDirectory -Force
-$portableLog=Join-Path $logDirectory 'app.log'
+Add-BatchSpec 'reparse' 'Install' 'success' $junctionRoot ({
+    param($junction)
+    Assert ($junction.exitCode -ne 0 -and @(Get-ChildItem -LiteralPath $redirectRoot -Force).Count -eq 0) 'Reparse installation path must be refused before writes'
+}.GetNewClosure())
+
 $startupTime=([datetimeoffset]'2026-11-10T22:42:20+08:00').LocalDateTime.ToString('yyyy/MM/dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture)
-$startupLine="$startupTime magpie 0.1.3616 started (app, pid 14124, windows/amd64); this log: $portableLog"
-[IO.File]::WriteAllText($portableLog,"unrelated-private-fixture-line`n$startupLine`n",$utf8)
-[IO.File]::SetLastWriteTimeUtc($exePath,([datetimeoffset]'2026-11-10T14:42:18.5219003Z').UtcDateTime)
-$updated=Invoke-Case Verify running-update-exited $root
-Assert ($updated.exitCode -eq 0 -and $updated.report.processState -eq 'running-verified' -and $updated.report.processes[0].parent -eq 'exited' -and $updated.report.processes[0].launchEvidence -eq 'portable-startup-log') "Self-updated process with corroborated startup log must verify: $($updated.stdout)"
-Assert ($updated.report.changes.Count -eq 0 -and $updated.stdout -notmatch 'unrelated-private-fixture-line') 'Update verification must be read-only and must not disclose unrelated logs'
-$cases++
+$startupLineTemplate="$startupTime magpie 0.1.3616 started (app, pid 14124, windows/amd64); this log: __PORTABLE_LOG__"
+$exeStartupUtc=([datetimeoffset]'2026-11-10T14:42:18.5219003Z').UtcDateTime
+
+$updatedRoot=Join-Path $evidence 'ro-running-update-exited'
+Copy-InstalledFixture $root $updatedRoot $exeStartupUtc ("unrelated-private-fixture-line`n$startupLineTemplate`n")
+Add-BatchSpec 'running-update-exited' 'Verify' 'running-update-exited' $updatedRoot {
+    param($updated)
+    Assert ($updated.exitCode -eq 0 -and $updated.report.processState -eq 'running-verified' -and $updated.report.processes[0].parent -eq 'exited' -and $updated.report.processes[0].launchEvidence -eq 'portable-startup-log') "Self-updated process with corroborated startup log must verify: $($updated.stdout)"
+    Assert ($updated.report.changes.Count -eq 0 -and $updated.stdout -notmatch 'unrelated-private-fixture-line') 'Update verification must be read-only and must not disclose unrelated logs'
+}
+
 # An exited parent never permits missing, truncated, duplicated or mismatched startup evidence.
 $badLogs=[ordered]@{
     'no-startup'='unrelated-private-fixture-line'
-    'wrong-pid'=$startupLine.Replace('pid 14124','pid 99999')
-    'wrong-version'=$startupLine.Replace('0.1.3616','0.1.3598')
-    'wrong-arch'=$startupLine.Replace('windows/amd64','windows/arm64')
-    'wrong-path'=$startupLine.Replace($portableLog,'D:\other\data\logs\app.log')
-    'wrong-time'=$startupLine.Replace($startupTime,([datetimeoffset]'2026-11-10T23:42:20+08:00').LocalDateTime.ToString('yyyy/MM/dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture))
+    'wrong-pid'=$startupLineTemplate.Replace('pid 14124','pid 99999')
+    'wrong-version'=$startupLineTemplate.Replace('0.1.3616','0.1.3598')
+    'wrong-arch'=$startupLineTemplate.Replace('windows/amd64','windows/arm64')
+    'wrong-path'=$startupLineTemplate.Replace('__PORTABLE_LOG__','D:\other\data\logs\app.log')
+    'wrong-time'=$startupLineTemplate.Replace($startupTime,([datetimeoffset]'2026-11-10T23:42:20+08:00').LocalDateTime.ToString('yyyy/MM/dd HH:mm:ss',[Globalization.CultureInfo]::InvariantCulture))
     'truncated'="$startupTime magpie 0.1.3616 started (app, pid 14124"
-    'duplicate'="$startupLine`n$startupLine"
+    'duplicate'="$startupLineTemplate`n$startupLineTemplate"
 }
 foreach($name in $badLogs.Keys){
-    [IO.File]::WriteAllText($portableLog,($badLogs[$name]+"`n"),$utf8)
-    $invalid=Invoke-Case Verify running-update-exited $root
-    Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid startup log accepted: $name"
-    Assert ($invalid.stdout -notmatch 'unrelated-private-fixture-line') 'Private log content leaked'
-    $cases++
+    $badLogRoot=Join-Path $evidence ('ro-badlog-' + $name)
+    Copy-InstalledFixture $root $badLogRoot $exeStartupUtc ($badLogs[$name]+"`n")
+    $n=$name
+    Add-BatchSpec ('badlog-' + $n) 'Verify' 'running-update-exited' $badLogRoot ({
+        param($invalid)
+        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid startup log accepted: $n"
+        Assert ($invalid.stdout -notmatch 'unrelated-private-fixture-line') 'Private log content leaked'
+    }.GetNewClosure())
 }
-[IO.File]::WriteAllText($portableLog,($startupLine+"`n"),$utf8)
+
 foreach($case in @('running-wrong-owner','running-update-wrong-owner','running-update-live-bad-owner','running-update-live-bad-session','running-update-live-bad-name','running-update-live-bad-path','running-update-live-newer-parent')){
-    $invalid=Invoke-Case Verify $case $root
-    Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid owner/live parent accepted: $case $($invalid.stdout)"
+    $ownerRoot=Join-Path $evidence ('ro-' + $case)
+    Copy-InstalledFixture $root $ownerRoot $exeStartupUtc ($startupLineTemplate+"`n")
+    $c=$case
+    Add-BatchSpec $c 'Verify' $c $ownerRoot ({
+        param($invalid)
+        Assert ($invalid.exitCode -ne 0 -and $invalid.report.status -eq 'failed' -and $invalid.report.changes.Count -eq 0) "Invalid owner/live parent accepted: $c $($invalid.stdout)"
+    }.GetNewClosure())
+}
+
+$liveParentRoot=Join-Path $evidence 'ro-running-update-live'
+Copy-InstalledFixture $root $liveParentRoot $exeStartupUtc ($startupLineTemplate+"`n")
+Add-BatchSpec 'running-update-live' 'Verify' 'running-update-live' $liveParentRoot {
+    param($liveParent)
+    Assert ($liveParent.exitCode -eq 0 -and $liveParent.report.processes[0].parent -eq 'magpie.exe' -and $liveParent.report.processes[0].launchEvidence -eq 'same-user-magpie-parent' -and $liveParent.report.changes.Count -eq 0) 'Healthy same-path same-owner same-session live Magpie parent must pass'
+}
+
+$futureRoot=Join-Path $evidence 'ro-future-binary'
+Copy-InstalledFixture $root $futureRoot ([datetimeoffset]'2026-11-10T14:43:20Z').UtcDateTime ($startupLineTemplate+"`n")
+Add-BatchSpec 'future-binary' 'Verify' 'running-update-exited' $futureRoot {
+    param($futureBinary)
+    Assert ($futureBinary.exitCode -ne 0 -and $futureBinary.report.error -eq 'Executable/process startup times conflict') 'Binary modified after process startup must not prove an exited parent'
+}
+
+$missingLogRoot=Join-Path $evidence 'missing-startup-log'
+Copy-InstalledFixture $root $missingLogRoot $exeStartupUtc
+Add-BatchSpec 'missing-startup-log' 'Verify' 'running-update-exited' $missingLogRoot {
+    param($missingLog)
+    Assert ($missingLog.exitCode -ne 0 -and $missingLog.report.error -eq 'Portable startup log is missing for exited parent' -and $missingLog.report.changes.Count -eq 0) 'Missing startup log must fail closed'
+}
+
+$multiExpRoot=Join-Path $evidence 'ro-running-multi-explorer'
+Copy-InstalledFixture $root $multiExpRoot $exeStartupUtc ($startupLineTemplate+"`n")
+Add-BatchSpec 'running-multi-explorer' 'Verify' 'running-multi-explorer' $multiExpRoot {
+    param($multiExp)
+    Assert ($multiExp.exitCode -eq 0 -and $multiExp.report.processState -eq 'running-verified' -and $multiExp.report.processes[0].parentPid -eq 12 -and $multiExp.report.processes[0].launchEvidence -eq 'interactive-explorer' -and $multiExp.report.changes.Count -eq 0) "Same-session multi-explorer (shell + /factory) must pass: $($multiExp.stdout)"
+}
+
+$crossSessRoot=Join-Path $evidence 'ro-multi-explorer-cross-session'
+Copy-InstalledFixture $root $crossSessRoot $exeStartupUtc ($startupLineTemplate+"`n")
+Add-BatchSpec 'multi-explorer-cross-session' 'Verify' 'multi-explorer-cross-session' $crossSessRoot {
+    param($crossSess)
+    Assert ($crossSess.exitCode -ne 0 -and $crossSess.report.error -eq 'Expected interactive Explorer processes to share one session' -and $crossSess.report.changes.Count -eq 0) "Cross-session explorers must fail closed: $($crossSess.stdout)"
+}
+
+$batchResults=Invoke-CaseBatch $batchSpecs.ToArray() 4
+for($i=0;$i -lt $batchSpecs.Count;$i++){
+    & $batchSpecs[$i].check $batchResults[$i]
     $cases++
 }
-$liveParent=Invoke-Case Verify running-update-live $root
-Assert ($liveParent.exitCode -eq 0 -and $liveParent.report.processes[0].parent -eq 'magpie.exe' -and $liveParent.report.processes[0].launchEvidence -eq 'same-user-magpie-parent' -and $liveParent.report.changes.Count -eq 0) 'Healthy same-path same-owner same-session live Magpie parent must pass'
-$cases++
-[IO.File]::SetLastWriteTimeUtc($exePath,([datetimeoffset]'2026-11-10T14:43:20Z').UtcDateTime)
-$futureBinary=Invoke-Case Verify running-update-exited $root
-Assert ($futureBinary.exitCode -ne 0 -and $futureBinary.report.error -eq 'Executable/process startup times conflict') 'Binary modified after process startup must not prove an exited parent'
-$cases++
-[IO.File]::SetLastWriteTimeUtc($exePath,([datetimeoffset]'2026-11-10T14:42:18.5219003Z').UtcDateTime)
-$missingLogRoot=Join-Path $evidence 'missing-startup-log'
-$setup=Invoke-Case Install success $missingLogRoot
-Assert ($setup.exitCode -eq 0) 'Missing-log fixture setup failed'
-$missingLog=Invoke-Case Verify running-update-exited $missingLogRoot
-Assert ($missingLog.exitCode -ne 0 -and $missingLog.report.error -eq 'Portable startup log is missing for exited parent' -and $missingLog.report.changes.Count -eq 0) 'Missing startup log must fail closed'
-$cases++
-$multiExp=Invoke-Case Verify running-multi-explorer $root
-Assert ($multiExp.exitCode -eq 0 -and $multiExp.report.processState -eq 'running-verified' -and $multiExp.report.processes[0].parentPid -eq 12 -and $multiExp.report.processes[0].launchEvidence -eq 'interactive-explorer' -and $multiExp.report.changes.Count -eq 0) "Same-session multi-explorer (shell + /factory) must pass: $($multiExp.stdout)"
-$cases++
-$crossSess=Invoke-Case Verify multi-explorer-cross-session $root
-Assert ($crossSess.exitCode -ne 0 -and $crossSess.report.error -eq 'Expected interactive Explorer processes to share one session' -and $crossSess.report.changes.Count -eq 0) "Cross-session explorers must fail closed: $($crossSess.stdout)"
-$cases++
 [ordered]@{status='passed';cases=$cases;evidence=$evidence}|ConvertTo-Json -Compress

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('All', 'ProducerFencing', 'Retry', 'Reclaim')]
+    [ValidateSet('All', 'Core', 'ProducerFencing', 'Retry', 'Reclaim')]
     [string]$Slice = 'All'
 )
 
@@ -27,6 +27,7 @@ $batchFailureHardLinkAliasPath = $null
 $batchPurgeMappedImageProbe = $null
 
 . $hostSafetyLibraryPath
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 
 function Assert-True {
     param([Parameter(Mandatory)][bool]$Condition, [Parameter(Mandatory)][string]$Message)
@@ -755,11 +756,106 @@ function Invoke-RestoreCrashCase {
         "Restore crash $Scenario 只能保留 intent、rename、verify 与 complete 四份一致 journal"
 }
 
+function Initialize-FencedFixture {
+    [void][IO.Directory]::CreateDirectory($fixtureRoot)
+    [void][IO.Directory]::CreateDirectory($evidenceRoot)
+    $v5Ev = Join-Path $fixtureRoot 'v5-evidence'
+    [void][IO.Directory]::CreateDirectory($v5Ev)
+    $fencedEv = Join-Path $fixtureRoot 'fenced-evidence'
+    [void][IO.Directory]::CreateDirectory($fencedEv)
+    $fencedPol = Join-Path $fixtureRoot 'policy-fenced-v5.json'
+    $fencedPolicyDoc = [pscustomobject][ordered]@{
+        artifactType = 'env-governance.codex-safe-tree-delete-policy'
+        schemaVersion = 5
+        entries = @([pscustomobject][ordered]@{
+            id = 'control-plane-fixture'
+            capabilityRoot = $fixtureRoot
+            minimumDescendantDepth = 1
+            rootDeletionPurpose = 'none'
+            allowHardLinks = $false
+            allowInternalDirectoryJunctions = $false
+            minimumQuarantineAgeMinutes = 0
+            producerFenceMode = 'os-handle-required'
+            deniedExactPaths = @($evidenceRoot, $v5Ev, $fencedEv)
+        })
+    }
+    [IO.File]::WriteAllText(
+        $fencedPol,
+        ($fencedPolicyDoc | ConvertTo-Json -Depth 16),
+        [Text.UTF8Encoding]::new($false))
+    return [pscustomobject]@{
+        PolicyPath = $fencedPol
+        EvidenceRoot = $fencedEv
+    }
+}
+
+if ($Slice -ceq 'All') {
+    $sliceOrder = @('Core', 'ProducerFencing', 'Retry', 'Reclaim')
+    $active = [Collections.Generic.List[object]]::new()
+    $outputs = @{}
+    try {
+        foreach ($sliceName in $sliceOrder) {
+            $psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-Slice', $sliceName)) {
+                $psi.ArgumentList.Add($arg)
+            }
+            $proc = [Diagnostics.Process]::Start($psi)
+            $active.Add([pscustomobject]@{
+                Slice = $sliceName
+                Process = $proc
+                Stdout = $proc.StandardOutput.ReadToEndAsync()
+                Stderr = $proc.StandardError.ReadToEndAsync()
+            })
+        }
+        foreach ($item in $active) {
+            $item.Process.WaitForExit()
+            $outputs[$item.Slice] = [pscustomobject]@{
+                ExitCode = $item.Process.ExitCode
+                Stdout = $item.Stdout.GetAwaiter().GetResult()
+                Stderr = $item.Stderr.GetAwaiter().GetResult()
+            }
+            $item.Process.Dispose()
+        }
+        $active.Clear()
+    } finally {
+        foreach ($item in $active) {
+            try { if (-not $item.Process.HasExited) { $item.Process.Kill($true) } } catch {}
+            try { $item.Process.Dispose() } catch {}
+        }
+    }
+    $failed = [Collections.Generic.List[string]]::new()
+    foreach ($sliceName in $sliceOrder) {
+        $res = $outputs[$sliceName]
+        if ($res.ExitCode -ne 0) {
+            if (-not [string]::IsNullOrEmpty($res.Stdout)) { [Console]::Out.Write($res.Stdout) }
+            if (-not [string]::IsNullOrEmpty($res.Stderr)) { [Console]::Error.Write($res.Stderr) }
+            $failed.Add(('{0}(exit={1})' -f $sliceName, $res.ExitCode))
+        }
+    }
+    if ($failed.Count -gt 0) {
+        throw ('ControlPlane 切片失败：{0}' -f ($failed -join ', '))
+    }
+    [pscustomobject][ordered]@{
+        ok = $true
+        suite = 'CodexSafeTreeDeleteControlPlane'
+        slices = 10
+    }
+    return
+}
+
 try {
     if ($Slice -ceq 'Reclaim') {
         Invoke-ReclaimScenarios
         return
     }
+
+    if ($Slice -ceq 'Core') {
 
     [void][IO.Directory]::CreateDirectory($targetPath)
     [void][IO.Directory]::CreateDirectory($evidenceRoot)
@@ -1880,17 +1976,18 @@ try {
         }
     Assert-True ($manualBatchError -match 'producer fence') 'manual-only BatchPurge 必须给出稳定拒绝原因'
     Assert-True ([IO.Directory]::Exists($manualBatchTarget)) 'manual-only BatchPurge 拒绝必须零写入'
+        [pscustomobject][ordered]@{
+            ok = $true
+            suite = 'CodexSafeTreeDeleteCore'
+        }
+        return
+    }
 
-    $fencedPolicyPath = Join-Path $fixtureRoot 'policy-fenced-v5.json'
-    $fencedEvidenceRoot = Join-Path $fixtureRoot 'fenced-evidence'
-    [void][IO.Directory]::CreateDirectory($fencedEvidenceRoot)
-    $v5Policy.entries[0].minimumQuarantineAgeMinutes = 0
-    $v5Policy.entries[0].producerFenceMode = 'os-handle-required'
-    $v5Policy.entries[0].deniedExactPaths = @($evidenceRoot, $v5EvidenceRoot, $fencedEvidenceRoot)
-    [IO.File]::WriteAllText(
-        $fencedPolicyPath,
-        ($v5Policy | ConvertTo-Json -Depth 16),
-        [Text.UTF8Encoding]::new($false))
+    $fencedFixture = Initialize-FencedFixture
+    $fencedPolicyPath = $fencedFixture.PolicyPath
+    $fencedEvidenceRoot = $fencedFixture.EvidenceRoot
+
+    if ($Slice -ceq 'ProducerFencing') {
 
     $v1BatchTarget = Join-Path $fixtureRoot 'batch-v1-candidate'
     [void][IO.Directory]::CreateDirectory($v1BatchTarget)
@@ -2454,6 +2551,9 @@ try {
         }
         return
     }
+    }
+
+    if ($Slice -ceq 'Retry') {
 
     foreach ($restoreCrashScenario in @(
             'after-intent',
@@ -3249,6 +3349,7 @@ try {
             checks = 54
         }
         return
+    }
     }
 
     Invoke-ReclaimScenarios | Out-Null

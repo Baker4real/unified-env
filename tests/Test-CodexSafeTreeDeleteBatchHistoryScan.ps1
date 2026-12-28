@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('All', 'S1', 'S2', 'S3', 'S4')]
+    [string]$Slice = 'All'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -410,7 +413,67 @@ function Assert-HistoryScanShape {
         "$Scope canonicalFiles + fallbackFiles 必须等于 enumeratedFiles"
 }
 
+if ($Slice -ceq 'All') {
+    $sliceOrder = @('S1', 'S2', 'S3', 'S4')
+    $active = [Collections.Generic.List[object]]::new()
+    $outputs = @{}
+    try {
+        foreach ($sliceName in $sliceOrder) {
+            $psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-Slice', $sliceName)) {
+                $psi.ArgumentList.Add($arg)
+            }
+            $proc = [Diagnostics.Process]::Start($psi)
+            $active.Add([pscustomobject]@{
+                Slice = $sliceName
+                Process = $proc
+                Stdout = $proc.StandardOutput.ReadToEndAsync()
+                Stderr = $proc.StandardError.ReadToEndAsync()
+            })
+        }
+        foreach ($item in $active) {
+            $item.Process.WaitForExit()
+            $outputs[$item.Slice] = [pscustomobject]@{
+                ExitCode = $item.Process.ExitCode
+                Stdout = $item.Stdout.GetAwaiter().GetResult()
+                Stderr = $item.Stderr.GetAwaiter().GetResult()
+            }
+            $item.Process.Dispose()
+        }
+        $active.Clear()
+    } finally {
+        foreach ($item in $active) {
+            try { if (-not $item.Process.HasExited) { $item.Process.Kill($true) } } catch {}
+            try { $item.Process.Dispose() } catch {}
+        }
+    }
+    $failed = [Collections.Generic.List[string]]::new()
+    foreach ($sliceName in $sliceOrder) {
+        $res = $outputs[$sliceName]
+        if ($res.ExitCode -ne 0) {
+            if (-not [string]::IsNullOrEmpty($res.Stdout)) { [Console]::Out.Write($res.Stdout) }
+            if (-not [string]::IsNullOrEmpty($res.Stderr)) { [Console]::Error.Write($res.Stderr) }
+            $failed.Add(('{0}(exit={1})' -f $sliceName, $res.ExitCode))
+        }
+    }
+    if ($failed.Count -gt 0) {
+        throw ('BatchHistoryScan 切片失败：{0}' -f ($failed -join ', '))
+    }
+    [pscustomobject][ordered]@{
+        ok = $true
+        suite = 'CodexSafeTreeDeleteBatchHistoryScan'
+    }
+    return
+}
+
 try {
+    if ($Slice -ceq 'S1') {
     # --- 切片 1：historyScan 字段、fast 模式 scanCount 恒为 1、kill switch 只认 '0' ---
     $switchFixture = New-HistoryFixture -Name 'switch'
     $switchTargets = @(
@@ -481,7 +544,9 @@ try {
         Assert-True ($unicodeVariants.targetCount -eq 2 -and $unicodeVariants.alreadyAbsentCount -eq 2) `
             "NFC 与 NFD 写法在 $($dedupCase.name) 模式下必须是两个不同目标"
     }
+    }
 
+    if ($Slice -ceq 'S2') {
     # --- 切片 2：快慢等价（同一份 evidence 布局各建一份，分别以 reference / fast 跑同一批）---
     $referenceFixture = New-EquivalenceFixture -Name 'ref'
     $fastFixture = New-EquivalenceFixture -Name 'fast'
@@ -637,7 +702,9 @@ try {
         [string]$vanishResult.results[0].action -ceq 'already-absent' -and
         $vanishResult.alreadyAbsentCount -eq 1) `
         "扫描后被删除的目标必须报告 already-absent：$(@($vanishResult.results.action) -join ',')"
+    }
 
+    if ($Slice -ceq 'S3') {
     # --- 切片 6：祖先与后代同批：后代在处理时才复查存在性与隔离目录，报告 already-absent ---
     $nestedReferenceFixture = New-NestedFixture -Name 'nest-ref'
     $nestedFastFixture = New-NestedFixture -Name 'nest-fast'
@@ -792,7 +859,9 @@ try {
         [long]$prefilterFast.historyScan.fallbackFiles -eq 6 -and
         [long]$prefilterFast.historyScan.fullyAuthenticated -eq 7) `
         "预筛夹具 fast 模式的扫描计数不符（排除 3、候选 1、回退 6）：$($prefilterFast.historyScan | ConvertTo-Json -Compress)"
+    }
 
+    if ($Slice -ceq 'S4') {
     # --- 切片 9：参考链一定失败的规范位置记录：预筛必须回退而不是排除，两种模式都在扫描阶段
     # fail-closed，且结果逐字段相等。每条坏记录除了一处缺陷都是规范形态的终态记录（或 live 但
     # targetPath 为空），缺少对应防线的预筛会把它排除，fast 模式随之「成功」。---
@@ -871,12 +940,12 @@ try {
         Assert-True ((Get-ComparableFixtureState -Fixture $badFixture) -ceq $badStateBefore) `
             "坏记录「$($badCase.name)」批次不得写入 evidence 或目标命名空间"
     }
+    }
 
     [pscustomobject][ordered]@{
         ok = $true
         suite = 'CodexSafeTreeDeleteBatchHistoryScan'
-        fastElapsedMs = [long]$multiFast.historyScan.elapsedMs
-        referenceElapsedMs = [long]$multiReference.historyScan.elapsedMs
+        slice = $Slice
     }
 } finally {
     [Environment]::SetEnvironmentVariable($killSwitchName, $originalKillSwitch)

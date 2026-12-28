@@ -333,7 +333,7 @@ function New-PublishCrashCase {
     }
 }
 
-function Invoke-CrashCaseProcess {
+function Start-CrashCaseProcess {
     param([Parameter(Mandatory)][object]$Case)
 
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -368,17 +368,27 @@ function Invoke-CrashCaseProcess {
 
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
+    Assert-True $process.Start() "crash fixture 必须启动：$($Case.scenario)"
+    return [pscustomobject]@{
+        scenario = [string]$Case.scenario
+        process = $process
+        stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        stderrTask = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Complete-CrashCaseProcess {
+    param([Parameter(Mandatory)][object]$Handle)
+
+    $process = $Handle.process
     try {
-        Assert-True $process.Start() "crash fixture 必须启动：$($Case.scenario)"
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
         Assert-True `
-            ($process.WaitForExit(20000)) `
-            "crash fixture 必须在 20 秒内退出：$($Case.scenario)"
+            ($process.WaitForExit(30000)) `
+            "crash fixture 必须在 30 秒内退出：$($Handle.scenario)"
         return [pscustomobject][ordered]@{
             exitCode = $process.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+            stdout = $Handle.stdoutTask.GetAwaiter().GetResult()
+            stderr = $Handle.stderrTask.GetAwaiter().GetResult()
         }
     } finally {
         if (-not $process.HasExited) {
@@ -387,6 +397,11 @@ function Invoke-CrashCaseProcess {
         }
         $process.Dispose()
     }
+}
+
+function Invoke-CrashCaseProcess {
+    param([Parameter(Mandatory)][object]$Case)
+    return Complete-CrashCaseProcess -Handle (Start-CrashCaseProcess -Case $Case)
 }
 
 function Invoke-ApplyCrashCaseProcess {
@@ -542,11 +557,44 @@ $scenarios = @(
     'FailFastAfterPending'
 )
 $completed = 0
-foreach ($scenario in $scenarios) {
-    $case = $null
+$casesByScenario = [ordered]@{}
+$resultsByScenario = @{}
+try {
+    foreach ($scenario in $scenarios) {
+        $casesByScenario[$scenario] = New-CrashCase -Scenario $scenario
+    }
+    $activeHandles = [Collections.Generic.List[object]]::new()
+    $nextScenarioIndex = 0
+    $maxCrashParallel = 4
     try {
-        $case = New-CrashCase -Scenario $scenario
-        $result = Invoke-CrashCaseProcess -Case $case
+        while ($nextScenarioIndex -lt $scenarios.Count -or $activeHandles.Count -gt 0) {
+            while ($nextScenarioIndex -lt $scenarios.Count -and $activeHandles.Count -lt $maxCrashParallel) {
+                $scName = $scenarios[$nextScenarioIndex]
+                $activeHandles.Add((Start-CrashCaseProcess -Case $casesByScenario[$scName]))
+                $nextScenarioIndex++
+            }
+            $doneIdx = -1
+            for ($i = 0; $i -lt $activeHandles.Count; $i++) {
+                if ($activeHandles[$i].process.HasExited) { $doneIdx = $i; break }
+            }
+            if ($doneIdx -lt 0) {
+                Start-Sleep -Milliseconds 20
+                continue
+            }
+            $h = $activeHandles[$doneIdx]
+            $activeHandles.RemoveAt($doneIdx)
+            $resultsByScenario[$h.scenario] = Complete-CrashCaseProcess -Handle $h
+        }
+    } finally {
+        foreach ($h in $activeHandles) {
+            try { if (-not $h.process.HasExited) { $h.process.Kill($true) } } catch {}
+            try { $h.process.Dispose() } catch {}
+        }
+    }
+
+    foreach ($scenario in $scenarios) {
+        $case = $casesByScenario[$scenario]
+        $result = $resultsByScenario[$scenario]
         Assert-True `
             ($result.exitCode -ne 0) `
             "crash fixture 必须非零退出：$scenario stdout=$($result.stdout) stderr=$($result.stderr)"
@@ -900,9 +948,12 @@ foreach ($scenario in $scenarios) {
                 '缺失 quarantine 的 commit-journal 恢复也必须返回统一 Purge metrics'
         }
         $completed++
-    } finally {
-        if ($null -ne $case) {
-            Remove-TestTree -Path ([string]$case.caseRoot)
+    }
+} finally {
+    foreach ($scName in @($casesByScenario.Keys)) {
+        $c = $casesByScenario[$scName]
+        if ($null -ne $c) {
+            Remove-TestTree -Path ([string]$c.caseRoot)
         }
     }
 }

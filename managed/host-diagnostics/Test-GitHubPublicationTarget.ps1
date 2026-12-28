@@ -54,7 +54,7 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Invoke-Case([string]$Name, [hashtable]$Overrides = @{}) {
+function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
     $statePath = Join-Path $fixture ($Name + '.json')
     $callsPath = Join-Path $fixture ($Name + '.calls.json')
     $state = @{
@@ -78,20 +78,111 @@ function Invoke-Case([string]$Name, [hashtable]$Overrides = @{}) {
     if ($state.ContainsKey('pathRoot')) { $psi.Environment['PATH'] = $state.pathRoot + [IO.Path]::PathSeparator + $env:PATH }
     foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $runner)) { $psi.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($psi)
+    return [pscustomobject]@{
+        name = $Name
+        process = $process
+        stdout = $process.StandardOutput.ReadToEndAsync()
+        stderr = $process.StandardError.ReadToEndAsync()
+        callsPath = $callsPath
+    }
+}
+
+function Complete-CaseProcess($Handle) {
+    $process = $Handle.process
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(15000)) { throw '预检测试超时。' }
-        $out = $stdout.GetAwaiter().GetResult()
-        $err = $stderr.GetAwaiter().GetResult()
+        $out = $Handle.stdout.GetAwaiter().GetResult()
+        $err = $Handle.stderr.GetAwaiter().GetResult()
         Assert-True (-not ($out + $err).Contains('fixture-sensitive-payload')) '预检泄露了原始 API 载荷。'
         Assert-True ([string]::IsNullOrWhiteSpace($err)) '预检应只返回结构化 JSON。'
         $result = $out | ConvertFrom-Json -AsHashtable
-        return @{ result = $result; exitCode = $process.ExitCode; callsPath = $callsPath }
+        return @{ result = $result; exitCode = $process.ExitCode; callsPath = $Handle.callsPath }
     } finally {
         if (-not $process.HasExited) { $process.Kill($true); $null = $process.WaitForExit(5000) }
         $process.Dispose()
     }
+}
+
+$pathRoot = Join-Path $fixture 'path-gh'
+$null = [IO.Directory]::CreateDirectory($pathRoot)
+$shim = Join-Path $pathRoot 'gh.ps1'
+[IO.File]::WriteAllText($shim, "& '$($pwsh.Replace("'", "''"))' -NoProfile -NonInteractive -File '$($fakeGh.Replace("'", "''"))' @args`nexit `$LASTEXITCODE`n", $utf8)
+
+$apiFailureSamples = @(
+    @{ stderr = 'gh: fixture-sensitive-payload (HTTP 404)'; exitCode = 1; reason = 'http_404' }
+    @{ stderr = 'Get "https://fixture-sensitive-payload@api.example.invalid/repos/x": EOF'; exitCode = 1; reason = 'network_eof' }
+    @{ stderr = 'fixture-sensitive-payload: i/o timeout'; exitCode = 1; reason = 'network_timeout' }
+    @{ stderr = 'proxyconnect tcp: dial tcp fixture-sensitive-payload: connectex: refused'; exitCode = 1; reason = 'network_connection' }
+    @{ stderr = 'To get started with GitHub CLI, please run:  gh auth login'; exitCode = 4; reason = 'auth_required' }
+)
+$inProcessSamples = @(
+    @{ visibility = 'public'; status = 'ready'; exitCode = 0 }
+    @{ visibility = 'private'; status = 'mismatch'; exitCode = 2 }
+)
+
+$procSpecs = @(
+    @{ key = 'public-name-private'; overrides = @{} }
+    @{ key = 'missing-permission-is-error'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main' } } }
+    @{ key = 'private-matches-confirmed-visibility'; overrides = @{ visibility = 'private'; response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'private'; private = $true; default_branch = 'main'; permissions = @{ push = $true } } } }
+    @{ key = 'unconfirmed-visibility-is-observed'; overrides = @{ visibility = $null } }
+    @{ key = 'visibility-mismatch'; overrides = @{ visibility = 'private' } }
+    @{ key = 'owner-mismatch'; overrides = @{ response = @{ full_name = 'DifferentOwner/kimi-switch-private'; owner = @{ login = 'DifferentOwner' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $true } } } }
+    @{ key = 'branch-mismatch'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'release'; permissions = @{ push = $true } } } }
+    @{ key = 'write-permission-missing'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $false } } } }
+    @{ key = 'api-failure-is-redacted'; overrides = @{ mode = 'api-error' } }
+) + @($apiFailureSamples | ForEach-Object {
+    @{ key = ('api-failure-' + $_.reason); overrides = @{ mode = 'api-error'; ghStderr = $_.stderr; ghExitCode = $_.exitCode } }
+}) + @(
+    @{ key = 'invalid-json-is-redacted'; overrides = @{ mode = 'invalid-json' } }
+    @{ key = 'inconsistent-visibility-is-error'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $true; default_branch = 'main'; permissions = @{ push = $true } } } }
+    @{ key = 'string-permission-is-error'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = 'false' } } } }
+    @{ key = 'extra-fields-not-exposed'; overrides = @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $true }; token = 'fixture-sensitive-payload' } } }
+    @{ key = 'array-response-is-error'; overrides = @{ response = @('unexpected') } }
+    @{ key = 'invalid-input-not-echoed'; overrides = @{ parameterOverrides = @{ Repository = 'https://fixture-sensitive-payload@example.invalid/Baker4real/repo' } } }
+) + @($inProcessSamples | ForEach-Object {
+    @{ key = ('in-process-capture-' + $_.status); overrides = @{ capture = $true; visibility = $_.visibility } }
+}) + @(
+    @{ key = 'production-gh-resolved-from-path'; overrides = @{ pathRoot = $pathRoot } }
+)
+
+$runResults = @{}
+$runErrors = @{}
+$active = [Collections.Generic.List[object]]::new()
+$nextIndex = 0
+$maxParallel = 4
+try {
+    while ($nextIndex -lt $procSpecs.Count -or $active.Count -gt 0) {
+        while ($nextIndex -lt $procSpecs.Count -and $active.Count -lt $maxParallel) {
+            $spec = $procSpecs[$nextIndex]
+            $active.Add((Start-CaseProcess $spec.key $spec.overrides))
+            $nextIndex++
+        }
+        $doneIndex = -1
+        for ($i = 0; $i -lt $active.Count; $i++) {
+            if ($active[$i].process.HasExited) { $doneIndex = $i; break }
+        }
+        if ($doneIndex -lt 0) {
+            Start-Sleep -Milliseconds 15
+            continue
+        }
+        $handle = $active[$doneIndex]
+        $active.RemoveAt($doneIndex)
+        try {
+            $runResults[$handle.name] = Complete-CaseProcess $handle
+        } catch {
+            $runErrors[$handle.name] = $_.Exception.Message
+        }
+    }
+} finally {
+    foreach ($handle in $active) {
+        try { if (-not $handle.process.HasExited) { $handle.process.Kill($true) } } catch {}
+        try { $handle.process.Dispose() } catch {}
+    }
+}
+
+function Get-CaseRun([string]$Name) {
+    if ($runErrors.ContainsKey($Name)) { throw $runErrors[$Name] }
+    return $runResults[$Name]
 }
 
 function Assert-Case([string]$Name, [scriptblock]$Check) {
@@ -100,106 +191,97 @@ function Assert-Case([string]$Name, [scriptblock]$Check) {
 }
 
 Assert-Case 'public-name-private' {
-    $run = Invoke-Case 'public-name-private'
+    $run = Get-CaseRun 'public-name-private'
     Assert-True ($run.exitCode -eq 0 -and $run.result.status -eq 'ready' -and $run.result.ready) '公开仓库不应从名字被误判为私有。'
     Assert-True ($run.result.visibility -eq 'public' -and $run.result.repository -eq 'Baker4real/kimi-switch-private') '返回的仓库和可见性不正确。'
     Assert-True (Test-Path -LiteralPath $run.callsPath) '应通过固定 GET 请求获得元数据。'
 }
 
 Assert-Case 'missing-permission-is-error' {
-    $run = Invoke-Case 'missing-permission-is-error' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main' } }
+    $run = Get-CaseRun 'missing-permission-is-error'
     Assert-True ($run.exitCode -eq 1 -and $run.result.status -eq 'error' -and -not $run.result.ready) '缺少权限信息应关闭发布判定。'
     Assert-True ($run.result.errorCode -eq 'invalid_repository_metadata') '应返回稳定的元数据错误代码。'
 }
 
 Assert-Case 'private-matches-confirmed-visibility' {
-    $run = Invoke-Case 'private-matches-confirmed-visibility' @{ visibility = 'private'; response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'private'; private = $true; default_branch = 'main'; permissions = @{ push = $true } } }
+    $run = Get-CaseRun 'private-matches-confirmed-visibility'
     Assert-True ($run.exitCode -eq 0 -and $run.result.ready -and $run.result.visibility -eq 'private') '已确认的私有目标应匹配。'
 }
 
 Assert-Case 'unconfirmed-visibility-is-observed' {
-    $run = Invoke-Case 'unconfirmed-visibility-is-observed' @{ visibility = $null }
+    $run = Get-CaseRun 'unconfirmed-visibility-is-observed'
     Assert-True ($run.exitCode -eq 0 -and $run.result.status -eq 'observed' -and -not $run.result.ready) '未给可见性预期时只能报告观察结果。'
     Assert-True ($null -eq $run.result.expected.visibility) '不得从名称补出可见性预期。'
 }
 
 Assert-Case 'visibility-mismatch' {
-    $run = Invoke-Case 'visibility-mismatch' @{ visibility = 'private' }
+    $run = Get-CaseRun 'visibility-mismatch'
     Assert-True ($run.exitCode -eq 2 -and $run.result.status -eq 'mismatch' -and -not $run.result.ready) '公开与私有不符时必须非成功退出。'
     Assert-True ($run.result.reasons -contains 'visibility_mismatch' -and $run.result.visibility -eq 'public') '应保留真实可见性并标出错配原因。'
 }
 
 Assert-Case 'owner-mismatch' {
-    $run = Invoke-Case 'owner-mismatch' @{ response = @{ full_name = 'DifferentOwner/kimi-switch-private'; owner = @{ login = 'DifferentOwner' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $true } } }
+    $run = Get-CaseRun 'owner-mismatch'
     Assert-True ($run.exitCode -eq 2 -and -not $run.result.ready -and $run.result.reasons -contains 'owner_mismatch' -and $run.result.reasons -contains 'repository_mismatch') '转移后的仓库应明确报告身份不匹配。'
 }
 
 Assert-Case 'branch-mismatch' {
-    $run = Invoke-Case 'branch-mismatch' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'release'; permissions = @{ push = $true } } }
+    $run = Get-CaseRun 'branch-mismatch'
     Assert-True ($run.exitCode -eq 2 -and -not $run.result.ready -and $run.result.reasons -contains 'branch_mismatch') '默认分支变化必须非成功退出。'
 }
 
 Assert-Case 'write-permission-missing' {
-    $run = Invoke-Case 'write-permission-missing' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $false } } }
+    $run = Get-CaseRun 'write-permission-missing'
     Assert-True ($run.exitCode -eq 2 -and -not $run.result.ready -and $run.result.reasons -contains 'write_permission_missing') '只有读取权限时不得报告 ready。'
 }
 
 Assert-Case 'api-failure-is-redacted' {
-    $run = Invoke-Case 'api-failure-is-redacted' @{ mode = 'api-error' }
+    $run = Get-CaseRun 'api-failure-is-redacted'
     Assert-True ($run.exitCode -eq 1 -and $run.result.status -eq 'error' -and -not $run.result.ready -and $run.result.errorCode -eq 'github_api_failed') 'API 失败必须返回稳定错误且不泄露原始载荷。'
     Assert-True ((@($run.result.reasons) -join ',') -eq 'unclassified,gh_exit_1') '无法归类的 gh 失败只回报 unclassified 和退出码。'
 }
 
 Assert-Case 'api-failure-reason-classes' {
-    foreach ($sample in @(
-        @{ stderr = 'gh: fixture-sensitive-payload (HTTP 404)'; exitCode = 1; reason = 'http_404' }
-        @{ stderr = 'Get "https://fixture-sensitive-payload@api.example.invalid/repos/x": EOF'; exitCode = 1; reason = 'network_eof' }
-        @{ stderr = 'fixture-sensitive-payload: i/o timeout'; exitCode = 1; reason = 'network_timeout' }
-        @{ stderr = 'proxyconnect tcp: dial tcp fixture-sensitive-payload: connectex: refused'; exitCode = 1; reason = 'network_connection' }
-        @{ stderr = 'To get started with GitHub CLI, please run:  gh auth login'; exitCode = 4; reason = 'auth_required' }
-    )) {
-        $run = Invoke-Case ('api-failure-' + $sample.reason) @{ mode = 'api-error'; ghStderr = $sample.stderr; ghExitCode = $sample.exitCode }
+    foreach ($sample in $apiFailureSamples) {
+        $run = Get-CaseRun ('api-failure-' + $sample.reason)
         Assert-True ($run.exitCode -eq 1 -and $run.result.errorCode -eq 'github_api_failed') "$($sample.reason): gh 失败必须返回 github_api_failed。"
         Assert-True ((@($run.result.reasons) -join ',') -eq "$($sample.reason),gh_exit_$($sample.exitCode)") "$($sample.reason): reasons 应为类别加 gh 退出码。"
     }
 }
 
 Assert-Case 'invalid-json-is-redacted' {
-    $run = Invoke-Case 'invalid-json-is-redacted' @{ mode = 'invalid-json' }
+    $run = Get-CaseRun 'invalid-json-is-redacted'
     Assert-True ($run.exitCode -eq 1 -and $run.result.status -eq 'error' -and $run.result.errorCode -eq 'github_query_or_json_failed') 'JSON 解析失败必须关闭判定。'
 }
 
 Assert-Case 'inconsistent-visibility-is-error' {
-    $run = Invoke-Case 'inconsistent-visibility-is-error' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $true; default_branch = 'main'; permissions = @{ push = $true } } }
+    $run = Get-CaseRun 'inconsistent-visibility-is-error'
     Assert-True ($run.exitCode -eq 1 -and $run.result.errorCode -eq 'invalid_repository_metadata') '可见性字段矛盾时应报错。'
 }
 
 Assert-Case 'string-permission-is-error' {
-    $run = Invoke-Case 'string-permission-is-error' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = 'false' } } }
+    $run = Get-CaseRun 'string-permission-is-error'
     Assert-True ($run.exitCode -eq 1 -and -not $run.result.ready -and $run.result.errorCode -eq 'invalid_repository_metadata') '字符串权限不得按 PowerShell 真值转成允许写入。'
 }
 
 Assert-Case 'extra-fields-not-exposed' {
-    $run = Invoke-Case 'extra-fields-not-exposed' @{ response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $true }; token = 'fixture-sensitive-payload' } }
+    $run = Get-CaseRun 'extra-fields-not-exposed'
     Assert-True ($run.exitCode -eq 0 -and $run.result.ready -and -not $run.result.ContainsKey('token')) '只允许回报发布目标字段白名单。'
 }
 
 Assert-Case 'array-response-is-error' {
-    $run = Invoke-Case 'array-response-is-error' @{ response = @('unexpected') }
+    $run = Get-CaseRun 'array-response-is-error'
     Assert-True ($run.exitCode -eq 1 -and $run.result.errorCode -eq 'invalid_repository_metadata') '仓库元数据必须是对象。'
 }
 
 Assert-Case 'invalid-input-not-echoed' {
-    $run = Invoke-Case 'invalid-input-not-echoed' @{ parameterOverrides = @{ Repository = 'https://fixture-sensitive-payload@example.invalid/Baker4real/repo' } }
+    $run = Get-CaseRun 'invalid-input-not-echoed'
     Assert-True ($run.exitCode -eq 1 -and $run.result.errorCode -eq 'invalid_arguments' -and -not (Test-Path -LiteralPath $run.callsPath)) '无效仓库参数应在网络调用之前被拒绝。'
 }
 
 Assert-Case 'in-process-capture' {
-    foreach ($sample in @(
-        @{ visibility = 'public'; status = 'ready'; exitCode = 0 }
-        @{ visibility = 'private'; status = 'mismatch'; exitCode = 2 }
-    )) {
-        $run = Invoke-Case ('in-process-capture-' + $sample.status) @{ capture = $true; visibility = $sample.visibility }
+    foreach ($sample in $inProcessSamples) {
+        $run = Get-CaseRun ('in-process-capture-' + $sample.status)
         $captured = @($run.result.captured)
         Assert-True ($captured.Count -eq 1) "$($sample.status): 同一会话里调用应接住一行 JSON，实际接住 $($captured.Count) 行。"
         $result = $captured[0] | ConvertFrom-Json -AsHashtable
@@ -210,15 +292,11 @@ Assert-Case 'in-process-capture' {
 # 生产路径：不传 GhCommand，按 PATH 解析 gh。PATH 最前面放转发到替身的 gh.ps1（jq 表达式含引号和管道，
 # 经 gh.cmd 的 %* 会被 cmd 重新解析），并先确认解析到它，免得真 gh 发请求。
 Assert-Case 'production-gh-resolved-from-path' {
-    $pathRoot = Join-Path $fixture 'path-gh'
-    $null = [IO.Directory]::CreateDirectory($pathRoot)
-    $shim = Join-Path $pathRoot 'gh.ps1'
-    [IO.File]::WriteAllText($shim, "& '$($pwsh.Replace("'", "''"))' -NoProfile -NonInteractive -File '$($fakeGh.Replace("'", "''"))' @args`nexit `$LASTEXITCODE`n", $utf8)
     $previousPath = $env:PATH
     $env:PATH = $pathRoot + [IO.Path]::PathSeparator + $env:PATH
     try { $resolved = Get-Command -Name gh | Select-Object -First 1 } finally { $env:PATH = $previousPath }
     Assert-True ($resolved.Source -eq $shim) ('gh 应解析到替身 {0}，实际是 {1}' -f $shim, $resolved.Source)
-    $run = Invoke-Case 'production-gh-resolved-from-path' @{ pathRoot = $pathRoot }
+    $run = Get-CaseRun 'production-gh-resolved-from-path'
     Assert-True ($run.exitCode -eq 0 -and $run.result.status -eq 'ready' -and (Test-Path -LiteralPath $run.callsPath)) '不传 GhCommand 时应按 PATH 解析 gh 并得到 ready。'
 }
 
