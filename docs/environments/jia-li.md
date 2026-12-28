@@ -13,10 +13,8 @@ intent: 记录家里设备的受控环境事实与差异
 - Windows 主机名：`Baker`
 - 统一环境仓库：`D:\agents\projects\统一环境`
 - Codex 受管根：`D:\Codex\.codex`
-- 2026-08-26 核验：按 Tailscale 登记复核，本机登记名为 `jia-li`（家里）；本文此前误标为
-  `zi-xi-shi`（自习室），真正的 `zi-xi-shi` 是另一台独立 Windows 设备，其环境不由本文档覆盖。
-- 主机名碰撞注意：`zi-xi-shi`（自习室）的 Windows 主机名也是 `Baker`（2026-08-26 审计）；
-  hostname 不能作为设备区分依据，跨机操作以 Tailscale 登记名与 ssh-mesh 方向双锚定。
+- 2026-08-26 核验：按 Tailscale 登记复核，本机登记名为 `jia-li`（家里）；真正的 `zi-xi-shi`（自习室）是另一台独立 Windows 设备，不由本文档覆盖。
+- 主机名碰撞注意：`zi-xi-shi` 的 Windows 主机名同样为 `Baker`（2026-08-26 审计）；hostname 不能区分设备，跨机操作以 Tailscale 登记名与 ssh-mesh 方向双锚定。
 
 网络地址、SSH 用户、密钥路径、登录态和凭据属于调用端本地事实，不写入仓库；连接前必须从当前设备的本地配置重新确认。
 
@@ -46,54 +44,12 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## Windows Terminal、PowerShell 与 WSL
 
-- 2026-07-20 实测 Windows Terminal `1.24.11911.0` 已设为系统默认终端；其
-  `defaultProfile` 为 `{5fb123f1-af88-5b5c-8953-d14a8def1978}`，对应
-  `PowerShell 7` / `Windows.Terminal.PowershellCore`。系统委派值为
-  `DelegationTerminal={E12CFF52-A866-4C77-9A90-F570A7AA2C6B}`、
-  `DelegationConsole={2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}`。
-- PowerShell Store 包版本为 `7.6.5.0`，User PATH 已把
-  `D:\Codex\tools\PowerShell\7.6.5` 放在首位。2026-08-18 新进程复核：
-  `Get-Command pwsh.exe` 解析到该目录的 `pwsh.exe`，版本为 `7.6.5`；当前 Codex
-  任务仍由既有 7.6.4 进程承载，需重启 Codex 后才会采用新 runtime。
-- 2026-12-26 现役收敛：本机受管 PowerShell 7 现役路径与版本以
-  `D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md` 为唯一真源（实测 `7.7.1`，旧 `7.6.5` 已被清理）；Codex Hooks（`managed/codex-hooks/host-preflight-manifest.json`、live `D:\Codex\.codex\hooks.json`）、`cursor-host-hook.py` 及相关脚本/测试已全部迁移至 `7.7.1` 并经 `Invoke-CodexHostHookReconciliation.ps1 -Mode Check` `7/7` 通过。同日 `tailcat` 经用户授权对 `D:\agents\projects\tailcat` 添加窄路径 Windows Defender 排除（全局实时防护保持开启）后升至 `v0.8.0`，详见 `D:\agents\projects\tailcat\AGENTS.md`。
-- 2026-08-31 pwsh 7.6.5 收敛：计划任务 `Reconcile CC Switch Skill Links`、
-  Windows Terminal 默认 profile、`.codex\scripts` 三处本机引用
-  （`purge-explicit-retired-artifacts.cjs`、`retired-skill-menu-surface.cjs`、
-  `Invoke-UuHeartbeatWatchdog.ps1`）、`sub2api-local-deploy` 三处启动/诊断脚本与
-  Claude `settings.local.json` 已全部重指向 7.6.5；`PowerShell\7.6.3` 已经受管安全树删除
-  清除。`PowerShell\7.6.4` 仅剩承载会话的宿主终端进程持锁，Apply 改名被锁闭锁，待该窗口
-  关闭后按同一受管流程清除；证据见
-  `D:\agents\run-evidence\env-governance\20260831-pwsh-765-consolidation\`。
-  `Invoke-UuHeartbeatWatchdog.ps1` 的 `$remotePwsh` 指向远端主机上的 7.6.3 路径，
-  属对端设备事实，不随本机收敛改动。
-- 2026-08-31 同日：`D:\Codex\tools\python314-official-3.14.6`（零引用旧版副本）已经
-  受管安全树删除清除；当时的 `python314-official` 实测为 3.14.7。现役 Python 入口与兼容例外见 `D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md`。悬空用户级 `GSD_HOME`
-  （指向已不存在的 `D:\Codex\.gsd`）已删除。
-- `D:\Codex\.codex\config.toml` 已设
-  `integratedTerminalShell = "powershell"`。这表示 Codex 的集成终端使用 PowerShell；
-  Codex 内部 PTY 和后台命令仍在应用内或隐藏运行，不应为每条命令新开外部 Windows
-  Terminal 窗口。
-- 2026-07-23 已在本机复现并修复 lifecycle hook/test 的 PowerShell 闪窗；当前
-  `codex-state-preflight` 与三项 Serena live wrapper 已采用受管 hidden-console
-  launcher。2026-08-27 起 `github-cli` 再次注册为 Codex `SessionStart` 生命周期钩，
-  仍走现有 pwsh `.cmd`，不走 hidden-console launcher。实现、标准流与最终子进程无窗口验收
-  合同见 `docs/specs/2026-07-11-host-hook-reconciliation-design.md`，本文不复制项目机制。
-  实际 Codex Desktop 重启后的独立 180 秒观察窗内，新增可见 cmd、PowerShell、pwsh、
-  conhost 或 Windows Terminal 窗口为 `0`。
-- 2026-08-16 本机 Cursor 用户级 hooks 现役文件为
-  `%USERPROFILE%\.cursor\hooks.json`，源在
-  `D:\agents\projects\统一环境\managed\cursor-hooks\`。事件映射以
-  `D:\Codex\.codex\docs\agent-guidance\host-runbook.md` 的 Cursor Host Hooks
-  为准；不要把 Cursor 注册写进 Codex `hooks.json` 或 Cursor `settings.json`。
-- 本机退役 Grok、ZCode、Kimi Code 和独立的 Kimi 桌面版。部署、验收和更新时不再安装这四项或重建其配置与钩子。
-- 2026-08-26 本机 live 已从 Grok `SessionStart` 和 Cursor `workspaceOpen`
-  拿掉 `serena-dashboard`；Grok live 也没有 `codex-state-preflight`。
-  当时的 Grok 注册与受管源一致，命令路径为 `D:\agents\projects\统一环境`。
-- 2026-11-07 按用户要求卸载了 WSL（连同 `Ubuntu`、`docker-desktop` 两个发行版）和
-  Docker Desktop，`D:\WSL` 已删除，D-Radar 随之退役。`Microsoft-Windows-Subsystem-Linux`
-  与 `VirtualMachinePlatform` 两个功能已关闭，重启后生效。记录与重启后的验收项见
-  `D:\agents\run-evidence\wsl-docker-retire\20261107\RESULT.md`。
+- 2026-07-20 实测 Windows Terminal 为系统默认终端：`defaultProfile` 为 `{5fb123f1-af88-5b5c-8953-d14a8def1978}`（`PowerShell 7`），委派值 `DelegationTerminal={E12CFF52-A866-4C77-9A90-F570A7AA2C6B}`、`DelegationConsole={2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}`。
+- 2026-12-26 现役收敛：受管 PowerShell 7 现役路径与版本以 `D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md` 为唯一真源（实测 `7.7.1`，旧 `7.6.3/7.6.4/7.6.5` 与 `python314-official-3.14.6`、悬空 `GSD_HOME` 已在 2026-08-31 及后续收敛中清除，历史证据见 `D:\agents\run-evidence\env-governance\20260831-pwsh-765-consolidation\`；`Invoke-UuHeartbeatWatchdog.ps1` 的 `$remotePwsh` 属对端设备事实）；Codex Hooks（`managed/codex-hooks/host-preflight-manifest.json`、live `D:\Codex\.codex\hooks.json`）、`cursor-host-hook.py` 及相关脚本/测试已迁至 `7.7.1` 并过 `Invoke-CodexHostHookReconciliation.ps1 -Mode Check` `7/7`。同日 `tailcat` 经授权对 `D:\agents\projects\tailcat` 添加窄路径 Defender 排除后升至 `v0.8.0`（详见 `D:\agents\projects\tailcat\AGENTS.md`）。
+- `D:\Codex\.codex\config.toml` 已设 `integratedTerminalShell = "powershell"`，Codex 内部 PTY 和后台命令在应用内或隐藏运行，不新开外部窗口。
+- Lifecycle hook 无窗口边界：`codex-state-preflight` 与三项 Serena live wrapper 采用受管 hidden-console launcher；2026-08-27 起 `github-cli` 走现役 pwsh 入口（不走 hidden-console launcher）。合同见 `docs/specs/2026-07-11-host-hook-reconciliation-design.md`（独立 180 秒观察窗新增可见窗口为 `0`）。
+- Cursor 用户级 hooks 现役文件为 `%USERPROFILE%\.cursor\hooks.json`（源在 `managed\cursor-hooks\`，事件映射见 `host-runbook.md`；不写进 Codex `hooks.json` 或 Cursor `settings.json`）。本机已退役 Grok、ZCode、Kimi Code 与独立 Kimi 桌面版，不再安装或重建其配置与钩子。
+- 2026-11-07 按用户要求卸载 WSL（含 `Ubuntu`、`docker-desktop`）和 Docker Desktop，`D:\WSL` 已删除、D-Radar 退役，两项 Windows 功能已关闭；证据见 `D:\agents\run-evidence\wsl-docker-retire\20261107\RESULT.md`。
 
 ## .NET 默认入口
 
@@ -107,7 +63,7 @@ intent: 记录家里设备的受控环境事实与差异
 - `DISPLAY1`、`DISPLAY2` 等编号会随拓扑重排，不能作为端口的持久身份。诊断时应使用 Windows CCD 的 target device path 与 `outputTechnology` 区分 DP/HDMI。微信或 CC Switch 点击后无主界面时，先检查顶层窗口的 monitor、`WINDOWPLACEMENT`、DWM cloaked 状态和恢复矩形，把窗口恢复到当前活动工作区后再调整显示拓扑。
 - 更改拓扑前必须保存完整 CCD path/mode 基线和精确回滚数据；先临时应用并确认画面稳定，再持久化。若屏幕枚举只出现 `WinDisc` / GameViewer 虚拟显示，或 `GetDisplayConfigBufferSizes` 返回零路径，说明虚拟显示层正在干扰物理拓扑查询，此时不得写入持久显示配置。
 - 历史记录：2026-07-18 曾验收 DP 主路径 `3840 × 2160 @ 165 Hz`（当时 HDMI target 保留但不活动），2026-12-15 已由上述 HDMI 2.1 主路径替代；后续操作仍须现场查询 live CCD，不以历史验收代替当前状态。
-- 2026-12-23 长开机 DWM 泄漏二次复发治理与前置预警：连续运行 `18.04` 天后 `Odyssey G7` HDMI 2.1 在 `VIDEOIDLE=300 s` 下近 24 h 仍触发 14 次 `Kernel-PnP 1010` 意外移除并伴随 50 次 `LiveKernelEvent 1a8/1b8`，`dwm.exe` 再度膨胀至 `54.5 GB` WDDM 显存计数；单次提权重建 `dwm.exe` 后静置 6 s 增量为 `0.00 MB`。已将平衡方案交流超时调长为 `VIDEOIDLE=1800 s`（30 min）、`STANDBYIDLE=3600 s`（60 min），将 `QQLiveService` 设为 `Manual` 并通过 `StartupApproved\Run` 禁用 `EADM`、`MicrosoftEdgeAutoLaunch_*`、`BaiduYunGuanjia` 与计划任务 `\Ubisoft\Ubisoft Connect Background Update`（保留 `aura-lights-off.lnk` 及其他必需项），并部署无窗口只读预警脚本 `D:\Codex\tools\host-health-watchdog\check_host_health.py`（计划任务 `\Codex Host Health Watchdog`，已过 `Get-ConsoleLaunchAudit.ps1` 零发现验收）。证据见 `D:\agents\run-evidence\frostpunk-fix-20261223\evidence.md`。
+- 2026-12-23 长开机 DWM 泄漏二次复发治理与前置预警：连续运行 `18.04` 天后 `Odyssey G7` HDMI 2.1 在 `VIDEOIDLE=300 s` 下近 24 h 仍触发 14 次 `Kernel-PnP 1010` 意外移除并伴随 50 次 `LiveKernelEvent 1a8/1b8`，`dwm.exe` 再度膨胀至 `54.5 GB` WDDM 显存计数；单次提权重建 `dwm.exe` 后静置 6 s 增量为 `0.00 MB`。已将平衡方案交流超时调长为 `VIDEOIDLE=1800 s`（30 min）、`STANDBYIDLE=3600 s`（60 min），将 `QQLiveService` 设为 `Manual` 并通过 `StartupApproved\Run` 禁用 `EADM`、`MicrosoftEdgeAutoLaunch_*`、`BaiduYunGuanjia` 与计划任务 `\Ubisoft\Ubisoft Connect Background Update`（保留 `aura-lights-off.lnk` 及其他必需项），并部署无窗口只读预警脚本 `D:\SysTools\host-health-watchdog\check_host_health.py`（原位于 `D:\Codex\tools\host-health-watchdog\`，2026-12-28 迁出；计划任务 `\Codex Host Health Watchdog`，已过 `Get-ConsoleLaunchAudit.ps1` 零发现验收）。证据见 `D:\agents\run-evidence\frostpunk-fix-20261223\evidence.md`。
 
 ## Aura 风扇灯自动关闭
 
@@ -204,7 +160,7 @@ intent: 记录家里设备的受控环境事实与差异
 - 本机可用 Win32 C 编译工具链：`D:\Apps\TotK-Recomp\build-kit\llvm\bin\x86_64-w64-mingw32-clang.exe`（含完整 MinGW-w64 系统导入库）；`D:\Apps\BotW-Recomp\zig\zig.exe` 为上游裁剪版重编译器运行时（不含 `user32`/`kernel32` 导入库，不可直接编译通用 Win32 程序）。
 - 显示器（`Samsung Odyssey Neo G7` `SAM72B0` `3840×2160`，Windows HDR 校准 ICC `MHC2` 峰值 `2000 nits`）搭配 RTX 5070 Ti 的 `BotW-Recomp` 4K DLSS 4 + HDR10 配置与本机 `vk_precompiled.bin` 预编译验收快照见 `D:\agents\run-evidence\botw-recomp-retro-20261127\evidence.json`。
 
-## 2026-12-24 旧技术替换与自动更新管理员终端
+## 2026-12-24 旧技术替换与自动更新管理员终端（注：下述 `D:\Codex\tools\` 路径已于 2026-12-28 迁至 `D:\Dev\` / `D:\SysTools\`）
 
 - PowerShell 7 版本联接与管理员终端：在 D 盘建立 `D:\Codex\tools\PowerShell\current`（指向当前活跃版本如 `7.7.1`，随 PowerShell 升级自动切换），Windows Terminal `PowerShell 7` 指向 `D:\Codex\tools\PowerShell\current\pwsh.exe -NoLogo` 且启用 `elevate: true`，桌面 `Windows Terminal（管理员）.lnk` 与任务栏入口自动以管理员打开最新版 `pwsh`；`D:\Desktop\Infinite Canvas.lnk` 同步切至 `current\pwsh.exe`。
 - `D:\Codex\tools\bin` 清理与原生 PE shim：受管回收历史 `gh.cmd`、`gh.ps1`、`agent-browser.cmd`、`yt-dlp.cmd` 及 `node.exe.retired-24.19.0`；将 `claude`、`dotnet`、`bash`、`sh` 升级为原生 PE `.exe + .shim`，`cursor-agent.cmd` 改指 `PowerShell\current\pwsh.exe`；`Invoke-RemotePython.ps1` 与 `Invoke-CursorDailyCodexEcosystemUpdate.ps1` 升级至 `python315-official`。
