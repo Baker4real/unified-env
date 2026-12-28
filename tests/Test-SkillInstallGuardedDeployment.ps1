@@ -121,7 +121,7 @@ Assert-True (Test-Path -LiteralPath $sourceRecordPath -PathType Leaf) 'deploymen
 Assert-True (Test-Path -LiteralPath $systemRepairPath -PathType Leaf) 'deployment source is missing the system provenance repair module'
 Assert-True (Test-Path -LiteralPath $systemPackageProviderPath -PathType Leaf) 'deployment source is missing the Store package identity provider'
 Assert-True `
-    ($psCommandWrapperSource.Contains('D:\Codex\tools\python315-official\python.exe', [StringComparison]::Ordinal)) `
+    ($psCommandWrapperSource.Contains('D:\Dev\runtimes\python\3.15\python.exe', [StringComparison]::Ordinal)) `
     'canonical PowerShell command wrapper must pin the managed Python 3.15 runtime'
 Assert-True `
     ($psCommandWrapperSource.Contains('-X utf8 -I', [StringComparison]::Ordinal)) `
@@ -235,7 +235,7 @@ raise SystemExit(exit_code)
     $psForward = Invoke-WrapperCli -WrapperPath $probePs1 -Arguments $sharedArgs
     Assert-True ($psForward.exitCode -eq 0) "probe forwarding must exit 0; ps1=$($psForward.exitCode) stderr=$($psForward.stderr)"
     $psPayload = $psForward.stdout | ConvertFrom-Json
-    Assert-True ($psPayload.executable -ieq 'D:\Codex\tools\python315-official\python.exe') "canonical .ps1 wrapper must run pinned Python 3.15; got=$($psPayload.executable)"
+    Assert-True ($psPayload.executable -ieq 'D:\Dev\runtimes\python\3.15\python.exe') "canonical .ps1 wrapper must run pinned Python 3.15; got=$($psPayload.executable)"
     Assert-True ([int]$psPayload.utf8_mode -eq 1 -and [int]$psPayload.isolated -eq 1) "canonical .ps1 wrapper must pass -X utf8 -I; utf8=$($psPayload.utf8_mode) isolated=$($psPayload.isolated)"
     Assert-True ((@($psPayload.argv) | ConvertTo-Json -Compress) -ceq (@($sharedArgs) | ConvertTo-Json -Compress)) "canonical .ps1 wrapper must forward arguments losslessly; got=$(@($psPayload.argv) -join ' | ')"
     Assert-True ($psForward.stderr.Trim() -ceq 'probe-stderr-line') 'canonical .ps1 wrapper must preserve stderr output'
@@ -285,7 +285,7 @@ exit $LASTEXITCODE
     # 5. Missing managed Python runtime fail-closed (exit 2 + stderr, empty stdout).
     $missingRuntimeRoot = Join-Path $runRoot 'missing-runtime'
     New-Item -ItemType Directory -Path $missingRuntimeRoot | Out-Null
-    $pinnedPython = 'D:\Codex\tools\python315-official\python.exe'
+    $pinnedPython = 'D:\Dev\runtimes\python\3.15\python.exe'
     $missingPython = Join-Path $missingRuntimeRoot 'absent-python\python.exe'
     $psRuntimeCount = ([regex]::Matches($psCommandWrapperSource, [regex]::Escape($pinnedPython))).Count
     Assert-True ($psRuntimeCount -eq 1) "canonical .ps1 wrapper must pin the managed Python runtime literal once; ps1=$psRuntimeCount"

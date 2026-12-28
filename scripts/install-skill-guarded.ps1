@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-$pythonPath = 'D:\Codex\tools\python315-official\python.exe'
+$pythonPath = 'D:\Dev\runtimes\python\3.15\python.exe'
 $wrapperPath = Join-Path $PSScriptRoot 'install_skill_guarded.py'
 
 if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {

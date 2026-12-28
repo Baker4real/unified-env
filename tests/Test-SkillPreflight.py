@@ -194,6 +194,14 @@ def references_from_line(line, line_no):
         (self.candidate / 'SOURCE.md').write_bytes(b'Skill: caller\nSkill: private-fixture\n')
         self.assertEqual(self.invoke(2)['findings'][0]['code'], 'invalid-source')
 
+    def test_missing_active_target_reports_missing_update_input(self):
+        import shutil
+        shutil.rmtree(self.active / 'caller')
+        (self.candidate / 'SOURCE.md').unlink()
+        item = self.invoke(2, fixture_tools=False)['findings'][0]
+        self.assertEqual(item['code'], 'missing-update-input')
+        self.assertIn('install-skill-guarded.ps1', item['fix'])
+
 
 if __name__ == '__main__':
     unittest.main()

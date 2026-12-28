@@ -122,10 +122,14 @@ def check(candidate, active_root):
     name = payload.read_skill_name(candidate / 'SKILL.md')
     active = active_root / name
     base.ensure_no_reparse_ancestors(active, label='active')
+    if not base.path_exists_strict(active, label='active'):
+        return [dict(code='missing-update-input',
+                     fix='仅用于已有 active skill 的更新早检；首次安装直接走 install-skill-guarded.ps1 --dry-run，更新请按 SKILL.md 的 name 从 active 副本重建候选并保留 SOURCE.md。')]
     base.ensure_tree_no_reparse(active, label='active')
     record = candidate / 'SOURCE.md'
     if not (active / 'SKILL.md').is_file() or not record.is_file():
-        return [dict(code='missing-update-input', fix='按 SKILL.md 的 name 从 active 副本重建候选，保留 SOURCE.md。')]
+        return [dict(code='missing-update-input',
+                     fix='仅用于已有 active skill 的更新早检；首次安装直接走 install-skill-guarded.ps1 --dry-run，更新请按 SKILL.md 的 name 从 active 副本重建候选并保留 SOURCE.md。')]
 
     # The staged checker only scans SOURCE.md if its bytes changed. The wrapper
     # checks every historical section, even when replay_overlay preserved it.
