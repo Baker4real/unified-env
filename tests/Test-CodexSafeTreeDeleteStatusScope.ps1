@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 . (Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1')
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 $entryPath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteFixture.ps1'
 $fixtureRoot = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'statusscope'
 $evidenceRoot = Join-Path $fixtureRoot 'evidence'

@@ -14,6 +14,7 @@ $reparsePath = $null
 $lockedStream = $null
 
 . $hostSafetyLibraryPath
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 
 function Assert-True {
     param([Parameter(Mandatory)][bool]$Condition, [Parameter(Mandatory)][string]$Message)
@@ -971,7 +972,6 @@ try {
         'canonical approved plan 的 Status fallback 必须复用 C# 已完成的 manifest validation。'
 
     # #58: real scanner receipts must not suppress fresh transaction plan/policy checks.
-    . (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
     $receiptApply = & $entryPath -Mode Apply `
         -PlanPath ([string]$sharedPlan1.planPath) `
         -ApprovedPlanSha256 ([string]$sharedPlan1.planSha256) `

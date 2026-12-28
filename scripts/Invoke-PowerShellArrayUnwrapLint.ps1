@@ -37,152 +37,7 @@ function New-Finding([string]$Code, [string]$File, [int]$Line, [string]$Detail) 
     [ordered]@{ code = $Code; path = $File; line = $Line; detail = $Detail }
 }
 
-# The statement blocks whose output is the output of the statement holding them.
-function Get-OutputBlock($Statement) {
-    if ($Statement -is [System.Management.Automation.Language.IfStatementAst]) {
-        foreach ($clause in $Statement.Clauses) { $clause.Item2 }
-        $Statement.ElseClause
-    } elseif ($Statement -is [System.Management.Automation.Language.SwitchStatementAst]) {
-        foreach ($clause in $Statement.Clauses) { $clause.Item2 }
-        $Statement.Default
-    } elseif ($Statement -is [System.Management.Automation.Language.TryStatementAst]) {
-        $Statement.Body
-        foreach ($catch in $Statement.CatchClauses) { $catch.Body }
-        $Statement.Finally
-    } elseif ($Statement -is [System.Management.Automation.Language.LoopStatementAst]) {
-        $Statement.Body
-    }
-}
-
-function Test-OutputsArray($Statements) {
-    foreach ($statement in $Statements) {
-        if ($statement -is [System.Management.Automation.Language.PipelineAst]) {
-            $elements = $statement.PipelineElements
-            if ($elements.Count -ne 1 -or $elements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst]) { continue }
-            $expression = $elements[0].Expression
-            # ,@(...) parses as a one-element array literal; it is the form that keeps the array.
-            if ($expression -is [System.Management.Automation.Language.ArrayExpressionAst] -or
-                ($expression -is [System.Management.Automation.Language.ArrayLiteralAst] -and $expression.Elements.Count -gt 1)) { return $true }
-            continue
-        }
-        foreach ($block in @(Get-OutputBlock $statement)) {
-            if ($null -ne $block -and (Test-OutputsArray $block.Statements)) { return $true }
-        }
-    }
-    $false
-}
-
-# The $(...) that makes up the whole value, if it does.
-function Get-WholeSubExpression($Value) {
-    if ($Value -is [System.Management.Automation.Language.PipelineAst] -and $Value.PipelineElements.Count -eq 1) { $Value = $Value.PipelineElements[0] }
-    if ($Value -is [System.Management.Automation.Language.CommandExpressionAst] -and
-        $Value.Expression -is [System.Management.Automation.Language.SubExpressionAst]) { $Value.Expression }
-}
-
-function Test-UnwrapsArray($Value) {
-    $subExpression = Get-WholeSubExpression $Value
-    $null -ne $subExpression -and (Test-OutputsArray $subExpression.SubExpression.Statements)
-}
-
-function Test-OutputsByteArray($Statements) {
-    foreach ($statement in $Statements) {
-        if ($statement -is [System.Management.Automation.Language.PipelineAst]) {
-            $elements = $statement.PipelineElements
-            if ($elements.Count -ne 1 -or $elements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst]) { continue }
-            $expression = $elements[0].Expression
-            if ($expression -is [System.Management.Automation.Language.ConvertExpressionAst] -and
-                $expression.Type.TypeName -is [System.Management.Automation.Language.ArrayTypeName] -and
-                $expression.Type.TypeName.ElementType.Name -in 'byte', 'System.Byte') {
-                return $true
-            }
-            if ($expression -is [System.Management.Automation.Language.MemberExpressionAst] -and
-                $expression.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
-                $expression.Member.Value -ieq 'bytes') {
-                return $true
-            }
-            continue
-        }
-        foreach ($block in @(Get-OutputBlock $statement)) {
-            if ($null -ne $block -and (Test-OutputsByteArray $block.Statements)) { return $true }
-        }
-    }
-    $false
-}
-
-function Test-UnwrapsByteArray($Value) {
-    $subExpression = Get-WholeSubExpression $Value
-    if ($null -ne $subExpression) {
-        return (Test-OutputsByteArray $subExpression.SubExpression.Statements)
-    }
-    foreach ($block in @(Get-OutputBlock $Value)) {
-        if ($null -ne $block -and (Test-OutputsByteArray $block.Statements)) { return $true }
-    }
-    $false
-}
-
-function Test-IsCommaArrayReturn($ReturnAst) {
-    if ($null -eq $ReturnAst -or $null -eq $ReturnAst.Pipeline) { return $false }
-    $pipe = $ReturnAst.Pipeline
-    if ($pipe -isnot [System.Management.Automation.Language.PipelineAst] -or $pipe.PipelineElements.Count -ne 1) { return $false }
-    $el = $pipe.PipelineElements[0]
-    if ($el -isnot [System.Management.Automation.Language.CommandExpressionAst]) { return $false }
-    $expr = $el.Expression
-    ($expr -is [System.Management.Automation.Language.ArrayLiteralAst] -and $expr.Elements.Count -eq 1 -and $expr.Extent.Text.TrimStart().StartsWith(',')) -or
-        ($expr -is [System.Management.Automation.Language.UnaryExpressionAst] -and $expr.TokenKind -eq [System.Management.Automation.Language.TokenKind]::Comma)
-}
-
-function Get-CommaReturningFunctionNames($Ast) {
-    foreach ($fn in $Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-        $returns = @($fn.Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ReturnStatementAst] }, $false))
-        if (@($returns | Where-Object { Test-IsCommaArrayReturn $_ }).Count -gt 0) {
-            $fn.Name
-        }
-    }
-}
-
-function Get-StaticDotSourcedPaths($Ast, [string]$ScriptDirectory) {
-    $paths = [System.Collections.Generic.List[string]]::new()
-    foreach ($cmd in $Ast.FindAll({
-        param($n)
-        $n -is [System.Management.Automation.Language.CommandAst] -and
-            $n.InvocationOperator -eq [System.Management.Automation.Language.TokenKind]::Dot -and
-            $n.CommandElements.Count -ge 1
-    }, $false)) {
-        $targetAst = $cmd.CommandElements[0]
-        if ($targetAst -is [System.Management.Automation.Language.ParenExpressionAst] -and
-            $targetAst.Pipeline -is [System.Management.Automation.Language.PipelineAst] -and
-            $targetAst.Pipeline.PipelineElements.Count -eq 1 -and
-            $targetAst.Pipeline.PipelineElements[0] -is [System.Management.Automation.Language.CommandAst]) {
-            $joinCmd = $targetAst.Pipeline.PipelineElements[0]
-            if ($joinCmd.GetCommandName() -ieq 'Join-Path' -and $joinCmd.CommandElements.Count -ge 3) {
-                $nonParam = @($joinCmd.CommandElements | Select-Object -Skip 1 | Where-Object { $_ -isnot [System.Management.Automation.Language.CommandParameterAst] })
-                if ($nonParam.Count -ge 2 -and
-                    $nonParam[0] -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                    $nonParam[0].VariablePath.UserPath -ieq 'PSScriptRoot' -and
-                    $nonParam[1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                    $cand = [System.IO.Path]::GetFullPath((Join-Path $ScriptDirectory $nonParam[1].Value))
-                    if ([System.IO.File]::Exists($cand)) { $paths.Add($cand) }
-                }
-            }
-        } elseif ($targetAst -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and
-            $targetAst.Value -imatch '^\$PSScriptRoot[\\/](?<rel>[^$"'']+)$') {
-            $cand = [System.IO.Path]::GetFullPath((Join-Path $ScriptDirectory $Matches['rel']))
-            if ([System.IO.File]::Exists($cand)) { $paths.Add($cand) }
-        }
-    }
-    $paths
-}
-
-$astCache = @{}
-function Get-ParsedAst([string]$FullPath) {
-    if ($astCache.ContainsKey($FullPath)) { return $astCache[$FullPath] }
-    $toks = $null
-    $errs = $null
-    $parsed = [System.Management.Automation.Language.Parser]::ParseFile($FullPath, [ref]$toks, [ref]$errs)
-    $entry = [pscustomobject]@{ ast = $parsed; parseErrors = $errs }
-    $astCache[$FullPath] = $entry
-    $entry
-}
+# AST analysis is performed in a single-pass C# AstVisitor2 scanner (CodexLint.ArrayUnwrapScanner).
 
 $files = @(if ($Path) {
     foreach ($file in $Path) { [pscustomobject]@{ name = $file; fullPath = (Resolve-Path -LiteralPath $file).ProviderPath } }
@@ -196,73 +51,491 @@ $files = @(if ($Path) {
     }
 })
 
-$findings = [System.Collections.Generic.List[object]]::new()
-foreach ($file in $files) {
-    $parsedEntry = Get-ParsedAst $file.fullPath
-    $ast = $parsedEntry.ast
-    $parseErrors = $parsedEntry.parseErrors
-    if ($parseErrors) {
-        $findings.Add((New-Finding 'parse-error' $file.name $parseErrors[0].Extent.StartLineNumber $parseErrors[0].Message))
-        continue
+if (-not ('CodexLint.ArrayUnwrapScanner' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Management.Automation.Language;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace CodexLint
+{
+    public sealed class ArrayUnwrapFinding
+    {
+        public string Code;
+        public string Path;
+        public int Line;
+        public string Detail;
     }
-    $fileFindings = [System.Collections.Generic.List[object]]::new()
-    foreach ($assignment in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Operator -eq 'Equals' }, $true)) {
-        $target = $assignment.Left
-        # [string[]]$x = $(...) and [array]$x = $(...) wrap the value again.
-        if ($target -is [System.Management.Automation.Language.ConvertExpressionAst] -and
-            ($target.Type.TypeName.IsArray -or $target.Type.TypeName.Name -in 'array', 'System.Array')) { continue }
-        if (Test-UnwrapsByteArray $assignment.Right) {
-            $detail = '{0} = if/switch/try/... unrolls byte[] element-by-element; assign in a statement block or prefix with unary comma ,' -f $target.Extent.Text
-            $fileFindings.Add([pscustomobject]@{ code = 'byte-array-expression-unwrap'; line = $assignment.Extent.StartLineNumber; detail = $detail })
-            continue
-        }
-        if (Test-UnwrapsArray $assignment.Right) {
-            $detail = '{0} = $(...) unwraps the array it outputs; use @(...)' -f $target.Extent.Text
-            $fileFindings.Add([pscustomobject]@{ code = 'subexpression-array-unwrap'; line = $assignment.Extent.StartLineNumber; detail = $detail })
-        }
+
+    internal sealed class ParsedScriptEntry
+    {
+        public ScriptBlockAst Ast;
+        public ParseError[] ParseErrors;
+        public HashSet<string> CommaFunctions;
     }
-    foreach ($hashtable in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true)) {
-        foreach ($pair in $hashtable.KeyValuePairs) {
-            if (Test-UnwrapsByteArray $pair.Item2) {
-                $detail = '{0} = if/switch/try/... unrolls byte[] element-by-element; compute before the hashtable or prefix with unary comma ,' -f $pair.Item1.Extent.Text
-                $fileFindings.Add([pscustomobject]@{ code = 'byte-array-expression-unwrap'; line = $pair.Item2.Extent.StartLineNumber; detail = $detail })
-                continue
+
+    public static class ArrayUnwrapScanner
+    {
+        private static readonly Regex DotExpandableRegex = new Regex(
+            @"^\$PSScriptRoot[\\/](?<rel>[^$'""]+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static IEnumerable<StatementBlockAst> GetOutputBlocks(Ast statement)
+        {
+            if (statement is IfStatementAst ifStmt)
+            {
+                foreach (var clause in ifStmt.Clauses) yield return clause.Item2;
+                if (ifStmt.ElseClause != null) yield return ifStmt.ElseClause;
             }
-            if (Test-UnwrapsArray $pair.Item2) {
-                $detail = '{0} = $(...) unwraps the array it outputs; use @(...)' -f $pair.Item1.Extent.Text
-                $fileFindings.Add([pscustomobject]@{ code = 'subexpression-array-unwrap'; line = $pair.Item2.Extent.StartLineNumber; detail = $detail })
+            else if (statement is SwitchStatementAst swStmt)
+            {
+                foreach (var clause in swStmt.Clauses) yield return clause.Item2;
+                if (swStmt.Default != null) yield return swStmt.Default;
             }
-        }
-    }
-    $commaFns = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($fnName in @(Get-CommaReturningFunctionNames $ast)) {
-        [void]$commaFns.Add($fnName)
-    }
-    $scriptDir = [System.IO.Path]::GetDirectoryName($file.fullPath)
-    foreach ($dotPath in @(Get-StaticDotSourcedPaths $ast $scriptDir)) {
-        $dotEntry = Get-ParsedAst $dotPath
-        if (-not $dotEntry.parseErrors) {
-            foreach ($fnName in @(Get-CommaReturningFunctionNames $dotEntry.ast)) {
-                [void]$commaFns.Add($fnName)
+            else if (statement is TryStatementAst tryStmt)
+            {
+                yield return tryStmt.Body;
+                foreach (var c in tryStmt.CatchClauses) yield return c.Body;
+                if (tryStmt.Finally != null) yield return tryStmt.Finally;
             }
-        }
-    }
-    if ($commaFns.Count -gt 0) {
-        foreach ($arrExpr in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.ArrayExpressionAst] }, $true)) {
-            $stmts = $arrExpr.SubExpression.Statements
-            if ($stmts.Count -ne 1 -or $stmts[0] -isnot [System.Management.Automation.Language.PipelineAst]) { continue }
-            $pipeEls = $stmts[0].PipelineElements
-            if ($pipeEls.Count -ne 1 -or $pipeEls[0] -isnot [System.Management.Automation.Language.CommandAst]) { continue }
-            $calledName = $pipeEls[0].GetCommandName()
-            if ($calledName -and $commaFns.Contains($calledName)) {
-                $detail = '@({0} ...) wraps a function that already returns ,$array into a 1-element nested array; call {0} without @(...)' -f $calledName
-                $fileFindings.Add([pscustomobject]@{ code = 'double-wrapped-comma-return'; line = $arrExpr.Extent.StartLineNumber; detail = $detail })
+            else if (statement is LoopStatementAst loopStmt)
+            {
+                yield return loopStmt.Body;
             }
         }
+
+        private static bool OutputsArray(IList<StatementAst> statements)
+        {
+            if (statements == null) return false;
+            foreach (var stmt in statements)
+            {
+                if (stmt is PipelineAst pipe)
+                {
+                    if (pipe.PipelineElements.Count != 1) continue;
+                    if (!(pipe.PipelineElements[0] is CommandExpressionAst cmdExpr)) continue;
+                    var expr = cmdExpr.Expression;
+                    if (expr is ArrayExpressionAst ||
+                        (expr is ArrayLiteralAst arrLit && arrLit.Elements.Count > 1))
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                foreach (var block in GetOutputBlocks(stmt))
+                {
+                    if (block != null && OutputsArray(block.Statements)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static SubExpressionAst GetWholeSubExpression(Ast value)
+        {
+            if (value is PipelineAst pipe && pipe.PipelineElements.Count == 1)
+            {
+                value = pipe.PipelineElements[0];
+            }
+            if (value is CommandExpressionAst cmdExpr && cmdExpr.Expression is SubExpressionAst sub)
+            {
+                return sub;
+            }
+            return null;
+        }
+
+        private static bool UnwrapsArray(Ast value)
+        {
+            var sub = GetWholeSubExpression(value);
+            return sub != null && OutputsArray(sub.SubExpression.Statements);
+        }
+
+        private static bool OutputsByteArray(IList<StatementAst> statements)
+        {
+            if (statements == null) return false;
+            foreach (var stmt in statements)
+            {
+                if (stmt is PipelineAst pipe)
+                {
+                    if (pipe.PipelineElements.Count != 1) continue;
+                    if (!(pipe.PipelineElements[0] is CommandExpressionAst cmdExpr)) continue;
+                    var expr = cmdExpr.Expression;
+                    if (expr is ConvertExpressionAst conv &&
+                        conv.Type.TypeName is ArrayTypeName arrType)
+                    {
+                        var elemName = arrType.ElementType.Name;
+                        if (string.Equals(elemName, "byte", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(elemName, "System.Byte", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                    if (expr is MemberExpressionAst mem &&
+                        mem.Member is StringConstantExpressionAst strConst &&
+                        string.Equals(strConst.Value, "bytes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                foreach (var block in GetOutputBlocks(stmt))
+                {
+                    if (block != null && OutputsByteArray(block.Statements)) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool UnwrapsByteArray(Ast value)
+        {
+            var sub = GetWholeSubExpression(value);
+            if (sub != null)
+            {
+                return OutputsByteArray(sub.SubExpression.Statements);
+            }
+            foreach (var block in GetOutputBlocks(value))
+            {
+                if (block != null && OutputsByteArray(block.Statements)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsCommaArrayReturn(ReturnStatementAst ret)
+        {
+            if (ret == null || ret.Pipeline == null) return false;
+            if (!(ret.Pipeline is PipelineAst pipe) || pipe.PipelineElements.Count != 1) return false;
+            if (!(pipe.PipelineElements[0] is CommandExpressionAst el)) return false;
+            var expr = el.Expression;
+            if (expr is ArrayLiteralAst arrLit && arrLit.Elements.Count == 1 &&
+                arrLit.Extent.Text.TrimStart().StartsWith(",", StringComparison.Ordinal))
+            {
+                return true;
+            }
+            return expr is UnaryExpressionAst unary && unary.TokenKind == TokenKind.Comma;
+        }
+
+        private sealed class ShallowReturnVisitor : AstVisitor2
+        {
+            public bool Found;
+            private readonly ScriptBlockAst _root;
+            public ShallowReturnVisitor(ScriptBlockAst root) { _root = root; }
+            public override AstVisitAction VisitScriptBlock(ScriptBlockAst sb)
+            {
+                return ReferenceEquals(sb, _root) ? AstVisitAction.Continue : AstVisitAction.SkipChildren;
+            }
+            public override AstVisitAction VisitFunctionDefinition(FunctionDefinitionAst fn)
+            {
+                return AstVisitAction.SkipChildren;
+            }
+            public override AstVisitAction VisitReturnStatement(ReturnStatementAst ret)
+            {
+                if (IsCommaArrayReturn(ret))
+                {
+                    Found = true;
+                    return AstVisitAction.StopVisit;
+                }
+                return AstVisitAction.Continue;
+            }
+        }
+
+        private sealed class FileNodeCollector : AstVisitor2
+        {
+            public readonly List<AssignmentStatementAst> Assignments = new List<AssignmentStatementAst>();
+            public readonly List<HashtableAst> Hashtables = new List<HashtableAst>();
+            public readonly List<ArrayExpressionAst> ArrayExpressions = new List<ArrayExpressionAst>();
+
+            public override AstVisitAction VisitAssignmentStatement(AssignmentStatementAst stmt)
+            {
+                if (stmt.Operator == TokenKind.Equals) Assignments.Add(stmt);
+                return AstVisitAction.Continue;
+            }
+            public override AstVisitAction VisitHashtable(HashtableAst ht)
+            {
+                Hashtables.Add(ht);
+                return AstVisitAction.Continue;
+            }
+            public override AstVisitAction VisitArrayExpression(ArrayExpressionAst arr)
+            {
+                ArrayExpressions.Add(arr);
+                return AstVisitAction.Continue;
+            }
+        }
+
+        private sealed class TopLevelDotCollector : AstVisitor2
+        {
+            private readonly ScriptBlockAst _root;
+            public readonly List<CommandAst> Commands = new List<CommandAst>();
+            public TopLevelDotCollector(ScriptBlockAst root) { _root = root; }
+            public override AstVisitAction VisitScriptBlock(ScriptBlockAst sb)
+            {
+                return ReferenceEquals(sb, _root) ? AstVisitAction.Continue : AstVisitAction.SkipChildren;
+            }
+            public override AstVisitAction VisitFunctionDefinition(FunctionDefinitionAst fn)
+            {
+                return AstVisitAction.SkipChildren;
+            }
+            public override AstVisitAction VisitCommand(CommandAst cmd)
+            {
+                if (cmd.InvocationOperator == TokenKind.Dot && cmd.CommandElements.Count >= 1)
+                {
+                    Commands.Add(cmd);
+                }
+                return AstVisitAction.Continue;
+            }
+        }
+
+        private static HashSet<string> ExtractCommaFunctions(ScriptBlockAst ast, List<FunctionDefinitionAst> fns)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var fn in fns)
+            {
+                var rv = new ShallowReturnVisitor(fn.Body);
+                fn.Body.Visit(rv);
+                if (rv.Found) set.Add(fn.Name);
+            }
+            return set;
+        }
+
+        private static List<string> GetStaticDotSourcedPaths(ScriptBlockAst ast, string scriptDir)
+        {
+            var paths = new List<string>();
+            var collector = new TopLevelDotCollector(ast);
+            ast.Visit(collector);
+            foreach (var cmd in collector.Commands)
+            {
+                var targetAst = cmd.CommandElements[0];
+                if (targetAst is ParenExpressionAst paren &&
+                    paren.Pipeline is PipelineAst pipe &&
+                    pipe.PipelineElements.Count == 1 &&
+                    pipe.PipelineElements[0] is CommandAst joinCmd)
+                {
+                    if (string.Equals(joinCmd.GetCommandName(), "Join-Path", StringComparison.OrdinalIgnoreCase) &&
+                        joinCmd.CommandElements.Count >= 3)
+                    {
+                        var nonParam = new List<CommandElementAst>();
+                        for (int i = 1; i < joinCmd.CommandElements.Count; i++)
+                        {
+                            if (!(joinCmd.CommandElements[i] is CommandParameterAst))
+                            {
+                                nonParam.Add(joinCmd.CommandElements[i]);
+                            }
+                        }
+                        if (nonParam.Count >= 2 &&
+                            nonParam[0] is VariableExpressionAst varExpr &&
+                            string.Equals(varExpr.VariablePath.UserPath, "PSScriptRoot", StringComparison.OrdinalIgnoreCase) &&
+                            nonParam[1] is StringConstantExpressionAst strConst)
+                        {
+                            var cand = Path.GetFullPath(Path.Combine(scriptDir, strConst.Value));
+                            if (File.Exists(cand)) paths.Add(cand);
+                        }
+                    }
+                }
+                else if (targetAst is ExpandableStringExpressionAst expStr)
+                {
+                    var m = DotExpandableRegex.Match(expStr.Value);
+                    if (m.Success)
+                    {
+                        var cand = Path.GetFullPath(Path.Combine(scriptDir, m.Groups["rel"].Value));
+                        if (File.Exists(cand)) paths.Add(cand);
+                    }
+                }
+            }
+            return paths;
+        }
+
+        private static ParsedScriptEntry GetOrParse(string fullPath, ConcurrentDictionary<string, ParsedScriptEntry> cache)
+        {
+            return cache.GetOrAdd(fullPath, p =>
+            {
+                Token[] tokens;
+                ParseError[] errors;
+                var ast = Parser.ParseFile(p, out tokens, out errors);
+                HashSet<string> commaFns = null;
+                if (errors == null || errors.Length == 0)
+                {
+                    var fnList = new List<FunctionDefinitionAst>();
+                    var fnCollector = new FunctionOnlyCollector(fnList);
+                    ast.Visit(fnCollector);
+                    commaFns = ExtractCommaFunctions(ast, fnList);
+                }
+                return new ParsedScriptEntry { Ast = ast, ParseErrors = errors, CommaFunctions = commaFns };
+            });
+        }
+
+        private sealed class FunctionOnlyCollector : AstVisitor2
+        {
+            private readonly List<FunctionDefinitionAst> _list;
+            public FunctionOnlyCollector(List<FunctionDefinitionAst> list) { _list = list; }
+            public override AstVisitAction VisitFunctionDefinition(FunctionDefinitionAst fn)
+            {
+                _list.Add(fn);
+                return AstVisitAction.Continue;
+            }
+        }
+
+        public static List<ArrayUnwrapFinding> Scan(string[] names, string[] fullPaths)
+        {
+            int count = names.Length;
+            var cache = new ConcurrentDictionary<string, ParsedScriptEntry>(StringComparer.OrdinalIgnoreCase);
+            var perFile = new List<ArrayUnwrapFinding>[count];
+
+            Action<int> process = idx =>
+            {
+                string name = names[idx];
+                string fullPath = fullPaths[idx];
+                var entry = GetOrParse(fullPath, cache);
+                var list = new List<ArrayUnwrapFinding>();
+                if (entry.ParseErrors != null && entry.ParseErrors.Length > 0)
+                {
+                    list.Add(new ArrayUnwrapFinding
+                    {
+                        Code = "parse-error",
+                        Path = name,
+                        Line = entry.ParseErrors[0].Extent.StartLineNumber,
+                        Detail = entry.ParseErrors[0].Message
+                    });
+                    perFile[idx] = list;
+                    return;
+                }
+
+                var ast = entry.Ast;
+                var collector = new FileNodeCollector();
+                ast.Visit(collector);
+
+                foreach (var assignment in collector.Assignments)
+                {
+                    var target = assignment.Left;
+                    if (target is ConvertExpressionAst conv)
+                    {
+                        var typeName = conv.Type.TypeName;
+                        if (typeName.IsArray ||
+                            string.Equals(typeName.Name, "array", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(typeName.Name, "System.Array", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    if (UnwrapsByteArray(assignment.Right))
+                    {
+                        list.Add(new ArrayUnwrapFinding
+                        {
+                            Code = "byte-array-expression-unwrap",
+                            Path = name,
+                            Line = assignment.Extent.StartLineNumber,
+                            Detail = string.Format("{0} = if/switch/try/... unrolls byte[] element-by-element; assign in a statement block or prefix with unary comma ,", target.Extent.Text)
+                        });
+                        continue;
+                    }
+                    if (UnwrapsArray(assignment.Right))
+                    {
+                        list.Add(new ArrayUnwrapFinding
+                        {
+                            Code = "subexpression-array-unwrap",
+                            Path = name,
+                            Line = assignment.Extent.StartLineNumber,
+                            Detail = string.Format("{0} = $(...) unwraps the array it outputs; use @(...)", target.Extent.Text)
+                        });
+                    }
+                }
+
+                foreach (var ht in collector.Hashtables)
+                {
+                    foreach (var pair in ht.KeyValuePairs)
+                    {
+                        if (UnwrapsByteArray(pair.Item2))
+                        {
+                            list.Add(new ArrayUnwrapFinding
+                            {
+                                Code = "byte-array-expression-unwrap",
+                                Path = name,
+                                Line = pair.Item2.Extent.StartLineNumber,
+                                Detail = string.Format("{0} = if/switch/try/... unrolls byte[] element-by-element; compute before the hashtable or prefix with unary comma ,", pair.Item1.Extent.Text)
+                            });
+                            continue;
+                        }
+                        if (UnwrapsArray(pair.Item2))
+                        {
+                            list.Add(new ArrayUnwrapFinding
+                            {
+                                Code = "subexpression-array-unwrap",
+                                Path = name,
+                                Line = pair.Item2.Extent.StartLineNumber,
+                                Detail = string.Format("{0} = $(...) unwraps the array it outputs; use @(...)", pair.Item1.Extent.Text)
+                            });
+                        }
+                    }
+                }
+
+                var commaFns = new HashSet<string>(entry.CommaFunctions ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                string scriptDir = Path.GetDirectoryName(fullPath);
+                foreach (var dotPath in GetStaticDotSourcedPaths(ast, scriptDir))
+                {
+                    var dotEntry = GetOrParse(dotPath, cache);
+                    if ((dotEntry.ParseErrors == null || dotEntry.ParseErrors.Length == 0) && dotEntry.CommaFunctions != null)
+                    {
+                        foreach (var fnName in dotEntry.CommaFunctions) commaFns.Add(fnName);
+                    }
+                }
+
+                if (commaFns.Count > 0)
+                {
+                    foreach (var arrExpr in collector.ArrayExpressions)
+                    {
+                        var stmts = arrExpr.SubExpression.Statements;
+                        if (stmts.Count != 1 || !(stmts[0] is PipelineAst pipe)) continue;
+                        if (pipe.PipelineElements.Count != 1 || !(pipe.PipelineElements[0] is CommandAst cmd)) continue;
+                        var calledName = cmd.GetCommandName();
+                        if (!string.IsNullOrEmpty(calledName) && commaFns.Contains(calledName))
+                        {
+                            list.Add(new ArrayUnwrapFinding
+                            {
+                                Code = "double-wrapped-comma-return",
+                                Path = name,
+                                Line = arrExpr.Extent.StartLineNumber,
+                                Detail = string.Format("@({0} ...) wraps a function that already returns ,$array into a 1-element nested array; call {0} without @(...)", calledName)
+                            });
+                        }
+                    }
+                }
+
+                // Stable sort by Line matching PowerShell Sort-Object line.
+                var indexed = new List<Tuple<int, int, ArrayUnwrapFinding>>(list.Count);
+                for (int i = 0; i < list.Count; i++) indexed.Add(Tuple.Create(list[i].Line, i, list[i]));
+                indexed.Sort((a, b) => a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : a.Item2.CompareTo(b.Item2));
+                var sorted = new List<ArrayUnwrapFinding>(list.Count);
+                foreach (var item in indexed) sorted.Add(item.Item3);
+                perFile[idx] = sorted;
+            };
+
+            if (count <= 4)
+            {
+                for (int i = 0; i < count; i++) process(i);
+            }
+            else
+            {
+                Parallel.For(0, count, process);
+            }
+
+            var all = new List<ArrayUnwrapFinding>();
+            for (int i = 0; i < count; i++)
+            {
+                if (perFile[i] != null) all.AddRange(perFile[i]);
+            }
+            return all;
+        }
     }
-    foreach ($item in $fileFindings | Sort-Object line) {
-        $findings.Add((New-Finding $item.code $file.name $item.line $item.detail))
-    }
+}
+'@
+}
+
+$names = [string[]]@($files | ForEach-Object { [string]$_.name })
+$fullPaths = [string[]]@($files | ForEach-Object { [string]$_.fullPath })
+$rawFindings = [CodexLint.ArrayUnwrapScanner]::Scan($names, $fullPaths)
+$findings = [System.Collections.Generic.List[object]]::new($rawFindings.Count)
+foreach ($item in $rawFindings) {
+    $findings.Add((New-Finding $item.Code $item.Path $item.Line $item.Detail))
 }
 
 [ordered]@{

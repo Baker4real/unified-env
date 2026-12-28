@@ -37,27 +37,7 @@ function New-Finding([string]$Code, [string]$File, [int]$Line, [string]$Detail) 
     [ordered]@{ code = $Code; path = $File; line = $Line; detail = $Detail }
 }
 
-# The variables an assignment target rebinds: $x, [type]$x, and each element of $a, $b.
-function Get-AssignedVariable($Node) {
-    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst]) { $Node }
-    elseif ($Node -is [System.Management.Automation.Language.AttributedExpressionAst]) { Get-AssignedVariable $Node.Child }
-    elseif ($Node -is [System.Management.Automation.Language.ArrayLiteralAst]) { foreach ($element in $Node.Elements) { Get-AssignedVariable $element } }
-}
-
-# The function or class method whose scope an assignment writes to; $null at script level.
-function Get-EnclosingFunction($Node) {
-    $current = $Node.Parent
-    while ($null -ne $current -and $current -isnot [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $current -isnot [System.Management.Automation.Language.FunctionMemberAst]) { $current = $current.Parent }
-    $current
-}
-
-$rebinds = {
-    param($node)
-    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -or
-    $node -is [System.Management.Automation.Language.ForEachStatementAst] -or
-    ($node -is [System.Management.Automation.Language.UnaryExpressionAst] -and $node.TokenKind -in 'PlusPlus', 'MinusMinus', 'PostfixPlusPlus', 'PostfixMinusMinus')
-}
+# No top-level PS AST helpers needed; CodexLint.ParameterCaseScanner performs single-pass AstVisitor2 traversal in C#.
 
 $files = @(if ($Path) {
     foreach ($file in $Path) { [pscustomobject]@{ name = $file; fullPath = (Resolve-Path -LiteralPath $file).ProviderPath } }
@@ -71,36 +51,219 @@ $files = @(if ($Path) {
     }
 })
 
-$findings = [System.Collections.Generic.List[object]]::new()
-foreach ($file in $files) {
-    $tokens = $null
-    $parseErrors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.fullPath, [ref]$tokens, [ref]$parseErrors)
-    if ($parseErrors) {
-        $findings.Add((New-Finding 'parse-error' $file.name $parseErrors[0].Extent.StartLineNumber $parseErrors[0].Message))
-        continue
+if (-not ('CodexLint.ParameterCaseScanner' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Management.Automation.Language;
+using System.Threading.Tasks;
+
+namespace CodexLint
+{
+    public sealed class ParameterCaseFinding
+    {
+        public string Code;
+        public string Path;
+        public int Line;
+        public string Detail;
     }
-    foreach ($statement in $ast.FindAll($rebinds, $true)) {
-        $function = Get-EnclosingFunction $statement
-        if ($null -eq $function) { continue }
-        # foreach, not .Name on the collection: StrictMode throws on member access over an empty param() block.
-        $parameters = @(
-            foreach ($declared in $function.Parameters) { $declared.Name.VariablePath.UserPath }
-            if ($function.Body.ParamBlock) { foreach ($declared in $function.Body.ParamBlock.Parameters) { $declared.Name.VariablePath.UserPath } }
-        )
-        $targets = if ($statement -is [System.Management.Automation.Language.AssignmentStatementAst]) { Get-AssignedVariable $statement.Left }
-            elseif ($statement -is [System.Management.Automation.Language.ForEachStatementAst]) { $statement.Variable }
-            else { Get-AssignedVariable $statement.Child }
-        foreach ($target in $targets) {
-            $name = $target.VariablePath.UserPath
-            foreach ($parameter in $parameters) {
-                if ($parameter -ieq $name -and $parameter -cne $name) {
-                    $detail = '{0} assigns ${1}, which is the parameter ${2}' -f $function.Name, $name, $parameter
-                    $findings.Add((New-Finding 'case-variant-assignment' $file.name $target.Extent.StartLineNumber $detail))
-                }
+
+    public static class ParameterCaseScanner
+    {
+        private static void CollectAssignedVariables(Ast node, List<VariableExpressionAst> target)
+        {
+            if (node is VariableExpressionAst varExpr)
+            {
+                target.Add(varExpr);
+            }
+            else if (node is AttributedExpressionAst attrExpr)
+            {
+                CollectAssignedVariables(attrExpr.Child, target);
+            }
+            else if (node is ArrayLiteralAst arrLit)
+            {
+                foreach (var elem in arrLit.Elements) CollectAssignedVariables(elem, target);
             }
         }
+
+        private static Ast GetEnclosingFunction(Ast node)
+        {
+            var current = node.Parent;
+            while (current != null &&
+                   !(current is FunctionDefinitionAst) &&
+                   !(current is FunctionMemberAst))
+            {
+                current = current.Parent;
+            }
+            return current;
+        }
+
+        private static List<string> GetFunctionParameters(Ast fn, out string fnName)
+        {
+            var result = new List<string>();
+            if (fn is FunctionDefinitionAst fnDef)
+            {
+                fnName = fnDef.Name;
+                if (fnDef.Parameters != null)
+                {
+                    foreach (var p in fnDef.Parameters) result.Add(p.Name.VariablePath.UserPath);
+                }
+                if (fnDef.Body != null && fnDef.Body.ParamBlock != null && fnDef.Body.ParamBlock.Parameters != null)
+                {
+                    foreach (var p in fnDef.Body.ParamBlock.Parameters) result.Add(p.Name.VariablePath.UserPath);
+                }
+            }
+            else if (fn is FunctionMemberAst fnMem)
+            {
+                fnName = fnMem.Name;
+                if (fnMem.Parameters != null)
+                {
+                    foreach (var p in fnMem.Parameters) result.Add(p.Name.VariablePath.UserPath);
+                }
+                if (fnMem.Body != null && fnMem.Body.ParamBlock != null && fnMem.Body.ParamBlock.Parameters != null)
+                {
+                    foreach (var p in fnMem.Body.ParamBlock.Parameters) result.Add(p.Name.VariablePath.UserPath);
+                }
+            }
+            else
+            {
+                fnName = string.Empty;
+            }
+            return result;
+        }
+
+        private sealed class RebindVisitor : AstVisitor2
+        {
+            private readonly string _fileName;
+            private readonly List<ParameterCaseFinding> _findings;
+            private readonly Dictionary<Ast, Tuple<string, List<string>>> _paramCache = new Dictionary<Ast, Tuple<string, List<string>>>();
+
+            public RebindVisitor(string fileName, List<ParameterCaseFinding> findings)
+            {
+                _fileName = fileName;
+                _findings = findings;
+            }
+
+            private void CheckRebind(Ast stmt, Ast targetRoot, VariableExpressionAst singleVar)
+            {
+                var fn = GetEnclosingFunction(stmt);
+                if (fn == null) return;
+                Tuple<string, List<string>> info;
+                if (!_paramCache.TryGetValue(fn, out info))
+                {
+                    string fnName;
+                    var parms = GetFunctionParameters(fn, out fnName);
+                    info = Tuple.Create(fnName, parms);
+                    _paramCache[fn] = info;
+                }
+                if (info.Item2.Count == 0) return;
+
+                var targets = new List<VariableExpressionAst>();
+                if (singleVar != null) targets.Add(singleVar);
+                else CollectAssignedVariables(targetRoot, targets);
+
+                foreach (var target in targets)
+                {
+                    string name = target.VariablePath.UserPath;
+                    foreach (var parameter in info.Item2)
+                    {
+                        if (string.Equals(parameter, name, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(parameter, name, StringComparison.Ordinal))
+                        {
+                            _findings.Add(new ParameterCaseFinding
+                            {
+                                Code = "case-variant-assignment",
+                                Path = _fileName,
+                                Line = target.Extent.StartLineNumber,
+                                Detail = string.Format("{0} assigns ${1}, which is the parameter ${2}", info.Item1, name, parameter)
+                            });
+                        }
+                    }
+                }
+            }
+
+            public override AstVisitAction VisitAssignmentStatement(AssignmentStatementAst stmt)
+            {
+                CheckRebind(stmt, stmt.Left, null);
+                return AstVisitAction.Continue;
+            }
+
+            public override AstVisitAction VisitForEachStatement(ForEachStatementAst stmt)
+            {
+                CheckRebind(stmt, null, stmt.Variable);
+                return AstVisitAction.Continue;
+            }
+
+            public override AstVisitAction VisitUnaryExpression(UnaryExpressionAst expr)
+            {
+                if (expr.TokenKind == TokenKind.PlusPlus ||
+                    expr.TokenKind == TokenKind.MinusMinus ||
+                    expr.TokenKind == TokenKind.PostfixPlusPlus ||
+                    expr.TokenKind == TokenKind.PostfixMinusMinus)
+                {
+                    CheckRebind(expr, expr.Child, null);
+                }
+                return AstVisitAction.Continue;
+            }
+        }
+
+        public static List<ParameterCaseFinding> Scan(string[] names, string[] fullPaths)
+        {
+            int count = names.Length;
+            var perFile = new List<ParameterCaseFinding>[count];
+
+            Action<int> process = idx =>
+            {
+                string name = names[idx];
+                string fullPath = fullPaths[idx];
+                Token[] tokens;
+                ParseError[] parseErrors;
+                var ast = Parser.ParseFile(fullPath, out tokens, out parseErrors);
+                var list = new List<ParameterCaseFinding>();
+                if (parseErrors != null && parseErrors.Length > 0)
+                {
+                    list.Add(new ParameterCaseFinding
+                    {
+                        Code = "parse-error",
+                        Path = name,
+                        Line = parseErrors[0].Extent.StartLineNumber,
+                        Detail = parseErrors[0].Message
+                    });
+                    perFile[idx] = list;
+                    return;
+                }
+                var visitor = new RebindVisitor(name, list);
+                ast.Visit(visitor);
+                perFile[idx] = list;
+            };
+
+            if (count <= 4)
+            {
+                for (int i = 0; i < count; i++) process(i);
+            }
+            else
+            {
+                Parallel.For(0, count, process);
+            }
+
+            var all = new List<ParameterCaseFinding>();
+            for (int i = 0; i < count; i++)
+            {
+                if (perFile[i] != null) all.AddRange(perFile[i]);
+            }
+            return all;
+        }
     }
+}
+'@
+}
+
+$names = [string[]]@($files | ForEach-Object { [string]$_.name })
+$fullPaths = [string[]]@($files | ForEach-Object { [string]$_.fullPath })
+$rawFindings = [CodexLint.ParameterCaseScanner]::Scan($names, $fullPaths)
+$findings = [System.Collections.Generic.List[object]]::new($rawFindings.Count)
+foreach ($item in $rawFindings) {
+    $findings.Add((New-Finding $item.Code $item.Path $item.Line $item.Detail))
 }
 
 [ordered]@{

@@ -389,11 +389,11 @@ async function main(args) {
   if ((options.only || options.skip) && commands.length === 0) {
     throw new Error('No tests selected by the given --only/--skip filters');
   }
-  const powershellExecutable = getPowerShellExecutable();
   if (options.list) {
     for (const command of commands) console.log(command.label);
     return;
   }
+  const powershellExecutable = getPowerShellExecutable();
 
   if (options.jobs <= 1 || commands.length <= 1) {
     for (const command of commands) run(command, powershellExecutable);

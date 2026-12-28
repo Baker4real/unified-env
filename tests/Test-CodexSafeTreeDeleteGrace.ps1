@@ -13,6 +13,7 @@ $evidenceRoot = Join-Path $fixtureRoot 'evidence'
 $policyPath = Join-Path $fixtureRoot 'policy-v5.json'
 
 . (Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1')
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)

@@ -12,6 +12,7 @@ $fixtureRoot = Join-Path $projectRoot (
 $evidenceRoot = Join-Path $fixtureRoot 'evidence'
 
 . $hostSafetyLibraryPath
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 
 function Assert-True {
     param([Parameter(Mandatory)][bool]$Condition, [Parameter(Mandatory)][string]$Message)

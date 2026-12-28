@@ -41,8 +41,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-. (Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1')
-. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
+if ($null -eq (Get-Command -Name 'Invoke-CodexSafeTreeDeleteMode' -CommandType Function -ErrorAction SilentlyContinue)) {
+    . (Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1')
+    . (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
+} else {
+    [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
+}
 
 # 确认拒绝、参数校验与库函数调用都在共享分发 Invoke-CodexSafeTreeDeleteMode 里，与生产入口同一份。
 # 本入口只换上 fixture policy / evidence 根，并按 mode 追加 fixture 钩子。

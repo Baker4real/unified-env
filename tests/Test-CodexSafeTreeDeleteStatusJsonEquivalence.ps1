@@ -19,6 +19,7 @@ $bigInteger21 = '123456789012345678901'
 $script:assertions = 0
 
 . $hostSafetyLibraryPath
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 
 function Assert-True {
     param([Parameter(Mandatory)][bool]$Condition, [Parameter(Mandatory)][string]$Message)
