@@ -233,6 +233,139 @@ class RuntimeMigrationAuditTests(unittest.TestCase):
             green = auditor.audit_migration(roots=[self.tmp], old_prefixes=[r"D:\Codex\tools"])
             self.assertTrue(green["ok"])
 
+    def test_user_config_files_red_then_green_and_missing_targets(self) -> None:
+        npmrc = self.tmp / ".npmrc"
+        manager_paths = self.tmp / "ManagerPaths.json"
+        live_npm_dir = self.tmp / "npm-global"
+        live_npm_cache = self.tmp / "npm-cache"
+        live_dotnet = self.tmp / "dotnet.exe"
+        live_npm_dir.mkdir()
+        live_npm_cache.mkdir()
+        live_dotnet.write_bytes(b"stub")
+
+        # --- Negative control 1 (RED): exact post-debloat stale D:\Codex paths ---
+        npmrc.write_text(
+            "# comment: D:\\Codex\\tools\\ignored\n"
+            "prefix=D:\\Codex\\tools\\npm-global\r\n"
+            "cache=D:\\Codex\\.cache\\npm\n",
+            encoding="utf-8",
+        )
+        manager_paths.write_text(
+            json.dumps({".NET Tool": "D:/Codex/tools/dotnet/10.0/dotnet.exe"}),
+            encoding="utf-8",
+        )
+
+        red_old = auditor.audit_migration(
+            roots=[],
+            old_prefixes=[r"D:\Codex"],
+            config_files=[npmrc, manager_paths],
+            check_missing_targets=True,
+        )
+        self.assertFalse(red_old["ok"])
+        self.assertEqual(red_old["scannedFiles"], 2)
+        self.assertEqual(red_old["findingCount"], 3)
+        self.assertEqual({f["category"] for f in red_old["findings"]}, {"user_config"})
+
+        # --- Negative control 2 (RED): non-old-prefix missing targets; templates/comments ignored ---
+        missing_dir = self.tmp / "missing-npm-global"
+        missing_exe = self.tmp / "missing-dotnet.exe"
+        npmrc.write_text(
+            "# prefix=D:\\NonExistent\\commented\n"
+            "; cache=D:\\NonExistent\\semi\n"
+            "registry=https://registry.npmjs.org/\n"
+            "fallback=${APPDATA}\\npm\n"
+            f"prefix={missing_dir}\n"
+            f"cache={live_npm_cache}\n",
+            encoding="utf-8",
+        )
+        manager_paths.write_text(
+            json.dumps({".NET Tool": str(missing_exe).replace("\\", "/")}),
+            encoding="utf-8",
+        )
+
+        red_missing = auditor.audit_migration(
+            roots=[],
+            old_prefixes=[r"D:\Codex"],
+            config_files=[npmrc, manager_paths],
+            check_missing_targets=True,
+        )
+        self.assertFalse(red_missing["ok"])
+        self.assertEqual(red_missing["findingCount"], 2)
+        self.assertEqual({f["category"] for f in red_missing["findings"]}, {"missing_config_target"})
+
+        # --- Positive control (GREEN): valid existing targets + template/URL lines allowed ---
+        npmrc.write_text(
+            "registry=https://registry.npmjs.org/\n"
+            "fallback=${APPDATA}\\npm\n"
+            f"prefix={live_npm_dir}\n"
+            f"cache={live_npm_cache}\n",
+            encoding="utf-8",
+        )
+        manager_paths.write_text(
+            json.dumps({".NET Tool": str(live_dotnet).replace("\\", "/")}),
+            encoding="utf-8",
+        )
+
+        green = auditor.audit_migration(
+            roots=[],
+            old_prefixes=[r"D:\Codex"],
+            config_files=[npmrc, manager_paths],
+            check_missing_targets=True,
+        )
+        self.assertTrue(green["ok"], msg=f"unexpected findings: {green['findings']}")
+        self.assertEqual(green["scannedFiles"], 2)
+
+    def test_cli_include_default_user_configs_production_path_red_then_green(self) -> None:
+        fake_home = self.tmp / "home"
+        fake_local = fake_home / "AppData" / "Local"
+        cfg_dir = fake_local / "UniGetUI" / "Configuration"
+        cfg_dir.mkdir(parents=True)
+        valid_npm = self.tmp / "live-npm"
+        valid_cache = self.tmp / "live-cache"
+        valid_dotnet = self.tmp / "live-dotnet.exe"
+        valid_npm.mkdir()
+        valid_cache.mkdir()
+        valid_dotnet.write_bytes(b"stub")
+
+        npmrc = fake_home / ".npmrc"
+        manager_paths = cfg_dir / "ManagerPaths.json"
+        npmrc.write_text("prefix=D:\\Codex\\tools\\npm-global\n", encoding="utf-8")
+        manager_paths.write_text(
+            json.dumps({".NET Tool": "D:/Codex/tools/dotnet/10.0/dotnet.exe"}),
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["USERPROFILE"] = str(fake_home)
+        env["HOME"] = str(fake_home)
+        env["LOCALAPPDATA"] = str(fake_local)
+
+        cmd = [
+            sys.executable,
+            "-B",
+            "-I",
+            str(SCRIPT_DIR / "runtime_migration_audit.py"),
+            "--old-prefix",
+            r"D:\Codex",
+            "--include-default-user-configs",
+            "--check-missing-targets",
+            "--json",
+        ]
+        cli_red = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(cli_red.returncode, 1)
+        red_payload = json.loads(cli_red.stdout)
+        self.assertFalse(red_payload["ok"])
+        self.assertEqual(red_payload["findingCount"], 2)
+
+        npmrc.write_text(f"prefix={valid_npm}\ncache={valid_cache}\n", encoding="utf-8")
+        manager_paths.write_text(json.dumps({".NET Tool": str(valid_dotnet)}), encoding="utf-8")
+
+        cli_green = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(cli_green.returncode, 0, msg=cli_green.stdout + cli_green.stderr)
+        green_payload = json.loads(cli_green.stdout)
+        self.assertTrue(green_payload["ok"])
+        self.assertEqual(green_payload["scannedFiles"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

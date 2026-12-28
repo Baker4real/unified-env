@@ -97,17 +97,8 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## .NET 默认入口
 
-- 2026-07-23 现场复核：裸 `dotnet` 只解析到
-  `C:\Program Files\dotnet\dotnet.exe`，SDK 为 `6.0.428`。`DOTNET_ROOT` 虽指向
-  `D:\Codex\tools\dotnet`，该根目前只有 .NET host/runtime `10.0.9`，残留的
-  `sdk\10.0.301` 仅含 `Roslyn` 子树，`dotnet --info` 明确返回 `No SDKs were found`。
-  这是入口与载荷分裂的待修复状态，不得再表述为 D 盘 SDK 已采用。
-- 本机没有可复用的官方 `10.0.301` 安装包或缓存。恢复必须按 D 盘迁移政策另行取得
-  对 `.NET 10.0.301` 的具体授权：从微软官方源安装到全新 staging，校验版本与哈希后
-  可回滚切换，并单独处理 PATH；不得在残缺 live 根上原地覆盖，也不得删除 C 盘后备入口。
-- 2026-08-31 核验：`D:\Codex\.dotnet-cli` 不是 `.dotnet` 的陈旧重复——
-  `start-serena-mcp.ps1` 以它为 `DOTNET_CLI_HOME`，User PATH 含其 `.dotnet\tools`，
-  遥测文件当日仍有写入。不得以去重为名删除；两目录并存是现役状态。
+- 2026-12-28 现役复核：D 盘 .NET 10 SDK 已迁至 `D:\Dev\runtimes\dotnet\10.0\dotnet.exe`（SDK `10.0.404`），`D:\Dev\bin\dotnet.exe` 返回同一 `10.0.404`；UniGetUI 自定义路径 `C:\Users\WINDOWS\AppData\Local\UniGetUI\Configuration\ManagerPaths.json` 中的 `.NET Tool` 已指向 `D:/Dev/runtimes/dotnet/10.0/dotnet.exe`（原指向已迁走的 `D:/Codex/tools/dotnet/10.0/dotnet.exe`，失效时静默回退到 `C:\Program Files\dotnet\dotnet.exe` 的 `6.0.428`）。语言目录 `D:\Dev\dotnet-home`、`D:\Dev\dotnet-cli-home` 均在 `D:\Dev\` 域下（证据：`D:\agents\run-evidence\env-governance\20261228-npmrc-unigetui-fix\RESULT.md`）。
+- 历史记录（2026-07-23 / 2026-08-31）：彼时裸 `dotnet` 解析到 `C:\Program Files\dotnet\dotnet.exe`（`6.0.428`），原 `D:\Codex\tools\dotnet` 缺少 SDK 且 `D:\Codex\.dotnet-cli` 作为独立 `DOTNET_CLI_HOME` 保留；上述旧根已于 2026-12-28 去合集化迁出至 `D:\Dev\`。
 
 ## 显示输出与窗口恢复
 
@@ -138,7 +129,7 @@ intent: 记录家里设备的受控环境事实与差异
   - `D:\Codex\` 仅留 Codex 强相关资产（`.codex`、`apps\codex_switch`、`codex-runtimes`、`launcher`、`projects`）及 3 个受 `safe-tree-delete\policy.json` 登记的临时根（`.tmp`、`temp`、`tmp`）。
   - 通用工具与运行时：`D:\Dev\`（`bin`、`runtimes`、`tools`、`.cargo`、`.rustup`、`dotnet-home`、`dotnet-cli-home`）；`C:\Program Files\PowerShell\7` junction 指向 `D:\Dev\runtimes\PowerShell\7.7.1`。
   - 全局 XDG 根：`D:\UserData\`（`.config`、`.local`、`.cache`）；非 Codex AI 宿主：`D:\agents\hosts\`；跨宿主工具：`D:\agents\tooling\`；硬件/系统守卫：`D:\SysTools\`（`asus-aura-hid`、`wsl-guard`、`host-health-watchdog`、`winrt-projection`）；User `TEMP`/`TMP`：`D:\Temp\`。
-  - 迁移或升级 Python/uv/CLI 运行时后的隐性硬编码审计入口：`managed/host-diagnostics/runtime_migration_audit.py`（检查 `pyvenv.cfg`、`uv-receipt.toml`、editable `.pth`/`direct_url.json`、`activate*`/`.cmd`/`.shim`、`distlib` `.exe`、`uv` Win32 资源型 trampoline 及 junction 目标）。
+  - 迁移或升级 Python/uv/Node/CLI 运行时后的隐性硬编码审计入口：`managed/host-diagnostics/runtime_migration_audit.py`（检查 `pyvenv.cfg`、`uv-receipt.toml`、editable `.pth`/`direct_url.json`、`activate*`/`.cmd`/`.shim`、`distlib` `.exe`、`uv` Win32 资源型 trampoline、junction 目标，以及经 `--include-default-user-configs` / `--check-config-files` 覆盖 `~/.npmrc` 与 `UniGetUI\Configuration\ManagerPaths.json` 等用户配置文件）。
 - `D:\hermes-data\.local` 与 `D:\hermes-data\.npm-global` 已随 Hermes 于 2026-09-02 退役删除；不得把它们恢复为共享工具根。
 
 ## CodeGraph 与 Serena
