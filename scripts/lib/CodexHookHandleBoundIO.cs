@@ -25,6 +25,9 @@ namespace CodexHookGovernance
             VolumeSerialNumber = volumeSerialNumber;
             FileIndex = fileIndex;
             SecurityDescriptorSddl = securityDescriptorSddl;
+            Sha256Hex = bytes == null
+                ? null
+                : Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         }
 
         public string FinalPath { get; }
@@ -36,6 +39,8 @@ namespace CodexHookGovernance
         public string FileIndex { get; }
 
         public string SecurityDescriptorSddl { get; }
+
+        public string Sha256Hex { get; }
     }
 
     public sealed class HandlePathMismatchException : IOException
@@ -128,17 +133,41 @@ namespace CodexHookGovernance
             string lexicalPath = Path.GetFullPath(expectedPath);
             SafeFileHandle handle = OpenVerifiedReadHandle(lexicalPath);
             using (FileStream stream = new FileStream(handle, FileAccess.Read))
-            using (MemoryStream buffer = new MemoryStream())
             {
                 ByHandleFileInformation fileInformation;
                 if (!GetFileInformationByHandle(handle, out fileInformation))
                 {
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 }
-                stream.CopyTo(buffer);
+                long expectedLength = ((long)fileInformation.FileSizeHigh << 32) | fileInformation.FileSizeLow;
+                byte[] fileBytes;
+                if (expectedLength >= 0 && expectedLength <= int.MaxValue)
+                {
+                    using (MemoryStream buffer = new MemoryStream((int)expectedLength))
+                    {
+                        stream.CopyTo(buffer);
+                        if (buffer.Length == buffer.Capacity && buffer.TryGetBuffer(out ArraySegment<byte> seg) &&
+                            seg.Offset == 0 && seg.Count == seg.Array.Length)
+                        {
+                            fileBytes = seg.Array;
+                        }
+                        else
+                        {
+                            fileBytes = buffer.ToArray();
+                        }
+                    }
+                }
+                else
+                {
+                    using (MemoryStream buffer = new MemoryStream())
+                    {
+                        stream.CopyTo(buffer);
+                        fileBytes = buffer.ToArray();
+                    }
+                }
                 return new HandleBoundFileSnapshot(
                     lexicalPath,
-                    buffer.ToArray(),
+                    fileBytes,
                     fileInformation.VolumeSerialNumber.ToString("x8"),
                     fileInformation.FileIndexHigh.ToString("x8") +
                         fileInformation.FileIndexLow.ToString("x8"),
@@ -206,13 +235,34 @@ namespace CodexHookGovernance
             return GetFinalPath(handle, FileNameOpened);
         }
 
+        [ThreadStatic]
+        private static StringBuilder t_finalPathBuffer;
+
         private static string GetFinalPath(SafeFileHandle handle, uint flags)
         {
-            uint capacity = 512;
+            StringBuilder shared = t_finalPathBuffer;
+            if (shared == null)
+            {
+                shared = new StringBuilder(512);
+                t_finalPathBuffer = shared;
+            }
+            shared.Clear();
+            uint capacity = (uint)shared.Capacity;
+            uint result = GetFinalPathNameByHandleW(handle, shared, capacity, flags);
+            if (result == 0)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (result < capacity)
+            {
+                return shared.ToString();
+            }
+
+            capacity = checked(result + 1);
             while (true)
             {
                 StringBuilder buffer = new StringBuilder(checked((int)capacity));
-                uint result = GetFinalPathNameByHandleW(handle, buffer, capacity, flags);
+                result = GetFinalPathNameByHandleW(handle, buffer, capacity, flags);
                 if (result == 0)
                 {
                     throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -322,6 +372,14 @@ namespace CodexHookGovernance
             SafeFileHandle fileHandle,
             out IoStatusBlock ioStatusBlock,
             IntPtr fileInformation,
+            uint length,
+            int fileInformationClass);
+
+        [DllImport("ntdll.dll", EntryPoint = "NtSetInformationFile")]
+        private static extern int NtSetInformationFileUInt32(
+            SafeFileHandle fileHandle,
+            out IoStatusBlock ioStatusBlock,
+            ref uint fileInformation,
             uint length,
             int fileInformationClass);
 
@@ -795,19 +853,27 @@ namespace CodexHookGovernance
 
             try
             {
-                uint numberOfLinks = VerifySafeTreeDeleteFileHandle(
+                ByHandleFileInformation fileInfo;
+                VerifySafeTreeDeleteFileHandleCore(
                     handle,
                     lexicalPath,
-                    allowHardLinks);
-                string[] identity = GetFileIdentity(handle);
+                    allowHardLinks,
+                    out fileInfo);
+                string volumeSerial = fileInfo.VolumeSerialNumber.ToString("x8");
+                string fileIndex = fileInfo.FileIndexHigh.ToString("x8") +
+                    fileInfo.FileIndexLow.ToString("x8");
+                long fileSize = ((long)fileInfo.FileSizeHigh << 32) | fileInfo.FileSizeLow;
+                long lastWriteFt = ((long)fileInfo.LastWriteTime.HighDateTime << 32) | fileInfo.LastWriteTime.LowDateTime;
                 return new SafeTreeDeleteFileLease(
                     this,
                     lexicalPath,
                     handle,
                     allowHardLinks,
-                    identity[0],
-                    identity[1],
-                    numberOfLinks);
+                    volumeSerial,
+                    fileIndex,
+                    fileInfo.NumberOfLinks,
+                    fileSize,
+                    lastWriteFt);
             }
             catch
             {
@@ -865,6 +931,92 @@ namespace CodexHookGovernance
                         reparseData,
                         sha256.ComputeHash(reparseData));
                 }
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        // The caller already holds this verified parent directory.
+        // Open only an immediate child (O(1) syscall instead of O(depth) ancestor re-walk).
+        public VerifiedDirectoryChainGuard AcquireChildDirectory(string childDirectoryPath)
+        {
+            ThrowIfDisposed();
+            string lexicalPath = ValidateChildPath(childDirectoryPath, "childDirectoryPath");
+            SafeFileHandle handle = CreateFileW(
+                ToExtendedPath(lexicalPath),
+                GenericRead,
+                FileShare.Read | FileShare.Write,
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+                IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error, "Unable to acquire a guarded child directory handle.");
+            }
+
+            try
+            {
+                VerifyDirectoryHandle(handle, lexicalPath);
+                string[] identity = GetFileIdentity(handle);
+                return new VerifiedDirectoryChainGuard(
+                    lexicalPath,
+                    new List<SafeFileHandle> { handle },
+                    identity[0],
+                    identity[1]);
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        // Plan-time child open: probes READ_CONTROL | WRITE_DAC | DELETE in the same syscall.
+        // On ERROR_ACCESS_DENIED (5), records deleteAccessDenied=true and falls back to read-only
+        // open so Plan can report all denied directories in a single pass.
+        public VerifiedDirectoryChainGuard AcquireChildDirectoryForPlan(
+            string childDirectoryPath,
+            out bool deleteAccessDenied)
+        {
+            ThrowIfDisposed();
+            deleteAccessDenied = false;
+            string lexicalPath = ValidateChildPath(childDirectoryPath, "childDirectoryPath");
+            SafeFileHandle handle = CreateFileW(
+                ToExtendedPath(lexicalPath),
+                GenericRead | ReadControl | WriteDac | DeleteAccess,
+                FileShare.Read,
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+                IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                if (error != ErrorAccessDenied)
+                {
+                    throw new Win32Exception(error, "Unable to acquire a guarded child directory delete lease.");
+                }
+
+                deleteAccessDenied = true;
+                return AcquireChildDirectory(lexicalPath);
+            }
+
+            try
+            {
+                VerifyDirectoryHandle(handle, lexicalPath);
+                string[] identity = GetFileIdentity(handle);
+                return new VerifiedDirectoryChainGuard(
+                    lexicalPath,
+                    new List<SafeFileHandle> { handle },
+                    identity[0],
+                    identity[1]);
             }
             catch
             {
@@ -1118,6 +1270,23 @@ namespace CodexHookGovernance
             string targetDirectory)
         {
             return Acquire(trustedRoot, targetDirectory, false, false, true);
+        }
+
+        public static VerifiedDirectoryChainGuard AcquireForPlan(
+            string trustedRoot,
+            string targetDirectory,
+            out bool deleteAccessDenied)
+        {
+            deleteAccessDenied = false;
+            try
+            {
+                return Acquire(trustedRoot, targetDirectory, false, false, true);
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorAccessDenied)
+            {
+                deleteAccessDenied = true;
+                return Acquire(trustedRoot, targetDirectory, false, false, false);
+            }
         }
 
         private static VerifiedDirectoryChainGuard Acquire(
@@ -1518,6 +1687,9 @@ namespace CodexHookGovernance
         // （ordinal 排序、重名拒绝）→ 后置 identity/link → 与 guard identity/前置 link 对比；
         // 任一漂移 throw。自包含 FILE_STREAM_INFORMATION 解析，不依赖
         // CodexSafeTreeDeleteFileIdentity.cs。
+        [ThreadStatic]
+        private static byte[] t_streamInfoBuffer;
+
         internal SafeTreeDeleteDirectoryStreamSet CaptureSafeTreeDeleteDirectoryStreamSet()
         {
             ThrowIfDisposed();
@@ -1529,7 +1701,9 @@ namespace CodexHookGovernance
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             }
-            string[] preIdentity = ReadFileIdentity(directoryHandle);
+            string preVolume = preInformation.VolumeSerialNumber.ToString("x8");
+            string preFileIndex = preInformation.FileIndexHigh.ToString("x8") +
+                preInformation.FileIndexLow.ToString("x8");
 
             string[] streamNames = ReadDirectoryStreamNames(directoryHandle);
 
@@ -1538,10 +1712,10 @@ namespace CodexHookGovernance
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             }
-            string[] postIdentity = ReadFileIdentity(directoryHandle);
 
-            if (!string.Equals(preIdentity[0], postIdentity[0], StringComparison.Ordinal) ||
-                !string.Equals(preIdentity[1], postIdentity[1], StringComparison.Ordinal))
+            if (preInformation.VolumeSerialNumber != postInformation.VolumeSerialNumber ||
+                preInformation.FileIndexHigh != postInformation.FileIndexHigh ||
+                preInformation.FileIndexLow != postInformation.FileIndexLow)
             {
                 throw new IOException(
                     "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: directory stream-set capture identity.");
@@ -1551,8 +1725,8 @@ namespace CodexHookGovernance
                 throw new IOException(
                     "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: directory stream-set capture link count.");
             }
-            if (!string.Equals(preIdentity[0], VolumeSerialNumber, StringComparison.Ordinal) ||
-                !string.Equals(preIdentity[1], FileIndex, StringComparison.Ordinal))
+            if (!string.Equals(preVolume, VolumeSerialNumber, StringComparison.Ordinal) ||
+                !string.Equals(preFileIndex, FileIndex, StringComparison.Ordinal))
             {
                 throw new IOException(
                     "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: directory stream-set capture guard identity.");
@@ -1566,12 +1740,27 @@ namespace CodexHookGovernance
             int bufferLength = 4096;
             while (true)
             {
-                IntPtr buffer = Marshal.AllocHGlobal(bufferLength);
+                bool useThreadBuffer = bufferLength == 4096;
+                GCHandle pinned = default(GCHandle);
+                IntPtr buffer = IntPtr.Zero;
                 try
                 {
-                    for (int index = 0; index < bufferLength; index++)
+                    if (useThreadBuffer)
                     {
-                        Marshal.WriteByte(buffer, index, 0);
+                        byte[] managed = t_streamInfoBuffer ?? (t_streamInfoBuffer = new byte[4096]);
+                        Array.Clear(managed, 0, managed.Length);
+                        pinned = GCHandle.Alloc(managed, GCHandleType.Pinned);
+                        buffer = pinned.AddrOfPinnedObject();
+                    }
+                    else
+                    {
+                        buffer = Marshal.AllocHGlobal(bufferLength);
+                        byte[] zeroes = new byte[4096];
+                        for (int offsetZero = 0; offsetZero < bufferLength; offsetZero += zeroes.Length)
+                        {
+                            int count = Math.Min(zeroes.Length, bufferLength - offsetZero);
+                            Marshal.Copy(zeroes, 0, IntPtr.Add(buffer, offsetZero), count);
+                        }
                     }
 
                     if (!GetFileInformationByHandleEx(
@@ -1583,7 +1772,7 @@ namespace CodexHookGovernance
                         int error = Marshal.GetLastWin32Error();
                         if (error == ErrorHandleEof)
                         {
-                            return new string[0];
+                            return Array.Empty<string>();
                         }
                         if (error == ErrorMoreData && bufferLength < 1024 * 1024)
                         {
@@ -1622,20 +1811,33 @@ namespace CodexHookGovernance
                         offset = checked(offset + nextOffset);
                     }
 
-                    names.Sort(StringComparer.Ordinal);
-                    for (int index = 1; index < names.Count; index++)
+                    if (names.Count > 1)
                     {
-                        if (string.Equals(names[index - 1], names[index], StringComparison.Ordinal))
+                        names.Sort(StringComparer.Ordinal);
+                        for (int index = 1; index < names.Count; index++)
                         {
-                            throw new IOException(
-                                "The directory stream enumeration returned a duplicate stream name.");
+                            if (string.Equals(names[index - 1], names[index], StringComparison.Ordinal))
+                            {
+                                throw new IOException(
+                                    "The directory stream enumeration returned a duplicate stream name.");
+                            }
                         }
                     }
                     return names.ToArray();
                 }
                 finally
                 {
-                    Marshal.FreeHGlobal(buffer);
+                    if (useThreadBuffer)
+                    {
+                        if (pinned.IsAllocated)
+                        {
+                            pinned.Free();
+                        }
+                    }
+                    else if (buffer != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
                 }
             }
         }
@@ -1878,12 +2080,59 @@ namespace CodexHookGovernance
             return GetFileIdentity(handle);
         }
 
+        internal static void VerifySafeTreeDeleteFileWithInfo(
+            SafeFileHandle handle,
+            string expectedPath,
+            bool allowHardLinks,
+            out string volumeSerialNumber,
+            out string fileIndex,
+            out uint numberOfLinks,
+            out long fileSize,
+            out long lastWriteFileTimeUtc)
+        {
+            ByHandleFileInformation fileInfo;
+            VerifySafeTreeDeleteFileHandleCore(handle, expectedPath, allowHardLinks, out fileInfo);
+            volumeSerialNumber = fileInfo.VolumeSerialNumber.ToString("x8");
+            fileIndex = fileInfo.FileIndexHigh.ToString("x8") + fileInfo.FileIndexLow.ToString("x8");
+            numberOfLinks = fileInfo.NumberOfLinks;
+            fileSize = ((long)fileInfo.FileSizeHigh << 32) | fileInfo.FileSizeLow;
+            lastWriteFileTimeUtc = ((long)fileInfo.LastWriteTime.HighDateTime << 32) | fileInfo.LastWriteTime.LowDateTime;
+        }
+
         internal static uint VerifySafeTreeDeleteFileHandle(
             SafeFileHandle handle,
             string expectedPath,
             bool allowHardLinks)
         {
-            ByHandleFileInformation fileInformation;
+            ByHandleFileInformation fileInfo;
+            VerifySafeTreeDeleteFileHandleCore(handle, expectedPath, allowHardLinks, out fileInfo);
+            return fileInfo.NumberOfLinks;
+        }
+
+        internal static void VerifySafeTreeDeleteFileHandleAndIdentity(
+            SafeFileHandle handle,
+            string expectedPath,
+            bool allowHardLinks,
+            string expectedVolumeSerial,
+            string expectedFileIndex)
+        {
+            ByHandleFileInformation fileInfo;
+            VerifySafeTreeDeleteFileHandleCore(handle, expectedPath, allowHardLinks, out fileInfo);
+            string vol = fileInfo.VolumeSerialNumber.ToString("x8");
+            string idx = fileInfo.FileIndexHigh.ToString("x8") + fileInfo.FileIndexLow.ToString("x8");
+            if (!string.Equals(vol, expectedVolumeSerial, StringComparison.Ordinal) ||
+                !string.Equals(idx, expectedFileIndex, StringComparison.Ordinal))
+            {
+                throw new IOException("The safe-tree-delete file handle identity changed.");
+            }
+        }
+
+        private static void VerifySafeTreeDeleteFileHandleCore(
+            SafeFileHandle handle,
+            string expectedPath,
+            bool allowHardLinks,
+            out ByHandleFileInformation fileInformation)
+        {
             if (!GetFileInformationByHandle(handle, out fileInformation))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -1907,7 +2156,6 @@ namespace CodexHookGovernance
 
             AssertOpenedPathMatches(handle, expectedPath, false);
             AssertRegularFileHasNoAlternateDataStreams(handle);
-            return fileInformation.NumberOfLinks;
         }
 
         internal static void VerifySafeTreeDeleteMountPointHandle(
@@ -1967,13 +2215,29 @@ namespace CodexHookGovernance
             int bufferLength = 4096;
             while (true)
             {
-                IntPtr buffer = Marshal.AllocHGlobal(bufferLength);
+                bool useThreadBuffer = bufferLength == 4096;
+                GCHandle pinned = default(GCHandle);
+                IntPtr buffer = IntPtr.Zero;
                 try
                 {
-                    for (int index = 0; index < bufferLength; index++)
+                    if (useThreadBuffer)
                     {
-                        Marshal.WriteByte(buffer, index, 0);
+                        byte[] managed = t_streamInfoBuffer ?? (t_streamInfoBuffer = new byte[4096]);
+                        Array.Clear(managed, 0, managed.Length);
+                        pinned = GCHandle.Alloc(managed, GCHandleType.Pinned);
+                        buffer = pinned.AddrOfPinnedObject();
                     }
+                    else
+                    {
+                        buffer = Marshal.AllocHGlobal(bufferLength);
+                        byte[] zeroes = new byte[4096];
+                        for (int offsetZero = 0; offsetZero < bufferLength; offsetZero += zeroes.Length)
+                        {
+                            int count = Math.Min(zeroes.Length, bufferLength - offsetZero);
+                            Marshal.Copy(zeroes, 0, IntPtr.Add(buffer, offsetZero), count);
+                        }
+                    }
+
                     if (!GetFileInformationByHandleEx(
                         handle,
                         FileStreamInfo,
@@ -2039,7 +2303,17 @@ namespace CodexHookGovernance
                 }
                 finally
                 {
-                    Marshal.FreeHGlobal(buffer);
+                    if (useThreadBuffer)
+                    {
+                        if (pinned.IsAllocated)
+                        {
+                            pinned.Free();
+                        }
+                    }
+                    else if (buffer != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
                 }
             }
         }
@@ -2236,31 +2510,21 @@ namespace CodexHookGovernance
             SafeFileHandle handle,
             string failureMessage)
         {
-            IntPtr buffer = Marshal.AllocHGlobal(sizeof(uint));
-            try
+            uint flags =
+                FileDispositionDelete |
+                FileDispositionPosixSemantics |
+                FileDispositionIgnoreReadonlyAttribute;
+            IoStatusBlock ioStatusBlock;
+            int status = NtSetInformationFileUInt32(
+                handle,
+                out ioStatusBlock,
+                ref flags,
+                sizeof(uint),
+                FileDispositionInformationEx);
+            if (status != 0)
             {
-                Marshal.WriteInt32(
-                    buffer,
-                    unchecked((int)(
-                        FileDispositionDelete |
-                        FileDispositionPosixSemantics |
-                        FileDispositionIgnoreReadonlyAttribute)));
-                IoStatusBlock ioStatusBlock;
-                int status = NtSetInformationFile(
-                    handle,
-                    out ioStatusBlock,
-                    buffer,
-                    sizeof(uint),
-                    FileDispositionInformationEx);
-                if (status != 0)
-                {
-                    uint dosError = RtlNtStatusToDosError(status);
-                    throw new Win32Exception(checked((int)dosError), failureMessage);
-                }
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(buffer);
+                uint dosError = RtlNtStatusToDosError(status);
+                throw new Win32Exception(checked((int)dosError), failureMessage);
             }
         }
 
@@ -2318,8 +2582,10 @@ namespace CodexHookGovernance
     {
         private readonly VerifiedDirectoryChainGuard owner;
         private readonly SafeFileHandle handle;
-        private readonly FileStream stream;
+        private FileStream stream;
         private readonly bool allowHardLinks;
+        private readonly long initialLength;
+        private readonly long initialLastWriteFileTimeUtc;
         private byte[] snapshotBytes;
         private bool disposed;
 
@@ -2330,7 +2596,9 @@ namespace CodexHookGovernance
             bool allowHardLinks,
             string volumeSerialNumber,
             string fileIndex,
-            uint numberOfLinks)
+            uint numberOfLinks,
+            long initialLength,
+            long initialLastWriteFileTimeUtc)
         {
             this.owner = owner;
             OriginalPath = originalPath;
@@ -2339,7 +2607,8 @@ namespace CodexHookGovernance
             VolumeSerialNumber = volumeSerialNumber;
             FileIndex = fileIndex;
             NumberOfLinks = numberOfLinks;
-            stream = new FileStream(handle, FileAccess.Read);
+            this.initialLength = initialLength;
+            this.initialLastWriteFileTimeUtc = initialLastWriteFileTimeUtc;
         }
 
         public string OriginalPath { get; }
@@ -2362,12 +2631,25 @@ namespace CodexHookGovernance
 
         public uint NumberOfLinks { get; }
 
+        internal long InitialLength => initialLength;
+
+        internal long InitialLastWriteFileTimeUtc => initialLastWriteFileTimeUtc;
+
+        private FileStream GetStream()
+        {
+            if (stream == null)
+            {
+                stream = new FileStream(handle, FileAccess.Read);
+            }
+            return stream;
+        }
+
         public long Length
         {
             get
             {
                 VerifyCurrentHandle();
-                return stream.Length;
+                return GetStream().Length;
             }
         }
 
@@ -2384,14 +2666,33 @@ namespace CodexHookGovernance
             }
         }
 
+        [ThreadStatic]
+        private static byte[] t_hashReadBuffer;
+
         public byte[] ComputeSha256FromHandle()
         {
             VerifyCurrentHandle();
-            stream.Position = 0;
-            using (SHA256 sha256 = SHA256.Create())
+            FileStream s = GetStream();
+            s.Position = 0;
+            long len = initialLength;
+            if (len <= 65536)
             {
-                return sha256.ComputeHash(stream);
+                byte[] buf = t_hashReadBuffer ?? (t_hashReadBuffer = new byte[65536]);
+                int total = 0;
+                int expected = (int)len;
+                while (total < expected)
+                {
+                    int read = s.Read(buf, total, expected - total);
+                    if (read <= 0) { break; }
+                    total += read;
+                }
+                if (total == expected && s.ReadByte() == -1)
+                {
+                    return SHA256.HashData(buf.AsSpan(0, total));
+                }
+                s.Position = 0;
             }
+            return SHA256.HashData(s);
         }
 
         public byte[] ReadAllBytesFromHandle()
@@ -2415,36 +2716,35 @@ namespace CodexHookGovernance
                 return;
             }
             disposed = true;
-            stream.Dispose();
+            if (stream != null)
+            {
+                stream.Dispose();
+            }
+            else
+            {
+                handle.Dispose();
+            }
         }
 
         private void VerifyCurrentHandle()
         {
             ThrowIfDisposed();
             owner.ThrowIfDisposed();
-            VerifiedDirectoryChainGuard.VerifySafeTreeDeleteFileHandle(
+            VerifiedDirectoryChainGuard.VerifySafeTreeDeleteFileHandleAndIdentity(
                 handle,
                 OriginalPath,
-                allowHardLinks);
-            AssertIdentityUnchanged();
-        }
-
-        private void AssertIdentityUnchanged()
-        {
-            string[] identity = VerifiedDirectoryChainGuard.GetFileIdentity(handle);
-            if (!string.Equals(identity[0], VolumeSerialNumber, StringComparison.Ordinal) ||
-                !string.Equals(identity[1], FileIndex, StringComparison.Ordinal))
-            {
-                throw new IOException("The safe-tree-delete file handle identity changed.");
-            }
+                allowHardLinks,
+                VolumeSerialNumber,
+                FileIndex);
         }
 
         private byte[] ReadAllBytesFromHandleCore()
         {
-            stream.Position = 0;
+            FileStream s = GetStream();
+            s.Position = 0;
             using (MemoryStream buffer = new MemoryStream())
             {
-                stream.CopyTo(buffer);
+                s.CopyTo(buffer);
                 return buffer.ToArray();
             }
         }

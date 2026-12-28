@@ -68,6 +68,16 @@ namespace CodexSafeTreeDelete
 
         public int ThreadId { get; }
 
+        public long CurrentByteLength
+        {
+            get
+            {
+                ThrowIfDisposed();
+                _streamWriter.Flush();
+                return _fileStream.Length;
+            }
+        }
+
         public long TotalFlushTimeMs
         {
             get { return _totalFlushTicks / TimeSpan.TicksPerMillisecond; }

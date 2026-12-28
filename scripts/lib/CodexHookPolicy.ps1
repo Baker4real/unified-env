@@ -3163,12 +3163,16 @@ function Get-CodexHookFixtureFileSnapshot {
 
     $fullPath = Assert-CodexHookFixturePath -Path $Path -Name $Name
     $snapshot = Get-CodexHookHandleBoundFileSnapshot -Path $fullPath -Name $Name -AllowedExactPaths @($fullPath)
+    $safeBytes = $null
+    if ($snapshot.probe.safeToRead) {
+        $safeBytes = [byte[]]$snapshot.bytes
+    }
     return [pscustomobject][ordered]@{
         path = $fullPath
         exists = $snapshot.probe.exists -eq $true
         state = [string]$snapshot.probe.state
-        sha256 = if ($snapshot.probe.safeToRead) { Get-CodexHookBytesSha256 -Bytes ([byte[]]$snapshot.bytes) } else { $null }
-        bytes = if ($snapshot.probe.safeToRead) { [byte[]]$snapshot.bytes } else { $null }
+        sha256 = if ($snapshot.probe.safeToRead) { Get-CodexHookBytesSha256 -Bytes $safeBytes } else { $null }
+        bytes = $safeBytes
         identity = if ($snapshot.probe.safeToRead) { @($snapshot.probe.identity) } else { @() }
         sddl = if ($snapshot.probe.safeToRead) { [string]$snapshot.sddl } else { $null }
     }

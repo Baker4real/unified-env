@@ -589,6 +589,52 @@ try {
     Assert-True ($replaceEntry.Count -eq 1 -and [string]$replaceEntry[0].sha256 -ceq $newSha) `
         '替换正例必须记录新对象内容哈希'
 
+    # 原生严格 JSON 校验与 PlanDocumentReader 闭锁回归：
+    # 1) 重复嵌套数组路径属性与非法语法错误消息与参考路径逐字一致；
+    # 2) PlanDocumentReader.TryParseApprovedPlan 计算的 TreeManifestSha256 与 PS Get-CodexSafeTreeDeleteManifestSha256 逐字节相等；
+    # 3) 篡改 SHA、重复键、缺 leafStreamSetV1、篡改 consumptionBoundary、过期 plan 均返回 $false（回退严格 PS 校验拒绝）。
+    $dupErr = Assert-Throws -Message 'StrictJsonValidator 必须拒绝重复嵌套属性' -Action {
+        Assert-CodexHookStrictJsonText -JsonText '{"a":[{"x":1},{"k":1,"k":2}]}'
+    }
+    Assert-True ($dupErr -ceq '重复 JSON 属性：$.a[1].k') "重复键路径格式漂移：$dupErr"
+    $badJsonErr = Assert-Throws -Message 'StrictJsonValidator 必须拒绝非法 JSON' -Action {
+        Assert-CodexHookStrictJsonText -JsonText '{"a":1,}'
+    }
+    Assert-True ($badJsonErr.StartsWith('严格 JSON 词法校验失败：', [StringComparison]::Ordinal)) "词法错误前缀漂移：$badJsonErr"
+
+    $validPlanBytes = [IO.File]::ReadAllBytes([string]$replacePlan.planPath)
+    $validPlanSha = [string]$replacePlan.planSha256
+    $parsedPlan = $null
+    $parsedOk = [CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+        $validPlanBytes, $validPlanSha, $false, [ref]$parsedPlan)
+    Assert-True ($parsedOk -and $null -ne $parsedPlan) '有效 plan 必须通过 PlanDocumentReader'
+    $psManifestSha = Get-CodexSafeTreeDeleteManifestSha256 -Manifest $replaceDoc.treeManifest
+    Assert-True ([string]$parsedPlan.TreeManifestSha256 -ceq $psManifestSha) `
+        "TreeManifestSha256 必须与 ConvertTo-Json -Compress 逐字节一致（native=$($parsedPlan.TreeManifestSha256) vs ps=$psManifestSha）"
+
+    $dummyParsed = $null
+    Assert-True (-not [CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+        $validPlanBytes, ('0' * 64), $true, [ref]$dummyParsed)) 'SHA 不匹配必须闭锁返回 false'
+    $validPlanText = [Text.UTF8Encoding]::new($false).GetString($validPlanBytes)
+    foreach ($tamperedText in @(
+        $validPlanText.Replace('"schemaVersion":1', '"schemaVersion":1,"schemaVersion":1'),
+        $validPlanText.Replace('"fail-closed"', '"allow"'),
+        $validPlanText.Replace('"expiresAtUtc":"', '"expiresAtUtc":"2020-01-01T00:00:00.0000000+00:00","x":"')
+    )) {
+        $tBytes = [Text.UTF8Encoding]::new($false).GetBytes($tamperedText)
+        $tSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($tBytes)).ToLowerInvariant()
+        Assert-True (-not [CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+            $tBytes, $tSha, $false, [ref]$dummyParsed)) '篡改后的 plan 必须闭锁返回 false'
+    }
+    $expiredDoc = Read-PlanDocument -PlanPath ([string]$replacePlan.planPath)
+    $expiredDoc.expiresAtUtc = '2020-01-01T00:00:00.0000000+00:00'
+    $expBytes = [Text.UTF8Encoding]::new($false).GetBytes(($expiredDoc | ConvertTo-Json -Depth 100 -Compress))
+    $expSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($expBytes)).ToLowerInvariant()
+    Assert-True (-not [CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+        $expBytes, $expSha, $false, [ref]$dummyParsed)) 'allowExpiredPlan=false 时过期 plan 必须返回 false'
+    Assert-True ([CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+        $expBytes, $expSha, $true, [ref]$dummyParsed)) 'allowExpiredPlan=true 时过期 plan 允许通过'
+
     Write-Output 'EQUIVALENCE OK'
 } finally {
     if ($null -ne $ambientPlanWalkerEnv) {

@@ -307,6 +307,13 @@ function Get-CodexSafeTreeDeletePlanTreeSnapshot {
                 [string]$InternalDirectoryJunctionTargetRoot)
         }
     } catch {
+        $win32 = $_.Exception
+        while ($null -ne $win32 -and $win32 -isnot [ComponentModel.Win32Exception]) {
+            $win32 = $win32.InnerException
+        }
+        if ($null -ne $win32) {
+            throw $win32
+        }
         $walkerMessage = [string]$_.Exception.Message
         if ($null -ne $_.Exception.InnerException -and
             -not [string]::IsNullOrWhiteSpace([string]$_.Exception.InnerException.Message)) {
@@ -1702,28 +1709,37 @@ function Assert-CodexSafeTreeDeleteDirectoryDeleteAccess {
     # 停在 purging 且不能 Restore。只有 ERROR_ACCESS_DENIED 归为本拒绝，其余打开失败原样抛出。
     param(
         [Parameter(Mandatory)][object]$Target,
-        [Parameter(Mandatory)][object]$TreeManifest
+        [Parameter(Mandatory)][object]$TreeManifest,
+        [object[]]$PlanCaptures = $null
     )
 
     $deniedRelativePaths = [Collections.Generic.List[string]]::new()
-    foreach ($entry in @($TreeManifest.entries | Where-Object kind -ceq 'directory')) {
-        $relativePath = [string]$entry.relativePath
-        $directoryPath = if ($relativePath -ceq '.') {
-            [string]$Target.targetPath
-        } else {
-            Join-Path ([string]$Target.targetPath) $relativePath.Replace('/', '\')
-        }
-        try {
-            [CodexHookGovernance.VerifiedDirectoryChainGuard]::AcquireForEmptyDelete(
-                [string]$Target.capabilityRoot,
-                $directoryPath).Dispose()
-        } catch {
-            $win32Exception = $_.Exception
-            while ($null -ne $win32Exception -and $win32Exception -isnot [ComponentModel.Win32Exception]) {
-                $win32Exception = $win32Exception.InnerException
+    if ($null -ne $PlanCaptures -and $PlanCaptures.Count -gt 0) {
+        foreach ($entry in $PlanCaptures) {
+            if ([string]$entry.Kind -ceq 'directory' -and [bool]$entry.DeleteAccessDenied) {
+                $deniedRelativePaths.Add([string]$entry.RelativePath)
             }
-            if ($null -eq $win32Exception -or $win32Exception.NativeErrorCode -ne 5) { throw }
-            $deniedRelativePaths.Add($relativePath)
+        }
+    } else {
+        foreach ($entry in @($TreeManifest.entries | Where-Object kind -ceq 'directory')) {
+            $relativePath = [string]$entry.relativePath
+            $directoryPath = if ($relativePath -ceq '.') {
+                [string]$Target.targetPath
+            } else {
+                Join-Path ([string]$Target.targetPath) $relativePath.Replace('/', '\')
+            }
+            try {
+                [CodexHookGovernance.VerifiedDirectoryChainGuard]::AcquireForEmptyDelete(
+                    [string]$Target.capabilityRoot,
+                    $directoryPath).Dispose()
+            } catch {
+                $win32Exception = $_.Exception
+                while ($null -ne $win32Exception -and $win32Exception -isnot [ComponentModel.Win32Exception]) {
+                    $win32Exception = $win32Exception.InnerException
+                }
+                if ($null -eq $win32Exception -or $win32Exception.NativeErrorCode -ne 5) { throw }
+                $deniedRelativePaths.Add($relativePath)
+            }
         }
     }
     if ($deniedRelativePaths.Count -eq 0) { return }
@@ -2285,6 +2301,142 @@ function New-CodexSafeTreeDeletePlan {
     $planWalkerAlgorithm = Get-CodexHostSafetyNativeResolvedWalkerAlgorithm
     $usePlanCSharpWalker = (-not $DisablePlanCSharpWalkerForTest.IsPresent) -and
         ($planWalkerAlgorithm -ceq 'csharp-plan-snapshot')
+    if ($usePlanCSharpWalker -and [string]$target.rootDeletionPurpose -cne 'empty-project-state') {
+        $planSegments.walker = 'csharp'
+        $walkerWatch = [Diagnostics.Stopwatch]::StartNew()
+        $fullTargetPath = Assert-CodexHookCapabilityPath `
+            -Path $target.targetPath `
+            -CapabilityRoot $target.capabilityRoot `
+            -AllowedExactPaths @($target.targetPath) `
+            -Name 'safe-delete plan snapshot'
+        $capabilityRootPath = Assert-CodexHookDPath -Value $target.capabilityRoot -Name 'safe-delete plan snapshot capability root'
+        if ([bool]$target.allowInternalDirectoryJunctions) {
+            $junctionTargetRoot = Assert-CodexHookDPath `
+                -Value ([string]$target.targetPath) `
+                -Name 'safe-delete plan snapshot internal junction target root'
+            if (-not (Test-CodexHookPathWithin -Path $junctionTargetRoot -ParentPath $capabilityRootPath)) {
+                throw 'safe-delete plan snapshot internal junction target root 超出 capability root。'
+            }
+        }
+        try {
+            if ($null -ne $PlanWalkerCheckpointForTest) {
+                $checkpointAction = [Action[string, CodexSafeTreeDelete.PlanWalkerCheckpointEvent]]{
+                    param([string]$checkpointKind, [CodexSafeTreeDelete.PlanWalkerCheckpointEvent]$event)
+                    & $PlanWalkerCheckpointForTest $checkpointKind $event
+                }
+                $nativePlanSnapshot = [CodexSafeTreeDelete.PlanTreeSnapshotBuilder]::BuildForTest(
+                    [string]$fullTargetPath,
+                    [string]$capabilityRootPath,
+                    [bool]$target.allowHardLinks,
+                    [bool]$target.allowInternalDirectoryJunctions,
+                    [string]$target.targetPath,
+                    $checkpointAction)
+            } else {
+                $nativePlanSnapshot = [CodexSafeTreeDelete.PlanTreeSnapshotBuilder]::Build(
+                    [string]$fullTargetPath,
+                    [string]$capabilityRootPath,
+                    [bool]$target.allowHardLinks,
+                    [bool]$target.allowInternalDirectoryJunctions,
+                    [string]$target.targetPath)
+            }
+        } catch {
+            $win32 = $_.Exception
+            while ($null -ne $win32 -and $win32 -isnot [ComponentModel.Win32Exception]) {
+                $win32 = $win32.InnerException
+            }
+            if ($null -ne $win32) { throw $win32 }
+            $walkerMessage = [string]$_.Exception.Message
+            if ($null -ne $_.Exception.InnerException -and
+                -not [string]::IsNullOrWhiteSpace([string]$_.Exception.InnerException.Message)) {
+                $walkerMessage = [string]$_.Exception.InnerException.Message
+            }
+            throw $walkerMessage
+        }
+        $walkerWatch.Stop()
+        $planSegments.walkerTotalMs = [long]$walkerWatch.ElapsedMilliseconds
+        $planSegments.hashMs = [long]$nativePlanSnapshot.Timings.HashMs
+        $planSegments.streamSetMs = [long]$nativePlanSnapshot.Timings.StreamSetMs
+        $planSegments.directoryAccessMs = 0L
+        $planSegments.capturesMs = 0L
+
+        $generationId = [guid]::NewGuid().ToString('D')
+        $now = [datetimeoffset]::UtcNow
+        $createdAtUtc = $now.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        $expiresAtUtc = $now.AddMinutes(30).ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        $retiredIdentity = $null
+        if ([string]$target.rootDeletionPurpose -ceq 'retired-evidence-root') {
+            $retiredIdentity = Get-CodexSafeTreeDeleteFileIdentityV2 -LiteralPath $target.targetPath
+        }
+        $documentWatch = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            $writeResult = [CodexSafeTreeDelete.PlanDocumentWriter]::ValidateAndSerialize(
+                $nativePlanSnapshot,
+                $generationId,
+                $createdAtUtc,
+                $expiresAtUtc,
+                [string]$policy.path,
+                [string]$policy.sha256,
+                [string]$target.policyEntryId,
+                [string]$target.targetPath,
+                [string]$target.capabilityRoot,
+                [bool]$target.allowInternalDirectoryJunctions,
+                [string]$target.rootDeletionPurpose,
+                $retiredIdentity)
+        } catch {
+            $inner = Get-CodexHookInnermostException -Exception $_.Exception
+            if ($null -ne $inner -and -not [string]::IsNullOrWhiteSpace([string]$inner.Message)) {
+                throw [string]$inner.Message
+            }
+            throw
+        }
+        $documentWatch.Stop()
+        $planSegments.documentMs = [long]$documentWatch.ElapsedMilliseconds
+        $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$writeResult.TotalEntries
+        $metricsState.logicalBytes = [long]$metricsState.logicalBytes + [long]$writeResult.LogicalBytes
+        $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$writeResult.HashedBytes
+
+        $publishWatch = [Diagnostics.Stopwatch]::StartNew()
+        $evidenceRootPath = Initialize-CodexSafeTreeDeleteEvidenceRoot -EvidenceRoot $EvidenceRoot
+        $runDirectory = Join-Path $evidenceRootPath ("{0}-{1}" -f $now.ToString('yyyyMMddTHHmmssZ'), $generationId)
+        [void](New-CodexHookCapabilityDirectory `
+            -Path $runDirectory `
+            -CapabilityRoot $evidenceRootPath `
+            -Name 'safe-delete run evidence' `
+            -RequireMissing)
+        $planPath = Join-Path $runDirectory 'plan.json'
+        Set-CodexHookCapabilityJsonBytes `
+            -Path $planPath `
+            -Bytes $writeResult.PlanJsonBytes `
+            -AfterSha256 ([string]$writeResult.PlanSha256) `
+            -CapabilityRoot $runDirectory `
+            -AllowedExactPaths @($planPath) `
+            -Scope 'safe-delete plan publish'
+        $publishWatch.Stop()
+        $planSegments.publishMs = [long]$publishWatch.ElapsedMilliseconds
+        $readbackWatch = [Diagnostics.Stopwatch]::StartNew()
+        $planSnapshot = Get-CodexHookCapabilityFileSnapshot `
+            -Path $planPath `
+            -CapabilityRoot $runDirectory `
+            -AllowedExactPaths @($planPath) `
+            -Name 'safe-delete plan published'
+        $readbackWatch.Stop()
+        $planSegments.readbackMs = [long]$readbackWatch.ElapsedMilliseconds
+        & $metricsObserver 'hash-read' 0L ([long]$planSnapshot.bytes.Length)
+        $script:CodexSafeTreeDeleteLastPlanSegments = $planSegments
+
+        return [pscustomobject][ordered]@{
+            planned = $true
+            targetPath = $target.targetPath
+            policyEntryId = $target.policyEntryId
+            fileCount = [long]$writeResult.FileCount
+            directoryCount = [long]$writeResult.DirectoryCount
+            planPath = $planPath
+            planSha256 = $planSnapshot.sha256
+            expiresAtUtc = $expiresAtUtc
+            metrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+        }
+    }
+
     $planTree = $null
     if ($usePlanCSharpWalker) {
         $planSegments.walker = 'csharp'
@@ -2324,9 +2476,16 @@ function New-CodexSafeTreeDeletePlan {
         -TreeManifest $tree `
         -TreePath $target.targetPath
     $directoryAccessWatch = [Diagnostics.Stopwatch]::StartNew()
-    Assert-CodexSafeTreeDeleteDirectoryDeleteAccess `
-        -Target $target `
-        -TreeManifest $tree
+    if ($usePlanCSharpWalker) {
+        Assert-CodexSafeTreeDeleteDirectoryDeleteAccess `
+            -Target $target `
+            -TreeManifest $tree `
+            -PlanCaptures $planTree.captures
+    } else {
+        Assert-CodexSafeTreeDeleteDirectoryDeleteAccess `
+            -Target $target `
+            -TreeManifest $tree
+    }
     $directoryAccessWatch.Stop()
     $planSegments.directoryAccessMs = [long]$directoryAccessWatch.ElapsedMilliseconds
     $generationId = [guid]::NewGuid().ToString('D')
@@ -2408,7 +2567,8 @@ function New-CodexSafeTreeDeletePlan {
         -Document $document `
         -CapabilityRoot $runDirectory `
         -AllowedExactPaths @($planPath) `
-        -Scope 'safe-delete plan publish'
+        -Scope 'safe-delete plan publish' `
+        -Compress
     $publishWatch.Stop()
     $planSegments.publishMs = [long]$publishWatch.ElapsedMilliseconds
     $readbackWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -3318,8 +3478,8 @@ function Assert-CodexSafeTreeDeleteLiveStreamSet {
             $capture = [pscustomobject][ordered]@{
                 StreamNames = @($nativeCapture.StreamNames)
                 NumberOfLinks = [uint32]$nativeCapture.NumberOfLinks
-                IsDirectory = $false
-                IsReparsePoint = $false
+                IsDirectory = ([string]$nativeCapture.Kind -ceq 'directory')
+                IsReparsePoint = ([string]$nativeCapture.Kind -ceq 'directory-junction')
                 Identity = $nativeCapture.IdentityV2
             }
         } else {
@@ -3454,8 +3614,8 @@ function Publish-CodexSafeTreeDeleteLeafDispositions {
         -CapabilityRoot $RunDirectory `
         -AllowedExactPaths @($path) `
         -Name 'safe-delete leaf dispositions')
-    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 100))
-    $sha256 = Get-CodexHookBytesSha256 -Bytes $bytes
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 100 -Compress))
+    $sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
     $existing = Get-CodexHookCapabilityFileSnapshot `
         -Path $path `
         -CapabilityRoot $RunDirectory `
@@ -3470,9 +3630,10 @@ function Publish-CodexSafeTreeDeleteLeafDispositions {
         }
         throw 'safe-delete leaf dispositions 漂移：已存在证据与本次内容不一致。'
     }
-    [void](New-CodexHookCapabilityJson `
+    [void](New-CodexHookCapabilityJsonBytes `
         -Path $path `
-        -Document $Document `
+        -Bytes $bytes `
+        -AfterSha256 $sha256 `
         -CapabilityRoot $RunDirectory `
         -AllowedExactPaths @($path) `
         -Scope 'safe-delete leaf dispositions publish')
@@ -7089,6 +7250,132 @@ function Read-CodexSafeTreeDeleteApprovedPlan {
     }
 }
 
+function Read-CodexSafeTreeDeleteApprovedPlanFast {
+    param(
+        [Parameter(Mandatory)][string]$PlanPath,
+        [Parameter(Mandatory)][string]$ApprovedPlanSha256,
+        [Parameter(Mandatory)][string]$PolicyPath,
+        [Parameter(Mandatory)][string]$EvidenceRoot,
+        [switch]$AllowMissingTarget,
+        [switch]$AllowExpiredPlan,
+        [switch]$AllowPolicyShaDrift,
+        [scriptblock]$MetricsObserver,
+        [AllowNull()][CodexSafeTreeDelete.ParsedPlanDocument]$ReuseParsedPlan
+    )
+
+    if ($ApprovedPlanSha256 -notmatch '^[0-9a-f]{64}$') { throw 'ApprovedPlanSha256 格式非法。' }
+    $fullEvidenceRoot = Assert-CodexHookDPath -Value $EvidenceRoot -Name 'safe-delete evidence root'
+    $fullPlanPath = Assert-CodexHookDPath -Value $PlanPath -Name 'safe-delete plan path'
+    if ([IO.Path]::GetFileName($fullPlanPath) -cne 'plan.json' -or
+        -not (Test-CodexHookPathWithin -Path $fullPlanPath -ParentPath $fullEvidenceRoot) -or
+        (Test-CodexSafeTreeDeletePathEqual -Left $fullPlanPath -Right $fullEvidenceRoot)) {
+        throw 'safe-delete plan path 不在受管 evidence run 下。'
+    }
+    $runDirectory = Split-Path -Parent $fullPlanPath
+    [void](Assert-CodexHookCapabilityPath `
+        -Path $fullPlanPath `
+        -CapabilityRoot $fullEvidenceRoot `
+        -AllowedExactPaths @($fullPlanPath) `
+        -Name 'safe-delete approved plan')
+    $snapshot = Read-CodexHookSafeUtf8FileSnapshot `
+        -Path $fullPlanPath `
+        -Name 'safe-delete approved plan' `
+        -AllowedExactPaths @($fullPlanPath) `
+        -SkipTextDecode
+    if ($null -ne $MetricsObserver) {
+        & $MetricsObserver 'hash-read' 0L ([long]$snapshot.byteLength)
+    }
+    if ($snapshot.sha256 -cne $ApprovedPlanSha256) {
+        throw 'safe-delete approved plan SHA-256 不匹配。'
+    }
+
+    $parsedPlan = $null
+    $parsedOk = $false
+    if ($null -ne $ReuseParsedPlan -and
+        [string]$ReuseParsedPlan.PlanSha256 -ceq [string]$snapshot.sha256) {
+        if ($AllowExpiredPlan) {
+            $parsedPlan = $ReuseParsedPlan
+            $parsedOk = $true
+        } else {
+            $exp = [datetimeoffset]::MinValue
+            if ([datetimeoffset]::TryParseExact(
+                    [string]$ReuseParsedPlan.ExpiresAtUtc,
+                    'o',
+                    [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::RoundtripKind,
+                    [ref]$exp) -and $exp -gt [datetimeoffset]::UtcNow) {
+                $parsedPlan = $ReuseParsedPlan
+                $parsedOk = $true
+            }
+        }
+    } else {
+        $parsedOk = [CodexSafeTreeDelete.PlanDocumentReader]::TryParseApprovedPlan(
+            $snapshot.bytes,
+            $ApprovedPlanSha256,
+            [bool]$AllowExpiredPlan,
+            [ref]$parsedPlan)
+    }
+
+    if (-not $parsedOk -or $null -eq $parsedPlan) {
+        $text = ConvertFrom-CodexHookStrictUtf8Bytes -Bytes $snapshot.bytes -Name 'safe-delete approved plan'
+        $fallbackSnapshot = [pscustomobject][ordered]@{
+            probe = $snapshot.probe
+            byteLength = $snapshot.byteLength
+            sha256 = $snapshot.sha256
+            text = $text
+            bytes = $snapshot.bytes
+        }
+        return [pscustomobject][ordered]@{
+            fast = $false
+            fallbackSnapshot = $fallbackSnapshot
+        }
+    }
+
+    $policy = Read-CodexSafeTreeDeletePolicy `
+        -PolicyPath $PolicyPath `
+        -MetricsObserver $MetricsObserver
+    if ($parsedPlan.PolicyPath -cne $policy.path -or
+        (-not $AllowPolicyShaDrift -and $parsedPlan.PolicySha256 -cne $policy.sha256)) {
+        throw 'safe-delete policy 自计划生成后已漂移。'
+    }
+    $target = Resolve-CodexSafeTreeDeleteTarget `
+        -TargetPath ([string]$parsedPlan.TargetPath) `
+        -CapabilityRoot ([string]$parsedPlan.CapabilityRoot) `
+        -Policy $policy `
+        -RequireExisting:(-not $AllowMissingTarget)
+    if ($target.policyEntryId -cne [string]$parsedPlan.PolicyEntryId) {
+        throw 'safe-delete plan policy entry 漂移。'
+    }
+    if (-not [bool]$target.allowInternalDirectoryJunctions -and [bool]$parsedPlan.HasDirectoryJunctions) {
+        throw 'safe-delete tree manifest 包含未授权的 directory junction。'
+    }
+    if ([string]$target.rootDeletionPurpose -ceq 'empty-project-state' -and [int]$parsedPlan.FileCount -ne 0) {
+        throw 'safe-delete 空项目状态树不得包含文件。'
+    }
+
+    $planMeta = [pscustomobject][ordered]@{
+        artifactType = 'env-governance.codex-safe-tree-delete-plan'
+        schemaVersion = 1L
+        generationId = [string]$parsedPlan.GenerationId
+        targetPath = [string]$parsedPlan.TargetPath
+        policySha256 = [string]$parsedPlan.PolicySha256
+        treeManifest = [pscustomobject][ordered]@{
+            rootIdentity = @([string]$parsedPlan.RootVolumeSerialNumber, [string]$parsedPlan.RootFileIndex)
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        fast = $true
+        path = $fullPlanPath
+        sha256 = [string]$snapshot.sha256
+        runDirectory = $runDirectory
+        parsedPlan = $parsedPlan
+        planMeta = $planMeta
+        target = $target
+        fallbackSnapshot = $null
+    }
+}
+
 function Invoke-CodexSafeTreeDeleteQuarantine {
     param(
         [Parameter(Mandatory)][string]$PlanPath,
@@ -7108,11 +7395,283 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
     $repeatMetricsObserver = New-CodexSafeTreeDeleteMetricsObserver `
         -State $metricsState `
         -IncludeLogicalBytes:$false
+    $applyReuseEnabled = -not $DisableApplyHashReuseForTest.IsPresent
+    $fastPlan = $null
+    if ($applyReuseEnabled) {
+        $fastPlan = Read-CodexSafeTreeDeleteApprovedPlanFast `
+            -PlanPath $PlanPath `
+            -ApprovedPlanSha256 $ApprovedPlanSha256 `
+            -PolicyPath $PolicyPath `
+            -EvidenceRoot $EvidenceRoot `
+            -MetricsObserver $repeatMetricsObserver
+    }
+
+    if ($null -ne $fastPlan -and [bool]$fastPlan.fast -and
+        [string]$fastPlan.target.rootDeletionPurpose -ceq 'none') {
+        $parsedPlan = $fastPlan.parsedPlan
+        $planMeta = $fastPlan.planMeta
+        $target = $fastPlan.target
+        Assert-CodexSafeTreeDeleteRetiredEvidenceRootGrantUnconsumed `
+            -Target $target `
+            -EvidenceRoot $EvidenceRoot
+        Assert-CodexSafeTreeDeleteDeletionAllowed `
+            -TargetPath $target.targetPath `
+            -FileSystemCapabilitiesForTest $FileSystemCapabilitiesForTest
+        $sessionHashCache = if ($null -ne $SessionHashCacheForTest) {
+            $SessionHashCacheForTest
+        } else {
+            [CodexSafeTreeDelete.SessionHashCache]::new()
+        }
+        $applyCoordinator = [CodexSafeTreeDelete.ApplySessionHashCoordinator]::new(
+            $parsedPlan.FileIdentitiesByPath,
+            $sessionHashCache,
+            $true)
+        $quarantineCapabilityRoot = Get-CodexSafeTreeDeleteQuarantineCapabilityRoot -Target $target
+
+        $fullTargetPath = Assert-CodexHookCapabilityPath `
+            -Path $target.targetPath `
+            -CapabilityRoot $target.capabilityRoot `
+            -AllowedExactPaths @($target.targetPath) `
+            -Name 'safe-delete apply preflight'
+        $capRootPath = Assert-CodexHookDPath -Value $target.capabilityRoot -Name 'safe-delete apply preflight capability root'
+        $preflightSnap = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
+            [string]$fullTargetPath,
+            [string]$capRootPath,
+            [bool]$target.allowHardLinks,
+            [bool]$target.allowInternalDirectoryJunctions,
+            [string]$target.targetPath,
+            $applyCoordinator,
+            $false)
+        try {
+            $preflightSummary = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::VerifySnapshotAgainstPlan(
+                $preflightSnap,
+                $parsedPlan,
+                [string]$target.targetPath,
+                [bool]$target.allowInternalDirectoryJunctions,
+                $false,
+                $false,
+                'apply',
+                'safe-delete apply preflight tree manifest 漂移。')
+        } catch {
+            $inner = Get-CodexHookInnermostException -Exception $_.Exception
+            if ($null -ne $inner -and -not [string]::IsNullOrWhiteSpace([string]$inner.Message)) {
+                throw [string]$inner.Message
+            }
+            throw
+        }
+        $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$preflightSummary.TotalEntries
+        $metricsState.logicalBytes = [long]$metricsState.logicalBytes + [long]$preflightSummary.LogicalBytes
+        $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$preflightSummary.HashedBytes
+
+        $quarantinePath = Join-Path `
+            (Split-Path -Parent $target.targetPath) `
+            ('.codex-safe-delete-{0}.quarantine' -f ([string]$parsedPlan.GenerationId))
+        [void](Assert-CodexHookCapabilityPath `
+            -Path $quarantinePath `
+            -CapabilityRoot $quarantineCapabilityRoot `
+            -AllowedExactPaths @($quarantinePath) `
+            -Name 'safe-delete quarantine target')
+        if ([IO.Directory]::Exists($quarantinePath) -or [IO.File]::Exists($quarantinePath)) {
+            throw 'safe-delete quarantine target 已存在。'
+        }
+
+        $transactionPath = Join-Path $fastPlan.runDirectory 'transaction.json'
+        $transactionProperties = [ordered]@{
+            artifactType = 'env-governance.codex-safe-tree-delete-transaction'
+            schemaVersion = if ([long]$target.policySchemaVersion -eq 5L) { 3 } else { 2 }
+            generationId = [string]$parsedPlan.GenerationId
+            planPath = $fastPlan.path
+            planSha256 = $fastPlan.sha256
+            targetPath = $target.targetPath
+            quarantinePath = $quarantinePath
+            directoryCommitAnchors = @()
+            status = 'prepared'
+            updatedAtUtc = [datetimeoffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+        }
+        if ([long]$target.policySchemaVersion -eq 5L) {
+            $transactionProperties.quarantineTimeAnchor = $null
+            $transactionProperties.restoreJournalAnchors = @()
+        }
+        $transaction = [pscustomobject]$transactionProperties
+        if ($null -ne $BeforeQuarantineMutexForTest) {
+            & $BeforeQuarantineMutexForTest $target.targetPath $quarantinePath
+        }
+
+        $mutexHash = Get-CodexHookTextSha256 -Text $target.targetPath.ToUpperInvariant()
+        $mutex = [Threading.Mutex]::new($false, "Local\CodexSafeTreeDelete-$mutexHash")
+        $held = $false
+        $renamed = $false
+        try {
+            $held = $mutex.WaitOne(0)
+            if (-not $held) { throw 'safe-delete target mutex busy。' }
+            if ([IO.Directory]::Exists($quarantinePath) -or [IO.File]::Exists($quarantinePath)) {
+                throw 'safe-delete quarantine target 已存在。'
+            }
+            $lockedSnap = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
+                [string]$fullTargetPath,
+                [string]$capRootPath,
+                [bool]$target.allowHardLinks,
+                [bool]$target.allowInternalDirectoryJunctions,
+                [string]$target.targetPath,
+                $applyCoordinator)
+            try {
+                $lockedSummary = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::VerifySnapshotAgainstPlan(
+                    $lockedSnap,
+                    $parsedPlan,
+                    [string]$target.targetPath,
+                    [bool]$target.allowInternalDirectoryJunctions,
+                    $false,
+                    $true,
+                    'apply',
+                    'safe-delete apply locked preflight tree manifest 漂移。')
+            } catch {
+                $inner = Get-CodexHookInnermostException -Exception $_.Exception
+                if ($null -ne $inner -and -not [string]::IsNullOrWhiteSpace([string]$inner.Message)) {
+                    throw [string]$inner.Message
+                }
+                throw
+            }
+            $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$lockedSummary.TotalEntries
+            $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$lockedSummary.HashedBytes
+
+            $guard = [CodexHookGovernance.VerifiedDirectoryChainGuard]::AcquireForEmptyDelete(
+                [string]$target.capabilityRoot,
+                [string]$target.targetPath)
+            try {
+                Assert-CodexHookDirectoryTreeIdentity `
+                    -Expected @([string]$parsedPlan.RootVolumeSerialNumber, [string]$parsedPlan.RootFileIndex) `
+                    -Actual @($guard.VolumeSerialNumber, $guard.FileIndex) `
+                    -Scope 'safe-delete quarantine root'
+                Set-CodexHookCapabilityJson `
+                    -Path $transactionPath `
+                    -Document $transaction `
+                    -CapabilityRoot $fastPlan.runDirectory `
+                    -AllowedExactPaths @($transactionPath) `
+                    -Scope 'safe-delete transaction prepare'
+                [void]$guard.RenameToSibling($quarantinePath)
+                $renamed = $true
+                if ($null -ne $QuarantineCheckpointForTest) {
+                    & $QuarantineCheckpointForTest `
+                        $target.targetPath `
+                        $quarantinePath `
+                        'after-quarantine-rename-before-status'
+                }
+                if ($FailAfterRenameForTest) { throw 'safe-delete fixture failure after rename' }
+            } finally {
+                $guard.Dispose()
+            }
+
+            if ([IO.Directory]::Exists($target.targetPath)) {
+                throw 'safe-delete quarantine 后原目标仍存在。'
+            }
+            $qCapRootPath = Assert-CodexHookDPath -Value $quarantineCapabilityRoot -Name 'safe-delete quarantine postcheck capability root'
+            $postSnap = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
+                [string]$quarantinePath,
+                [string]$qCapRootPath,
+                [bool]$target.allowHardLinks,
+                [bool]$target.allowInternalDirectoryJunctions,
+                [string]$target.targetPath,
+                $applyCoordinator,
+                $false)
+            try {
+                $postSummary = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::VerifySnapshotAgainstPlan(
+                    $postSnap,
+                    $parsedPlan,
+                    [string]$quarantinePath,
+                    [bool]$target.allowInternalDirectoryJunctions,
+                    $false,
+                    $false,
+                    'apply',
+                    'safe-delete quarantine postcheck tree manifest 漂移。')
+            } catch {
+                $inner = Get-CodexHookInnermostException -Exception $_.Exception
+                if ($null -ne $inner -and -not [string]::IsNullOrWhiteSpace([string]$inner.Message)) {
+                    throw [string]$inner.Message
+                }
+                throw
+            }
+            $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$postSummary.TotalEntries
+            $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$postSummary.HashedBytes
+
+            if ([long]$transaction.schemaVersion -eq 3L) {
+                $transaction.quarantineTimeAnchor = New-CodexSafeTreeDeleteQuarantineTimeAnchor `
+                    -Transaction $transaction `
+                    -Plan $planMeta `
+                    -RunDirectory $fastPlan.runDirectory
+            }
+            $transaction.status = 'quarantined'
+            $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            Set-CodexHookCapabilityJson `
+                -Path $transactionPath `
+                -Document $transaction `
+                -CapabilityRoot $fastPlan.runDirectory `
+                -AllowedExactPaths @($transactionPath) `
+                -Scope 'safe-delete transaction quarantined'
+            $transactionSnapshot = Get-CodexHookCapabilityFileSnapshot `
+                -Path $transactionPath `
+                -CapabilityRoot $fastPlan.runDirectory `
+                -AllowedExactPaths @($transactionPath) `
+                -Name 'safe-delete transaction published'
+            & $repeatMetricsObserver 'hash-read' 0L ([long]$transactionSnapshot.bytes.Length)
+            return [pscustomobject][ordered]@{
+                quarantined = $true
+                targetPath = $target.targetPath
+                quarantinePath = $quarantinePath
+                transactionPath = $transactionPath
+                transactionSha256 = $transactionSnapshot.sha256
+                recoverable = $true
+                metrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+            }
+        } catch {
+            $failure = $_
+            if ($renamed -and [IO.Directory]::Exists($quarantinePath) -and -not [IO.Directory]::Exists($target.targetPath)) {
+                try {
+                    $rollbackGuard = [CodexHookGovernance.VerifiedDirectoryChainGuard]::AcquireForEmptyDelete(
+                        [string]$quarantineCapabilityRoot,
+                        [string]$quarantinePath)
+                    try {
+                        Assert-CodexHookDirectoryTreeIdentity `
+                            -Expected @([string]$parsedPlan.RootVolumeSerialNumber, [string]$parsedPlan.RootFileIndex) `
+                            -Actual @($rollbackGuard.VolumeSerialNumber, $rollbackGuard.FileIndex) `
+                            -Scope 'safe-delete quarantine rollback root'
+                        [void]$rollbackGuard.RenameToSibling([string]$target.targetPath)
+                    } finally {
+                        $rollbackGuard.Dispose()
+                    }
+                    $transaction.status = 'rolled-back'
+                    $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+                    Set-CodexHookCapabilityJson `
+                        -Path $transactionPath `
+                        -Document $transaction `
+                        -CapabilityRoot $fastPlan.runDirectory `
+                        -AllowedExactPaths @($transactionPath) `
+                        -Scope 'safe-delete transaction rolled back'
+                } catch {
+                    throw "safe-delete quarantine 失败且 rollback 未完成：$($failure.Exception.Message)；rollback：$($_.Exception.Message)"
+                }
+            }
+            throw $failure
+        } finally {
+            if ($null -ne $sessionHashCache) {
+                $sessionHashCache.Clear()
+            }
+            if ($held) { [void]$mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+    }
+
+    $preloadedForFallback = if ($null -ne $fastPlan -and $null -ne $fastPlan.fallbackSnapshot) {
+        $fastPlan.fallbackSnapshot
+    } else { $null }
+    if ($null -ne $preloadedForFallback) {
+        Assert-CodexHookStrictJsonText -JsonText $preloadedForFallback.text
+    }
     $approved = Read-CodexSafeTreeDeleteApprovedPlan `
         -PlanPath $PlanPath `
         -ApprovedPlanSha256 $ApprovedPlanSha256 `
         -PolicyPath $PolicyPath `
         -EvidenceRoot $EvidenceRoot `
+        -PreloadedSnapshot $preloadedForFallback `
         -MetricsObserver $repeatMetricsObserver
     $plan = $approved.document
     $target = $approved.target
@@ -9075,6 +9634,147 @@ function Remove-CodexSafeTreeDeleteEmptyDirectoryTreeAfterParallelPurge {
     }
 }
 
+function Read-CodexSafeTreeDeleteApprovedTransactionFast {
+    param(
+        [Parameter(Mandatory)][string]$TransactionPath,
+        [Parameter(Mandatory)][string]$ApprovedTransactionSha256,
+        [Parameter(Mandatory)][string]$PolicyPath,
+        [Parameter(Mandatory)][string]$EvidenceRoot,
+        [scriptblock]$MetricsObserver,
+        [AllowNull()][CodexSafeTreeDelete.ParsedPlanDocument]$ReuseParsedPlan
+    )
+
+    if ($ApprovedTransactionSha256 -notmatch '^[0-9a-f]{64}$') {
+        throw 'ApprovedTransactionSha256 格式非法。'
+    }
+    $fullEvidenceRoot = Assert-CodexHookDPath -Value $EvidenceRoot -Name 'safe-delete evidence root'
+    $fullTransactionPath = Assert-CodexHookDPath -Value $TransactionPath -Name 'safe-delete transaction path'
+    if ([IO.Path]::GetFileName($fullTransactionPath) -cne 'transaction.json' -or
+        -not (Test-CodexHookPathWithin -Path $fullTransactionPath -ParentPath $fullEvidenceRoot) -or
+        (Test-CodexSafeTreeDeletePathEqual -Left $fullTransactionPath -Right $fullEvidenceRoot)) {
+        throw 'safe-delete transaction path 不在受管 evidence run 下。'
+    }
+    [void](Assert-CodexHookCapabilityPath `
+        -Path $fullTransactionPath `
+        -CapabilityRoot $fullEvidenceRoot `
+        -AllowedExactPaths @($fullTransactionPath) `
+        -Name 'safe-delete approved transaction')
+    $snapshot = Read-CodexHookSafeUtf8FileSnapshot `
+        -Path $fullTransactionPath `
+        -Name 'safe-delete approved transaction' `
+        -AllowedExactPaths @($fullTransactionPath)
+    if ($null -ne $MetricsObserver) {
+        & $MetricsObserver 'hash-read' 0L ([long]$snapshot.byteLength)
+    }
+    if ($snapshot.sha256 -cne $ApprovedTransactionSha256) {
+        throw 'safe-delete approved transaction SHA-256 不匹配。'
+    }
+    Assert-CodexHookStrictJsonText -JsonText $snapshot.text
+    $transaction = $snapshot.text | ConvertFrom-Json -Depth 32 -DateKind String -ErrorAction Stop
+    $transaction = ConvertTo-CodexSafeTreeDeleteStrictTransactionDocument -Document $transaction
+    $transactionSchemaVersion = [long]$transaction.schemaVersion
+    if ([string]$transaction.status -cnotin @('prepared', 'quarantined', 'purging')) {
+        throw 'safe-delete transaction 不是可 Purge 状态。'
+    }
+    if ($transactionSchemaVersion -eq 3L -and @($transaction.restoreJournalAnchors).Count -gt 0) {
+        return [pscustomobject][ordered]@{ fast = $false }
+    }
+
+    $fastPlan = Read-CodexSafeTreeDeleteApprovedPlanFast `
+        -PlanPath ([string]$transaction.planPath) `
+        -ApprovedPlanSha256 ([string]$transaction.planSha256) `
+        -PolicyPath $PolicyPath `
+        -EvidenceRoot $EvidenceRoot `
+        -AllowMissingTarget `
+        -AllowExpiredPlan `
+        -AllowPolicyShaDrift:($transactionSchemaVersion -eq 3L) `
+        -MetricsObserver $MetricsObserver `
+        -ReuseParsedPlan $ReuseParsedPlan
+    if (-not [bool]$fastPlan.fast) {
+        return [pscustomobject][ordered]@{ fast = $false }
+    }
+
+    $planMeta = $fastPlan.planMeta
+    if ($transactionSchemaVersion -eq 3L -and
+        [long]$fastPlan.target.policySchemaVersion -ne 5L) {
+        throw 'safe-delete transaction v3 policy rollback requires manual-review.'
+    }
+    $expectedQuarantinePath = Join-Path `
+        (Split-Path -Parent $fastPlan.target.targetPath) `
+        ('.codex-safe-delete-{0}.quarantine' -f ([string]$planMeta.generationId))
+    Assert-CodexSafeTreeDeleteStrictTransactionEvidence `
+        -Transaction $transaction `
+        -Plan $planMeta `
+        -PlanPath ([string]$fastPlan.path) `
+        -PlanSha256 ([string]$fastPlan.sha256) `
+        -TargetPath ([string]$fastPlan.target.targetPath) `
+        -QuarantinePath $expectedQuarantinePath `
+        -RunDirectory ([string]$fastPlan.runDirectory) `
+        -MetricsObserver $MetricsObserver
+    if ([IO.Directory]::Exists($fastPlan.target.targetPath) -or
+        [IO.File]::Exists($fastPlan.target.targetPath)) {
+        throw 'safe-delete purge 前原目标已重新出现。'
+    }
+    if ([string]$transaction.status -ceq 'prepared' -and
+        (-not [IO.Directory]::Exists([string]$transaction.quarantinePath) -or
+            [IO.File]::Exists([string]$transaction.quarantinePath))) {
+        throw 'safe-delete prepared transaction 不满足 quarantine crash recovery 条件。'
+    }
+
+    return [pscustomobject][ordered]@{
+        fast = $true
+        path = $fullTransactionPath
+        sha256 = [string]$snapshot.sha256
+        document = $transaction
+        approvedPlan = $fastPlan
+    }
+}
+
+function Publish-CodexSafeTreeDeleteLeafDispositionsBytes {
+    param(
+        [Parameter(Mandatory)][object]$Bytes,
+        [Parameter(Mandatory)][string]$Sha256,
+        [Parameter(Mandatory)][string]$RunDirectory
+    )
+
+    $path = Join-Path $RunDirectory 'leaf-dispositions.json'
+    [void](Assert-CodexHookCapabilityPath `
+        -Path $path `
+        -CapabilityRoot $RunDirectory `
+        -AllowedExactPaths @($path) `
+        -Name 'safe-delete leaf dispositions')
+    $existing = Get-CodexHookCapabilityFileSnapshot `
+        -Path $path `
+        -CapabilityRoot $RunDirectory `
+        -AllowedExactPaths @($path) `
+        -Name 'safe-delete leaf dispositions before publish'
+    if ([bool]$existing.exists) {
+        if ([string]$existing.sha256 -ceq $Sha256) {
+            return [pscustomobject][ordered]@{
+                path = $path
+                sha256 = $Sha256
+            }
+        }
+        throw 'safe-delete leaf dispositions 漂移：已存在证据与本次内容不一致。'
+    }
+    [void](New-CodexHookCapabilityJsonBytes `
+        -Path $path `
+        -Bytes $Bytes `
+        -AfterSha256 $Sha256 `
+        -CapabilityRoot $RunDirectory `
+        -AllowedExactPaths @($path) `
+        -Scope 'safe-delete leaf dispositions publish')
+    $published = Get-CodexHookCapabilityFileSnapshot `
+        -Path $path `
+        -CapabilityRoot $RunDirectory `
+        -AllowedExactPaths @($path) `
+        -Name 'safe-delete leaf dispositions published'
+    return [pscustomobject][ordered]@{
+        path = $path
+        sha256 = [string]$published.sha256
+    }
+}
+
 function Invoke-CodexSafeTreeDeletePurge {
     param(
         [Parameter(Mandatory)][string]$TransactionPath,
@@ -9163,6 +9863,517 @@ function Invoke-CodexSafeTreeDeletePurge {
             kind = $Kind
         })
     }.GetNewClosure()
+
+    $canTryFastPurge = (-not $DisablePurgeHashReuseForTest) -and
+        (-not $DisableParallelPurgeForTest) -and
+        ($null -eq $PurgeFileLeafBatchObserverForTest) -and
+        ($null -eq $LeafDeleteCheckpointForTest) -and
+        ($null -eq $LeafDeleteFaultForTest) -and
+        ($null -eq $DirectoryDeleteCheckpointForTest)
+    $fastInitial = $null
+    if ($canTryFastPurge) {
+        $fastInitial = Read-CodexSafeTreeDeleteApprovedTransactionFast `
+            -TransactionPath $TransactionPath `
+            -ApprovedTransactionSha256 $ApprovedTransactionSha256 `
+            -PolicyPath $PolicyPath `
+            -EvidenceRoot $EvidenceRoot `
+            -MetricsObserver $repeatMetricsObserver
+    }
+
+    if ($null -ne $fastInitial -and [bool]$fastInitial.fast -and
+        [string]$fastInitial.approvedPlan.target.rootDeletionPurpose -ceq 'none' -and
+        -not [bool]$fastInitial.approvedPlan.parsedPlan.HasDirectoryJunctions) {
+        $initialTarget = $fastInitial.approvedPlan.target
+        $deletionProbePath = [string]$fastInitial.document.quarantinePath
+        if (-not [IO.Directory]::Exists($deletionProbePath) -and
+            -not [IO.File]::Exists($deletionProbePath)) {
+            $deletionProbePath = Get-CodexSafeTreeDeleteQuarantineCapabilityRoot -Target $initialTarget
+        }
+        Assert-CodexSafeTreeDeleteDeletionAllowed `
+            -TargetPath $deletionProbePath `
+            -FileSystemCapabilitiesForTest $FileSystemCapabilitiesForTest
+        $purgeCapabilities = Get-CodexSafeTreeDeleteFileSystemCapabilities `
+            -TargetPath $deletionProbePath `
+            -FileSystemCapabilitiesForTest $FileSystemCapabilitiesForTest
+        if ([bool]$purgeCapabilities.RecommendParallel) {
+            if ($null -ne $BeforePurgeMutexForTest) {
+                & $BeforePurgeMutexForTest $initialTarget.targetPath
+            }
+            $mutexHash = Get-CodexHookTextSha256 -Text $initialTarget.targetPath.ToUpperInvariant()
+            $mutex = [Threading.Mutex]::new($false, "Local\CodexSafeTreeDelete-$mutexHash")
+            $held = $false
+            try {
+                $held = $mutex.WaitOne(0)
+                if (-not $held) { throw 'safe-delete target mutex busy。' }
+                $fastApproved = Read-CodexSafeTreeDeleteApprovedTransactionFast `
+                    -TransactionPath $TransactionPath `
+                    -ApprovedTransactionSha256 $ApprovedTransactionSha256 `
+                    -PolicyPath $PolicyPath `
+                    -EvidenceRoot $EvidenceRoot `
+                    -MetricsObserver $repeatMetricsObserver `
+                    -ReuseParsedPlan $fastInitial.approvedPlan.parsedPlan
+                if (-not [bool]$fastApproved.fast) {
+                    throw 'safe-delete purge locked preflight plan 解析失败。'
+                }
+                $transaction = $fastApproved.document
+                $parsedPlan = $fastApproved.approvedPlan.parsedPlan
+                $planMeta = $fastApproved.approvedPlan.planMeta
+                $target = $fastApproved.approvedPlan.target
+                $quarantineCapabilityRoot = Get-CodexSafeTreeDeleteQuarantineCapabilityRoot -Target $target
+                $quarantinePath = [string]$transaction.quarantinePath
+                $runDirectory = Split-Path -Parent $fastApproved.path
+                $inFlightRecovery = Get-CodexSafeTreeDeleteInFlightRecovery `
+                    -RunDirectory $runDirectory `
+                    -GenerationId ([string]$parsedPlan.GenerationId) `
+                    -DirectoryCommitAnchors @($transaction.directoryCommitAnchors) `
+                    -QuarantinePath $quarantinePath `
+                    -MetricsObserver $repeatMetricsObserver
+                if (@($inFlightRecovery.uncertainFiles).Count -gt 0) {
+                    return [pscustomobject][ordered]@{
+                        purged = $false
+                        refusalReason = 'uncertain-pending-paths'
+                        pendingFiles = @($inFlightRecovery.pendingFiles)
+                        uncertainFiles = @($inFlightRecovery.uncertainFiles)
+                        targetPath = [string]$transaction.targetPath
+                        quarantinePath = $quarantinePath
+                        transactionPath = $fastApproved.path
+                        recoverable = $false
+                        recoveredFromCommitJournal = $false
+                        logicalCompletion = $false
+                        metrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+                    }
+                }
+                if (-not [IO.Directory]::Exists($quarantinePath) -and
+                    -not [IO.File]::Exists($quarantinePath)) {
+                    $fullApprovedForRecovery = Read-CodexSafeTreeDeleteApprovedTransaction `
+                        -TransactionPath $TransactionPath `
+                        -ApprovedTransactionSha256 $ApprovedTransactionSha256 `
+                        -PolicyPath $PolicyPath `
+                        -EvidenceRoot $EvidenceRoot `
+                        -MetricsObserver $repeatMetricsObserver
+                    return Complete-CodexSafeTreeDeleteCommittedMissingQuarantine `
+                        -ApprovedTransaction $fullApprovedForRecovery `
+                        -MetricsState $metricsState `
+                        -MetricsObserver $repeatMetricsObserver
+                }
+
+                $purgeTimings = [pscustomobject][ordered]@{
+                    snapshotMs = 0L
+                    batchMs = 0L
+                    coordinatorMs = 0L
+                    emptyRootMs = 0L
+                    snapshotKind = 'csharp-apply-walker'
+                }
+                $qFullPath = Assert-CodexHookCapabilityPath `
+                    -Path $quarantinePath `
+                    -CapabilityRoot $quarantineCapabilityRoot `
+                    -AllowedExactPaths @($quarantinePath) `
+                    -Name 'safe-delete purge locked preflight'
+                $qCapRootPath = Assert-CodexHookDPath -Value $quarantineCapabilityRoot -Name 'safe-delete purge locked preflight capability root'
+                $purgeSnapshotCoordinator = [CodexSafeTreeDelete.ApplySessionHashCoordinator]::new(
+                    $parsedPlan.FileIdentitiesByPath,
+                    $sessionHashCache,
+                    $true)
+                $snapshotWatch = [Diagnostics.Stopwatch]::StartNew()
+                try {
+                    $liveSnap = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
+                        [string]$qFullPath,
+                        [string]$qCapRootPath,
+                        [bool]$target.allowHardLinks,
+                        [bool]$target.allowInternalDirectoryJunctions,
+                        [string]$target.targetPath,
+                        $purgeSnapshotCoordinator)
+                } catch {
+                    $preflightException = $_.Exception
+                    while ($null -ne $preflightException -and $preflightException -isnot [ComponentModel.Win32Exception]) {
+                        $preflightException = $preflightException.InnerException
+                    }
+                    if ($null -eq $preflightException -or
+                        [int]$preflightException.NativeErrorCode -notin @(32, 33) -or
+                        -not $ReturnFailureMetrics) {
+                        throw
+                    }
+                    $metricsState.retryResult = 'failed-without-retry'
+                    $failureMetrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+                    return [pscustomobject][ordered]@{
+                        purged = $false
+                        refusalReason = 'leaf-delete-failed'
+                        transactionPath = $fastApproved.path
+                        recoverable = [string]$transaction.status -ceq 'quarantined'
+                        purgeResumable = [string]$transaction.status -ceq 'purging'
+                        metrics = $failureMetrics
+                    }
+                }
+                $snapshotWatch.Stop()
+                $purgeTimings.snapshotMs = [long]$snapshotWatch.ElapsedMilliseconds
+
+                $purgeResumedFromPurging = [string]$transaction.status -ceq 'purging'
+                try {
+                    $verifySummary = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::VerifySnapshotAgainstPlan(
+                        $liveSnap,
+                        $parsedPlan,
+                        $quarantinePath,
+                        [bool]$target.allowInternalDirectoryJunctions,
+                        $purgeResumedFromPurging,
+                        $true,
+                        'purge',
+                        'safe-delete purge locked preflight tree manifest 漂移。')
+                } catch {
+                    $inner = Get-CodexHookInnermostException -Exception $_.Exception
+                    if ($null -ne $inner -and -not [string]::IsNullOrWhiteSpace([string]$inner.Message)) {
+                        throw [string]$inner.Message
+                    }
+                    throw
+                }
+                $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$verifySummary.TotalEntries
+                $metricsState.logicalBytes = [long]$metricsState.logicalBytes + [long]$verifySummary.LogicalBytes
+                $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$verifySummary.HashedBytes
+
+                if ([long]$transaction.schemaVersion -eq 3L) {
+                    $trustedTimeArguments = @{
+                        RestartAmbiguous = [bool]$TrustedTimeRestartAmbiguous
+                    }
+                    if ($null -ne $TrustedNowUtc) {
+                        $trustedTimeArguments.WallClockUtc = [datetimeoffset]$TrustedNowUtc
+                    }
+                    if ($null -ne $TrustedElapsedNowMilliseconds) {
+                        $trustedTimeArguments.ElapsedMilliseconds = [long]$TrustedElapsedNowMilliseconds
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($TrustedBootSessionId)) {
+                        $trustedTimeArguments.BootSessionId = $TrustedBootSessionId
+                    }
+                    if ($null -ne $TrustedBootSessionSourceForTest) {
+                        $trustedTimeArguments.BootSessionSourceForTest = $TrustedBootSessionSourceForTest
+                    }
+                    $trustedTime = Get-CodexSafeTreeDeleteTrustedElapsedTimeSample @trustedTimeArguments
+                    if ($null -eq $transaction.quarantineTimeAnchor) {
+                        $transaction.quarantineTimeAnchor = New-CodexSafeTreeDeleteQuarantineTimeAnchor `
+                            -Transaction $transaction `
+                            -Plan $planMeta `
+                            -RunDirectory $runDirectory `
+                            -TrustedTime $trustedTime
+                        $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString(
+                            'o',
+                            [Globalization.CultureInfo]::InvariantCulture)
+                        Set-CodexHookCapabilityJson `
+                            -Path $fastApproved.path `
+                            -Document $transaction `
+                            -CapabilityRoot $runDirectory `
+                            -AllowedExactPaths @($fastApproved.path) `
+                            -Scope 'safe-delete conservative quarantine-time anchor binding'
+                    }
+                    $anchor = Read-CodexSafeTreeDeleteQuarantineTimeAnchor `
+                        -Anchor $transaction.quarantineTimeAnchor `
+                        -Transaction $transaction `
+                        -Plan $planMeta `
+                        -RunDirectory $runDirectory `
+                        -MetricsObserver $repeatMetricsObserver
+                    Assert-CodexSafeTreeDeleteQuarantineGrace `
+                        -Anchor $anchor `
+                        -MinimumAgeMinutes ([long]$target.minimumQuarantineAgeMinutes) `
+                        -TrustedTime $trustedTime
+                }
+
+                if ([string]$transaction.status -ceq 'prepared') {
+                    $transaction.status = 'quarantined'
+                    $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString(
+                        'o',
+                        [Globalization.CultureInfo]::InvariantCulture)
+                    Set-CodexHookCapabilityJson `
+                        -Path $fastApproved.path `
+                        -Document $transaction `
+                        -CapabilityRoot $runDirectory `
+                        -AllowedExactPaths @($fastApproved.path) `
+                        -Scope 'safe-delete recovered prepared transaction'
+                }
+                if ([string]$transaction.status -ceq 'quarantined') {
+                    $transaction.status = 'purging'
+                    $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString(
+                        'o',
+                        [Globalization.CultureInfo]::InvariantCulture)
+                    Set-CodexHookCapabilityJson `
+                        -Path $fastApproved.path `
+                        -Document $transaction `
+                        -CapabilityRoot $runDirectory `
+                        -AllowedExactPaths @($fastApproved.path) `
+                        -Scope 'safe-delete transaction purging'
+                }
+
+                if ($null -ne $BeforeDirectoryTreeDeleteForTest) {
+                    & $BeforeDirectoryTreeDeleteForTest $quarantinePath
+                }
+
+                $anyFastCommit = $false
+                $deletedRelativePaths = $null
+                $parallelPurgeInfo = $null
+                try {
+                    $resumeSnap = if ($purgeResumedFromPurging) { $liveSnap } else { $null }
+                    $leafSpecs = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::BuildParallelPurgeLeafSpecs(
+                        $parsedPlan,
+                        $resumeSnap,
+                        $quarantinePath)
+                    $directorySpecs = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::BuildParallelPurgeDirectorySpecs(
+                        $parsedPlan,
+                        $resumeSnap,
+                        $quarantinePath)
+                    $parallelCaps = [CodexSafeTreeDelete.FileSystemCapabilities]::FromDetection(
+                        [string]$purgeCapabilities.FileSystemType,
+                        [bool]$purgeCapabilities.IsRemote,
+                        [bool]$purgeCapabilities.SupportsFileId128)
+                    if ($PurgeMaxDegreeOfParallelismForTest -ge 1) {
+                        $parallelCaps.RecommendedMaxParallelism = [int]$PurgeMaxDegreeOfParallelismForTest
+                    } elseif ($parallelCaps.RecommendParallel -and $leafSpecs.Count -ge 512) {
+                        $parallelCaps.RecommendedMaxParallelism = [Math]::Min(
+                            16,
+                            [Math]::Max(2, [int][Environment]::ProcessorCount))
+                    } elseif ($parallelCaps.RecommendParallel -and $leafSpecs.Count -ge 128) {
+                        $parallelCaps.RecommendedMaxParallelism = [Math]::Min(
+                            12,
+                            [Math]::Max(2, [int]([Environment]::ProcessorCount / 2)))
+                    }
+
+                    $parallelJournalStamp = [guid]::NewGuid().ToString('N')
+                    $parallelJournalRoot = Join-Path $runDirectory (
+                        'parallel-purge-journal-{0}' -f $parallelJournalStamp)
+                    if (-not [IO.Directory]::Exists($parallelJournalRoot)) {
+                        [void][IO.Directory]::CreateDirectory($parallelJournalRoot)
+                    }
+
+                    $cacheLock = [object]::new()
+                    $coordinator = [CodexSafeTreeDelete.ParallelPurgeCoordinator]::new(
+                        $quarantinePath,
+                        $parallelJournalRoot,
+                        $quarantineCapabilityRoot,
+                        $runDirectory,
+                        $parallelCaps)
+                    try {
+                        $coordinator.CreateLeafDeleter =
+                            [CodexSafeTreeDelete.HostSafetyParallelPurgeLeafDeleter]::CreateFactory(
+                                $quarantineCapabilityRoot,
+                                $quarantinePath,
+                                [bool]$target.allowHardLinks,
+                                $leafSpecs,
+                                $directorySpecs,
+                                $sessionHashCache,
+                                $cacheLock)
+                        if ($null -ne $ParallelPurgeAfterPendingFlushedForTest) {
+                            $afterPending = $ParallelPurgeAfterPendingFlushedForTest
+                            $coordinator.AfterPendingFlushed = {
+                                param([string]$JournalFilePath, [string]$FilePath)
+                                & $afterPending $JournalFilePath $FilePath
+                            }.GetNewClosure()
+                        }
+                        if ($ParallelPurgeFailAfterPendingCountForTest -gt 0) {
+                            $coordinator.FailAfterPendingFlushedCount =
+                                [int]$ParallelPurgeFailAfterPendingCountForTest
+                        }
+
+                        $parallelResult = $coordinator.Purge()
+                    } finally {
+                        $coordinator.Dispose()
+                    }
+
+                    $deletedRelativePaths = $parallelResult.DeletedRelativePaths
+                    if ([int]$parallelResult.DeletedCount -gt 0) {
+                        $anyFastCommit = $true
+                    }
+                    $journalPerf = $parallelResult.JournalPerformance
+                    $parallelPurgeInfo = [pscustomobject][ordered]@{
+                        used = $true
+                        reason = 'capabilities-recommend-parallel'
+                        maxDegreeOfParallelism = [int]$coordinator.MaxDegreeOfParallelism
+                        journalFileCount = [int]$parallelResult.JournalFileCount
+                        deletedCount = [int]$parallelResult.DeletedCount
+                        failedCount = [int]$parallelResult.FailedCount
+                        elapsedMs = [long]$parallelResult.ElapsedMs
+                        journalOverheadPercent = $(if ($null -ne $journalPerf) {
+                            [double]$journalPerf.OverheadPercent
+                        } else { $null })
+                        journalIsWithinTarget = $(if ($null -ne $journalPerf) {
+                            [bool]$journalPerf.IsWithinTarget
+                        } else { $null })
+                        journalFlushCount = $(if ($null -ne $journalPerf) {
+                            [int]$journalPerf.FlushCount
+                        } else { $null })
+                        usedHostSafetyDeleter = [bool]$parallelResult.UsedHostSafetyDeleter
+                        timings = $purgeTimings
+                    }
+
+                    if ([int]$parallelResult.FailedCount -gt 0) {
+                        $firstError = if (@($parallelResult.Errors).Count -gt 0) {
+                            [string]$parallelResult.Errors[0]
+                        } else {
+                            'parallel purge failed without an error message'
+                        }
+                        throw "safe-delete parallel purge 失败：$firstError"
+                    }
+                    if ([int]$parallelResult.DeletedCount -ne $leafSpecs.Count) {
+                        throw (
+                            "safe-delete parallel purge 删除计数不一致：" +
+                            "$($parallelResult.DeletedCount)/$($leafSpecs.Count)"
+                        )
+                    }
+
+                    $purgeTimings.coordinatorMs = [long]$parallelResult.ElapsedMs
+                    [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::DeleteRemainingEmptyDirectories(
+                        $quarantinePath,
+                        $quarantineCapabilityRoot,
+                        $directorySpecs)
+
+                    $emptyRootWatch = [Diagnostics.Stopwatch]::StartNew()
+                    if ([IO.Directory]::Exists($quarantinePath)) {
+                        $rootGuard = [CodexHookGovernance.VerifiedDirectoryChainGuard]::AcquireForEmptyDelete(
+                            $quarantineCapabilityRoot,
+                            $quarantinePath)
+                        $rootDeleted = $false
+                        try {
+                            Assert-CodexHookDirectoryTreeIdentity `
+                                -Expected @([string]$parsedPlan.RootVolumeSerialNumber, [string]$parsedPlan.RootFileIndex) `
+                                -Actual @($rootGuard.VolumeSerialNumber, $rootGuard.FileIndex) `
+                                -Scope 'safe-delete parallel purge empty root identity'
+                            $rootGuard.DeleteEmptyDirectory()
+                            $rootDeleted = $true
+                        } finally {
+                            if (-not $rootDeleted) {
+                                $rootGuard.Dispose()
+                            }
+                        }
+                    }
+                    $emptyRootWatch.Stop()
+                    $purgeTimings.emptyRootMs = [long]$emptyRootWatch.ElapsedMilliseconds
+                } catch {
+                    $purgeFailure = $_
+                    if (-not $anyFastCommit -and
+                        @($transaction.directoryCommitAnchors).Count -eq 0 -and
+                        [IO.Directory]::Exists($quarantinePath)) {
+                        try {
+                            $unchangedSnap = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
+                                [string]$qFullPath,
+                                [string]$qCapRootPath,
+                                [bool]$target.allowHardLinks,
+                                [bool]$target.allowInternalDirectoryJunctions,
+                                [string]$target.targetPath,
+                                $purgeSnapshotCoordinator)
+                            $rbSummary = [CodexSafeTreeDelete.ApplyTreeSnapshotVerifier]::VerifySnapshotAgainstPlan(
+                                $unchangedSnap,
+                                $parsedPlan,
+                                $quarantinePath,
+                                [bool]$target.allowInternalDirectoryJunctions,
+                                $false,
+                                $false,
+                                'purge',
+                                'safe-delete zero-commit purge rollback drift')
+                            $metricsState.entriesScanned = [long]$metricsState.entriesScanned + [long]$rbSummary.TotalEntries
+                            $metricsState.bytesHashed = [long]$metricsState.bytesHashed + [long]$rbSummary.HashedBytes
+                            $transaction.status = 'quarantined'
+                            $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString(
+                                'o',
+                                [Globalization.CultureInfo]::InvariantCulture)
+                            Set-CodexHookCapabilityJson `
+                                -Path $fastApproved.path `
+                                -Document $transaction `
+                                -CapabilityRoot $runDirectory `
+                                -AllowedExactPaths @($fastApproved.path) `
+                                -Scope 'safe-delete zero-commit purge rollback'
+                        } catch {
+                            # 回滚快照/lease 失败不得改写 transaction，也不得盖住原来的 purge 失败。
+                        }
+                    }
+                    $metricsState.retryResult = if ([long]$metricsState.retryAttempts -gt 0L) {
+                        'failed-after-retry'
+                    } else {
+                        'failed-without-retry'
+                    }
+                    $failureMetrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+                    if ($ReturnFailureMetrics) {
+                        return [pscustomobject][ordered]@{
+                            purged = $false
+                            refusalReason = 'leaf-delete-failed'
+                            transactionPath = $fastApproved.path
+                            recoverable = [string]$transaction.status -ceq 'quarantined'
+                            purgeResumable = [string]$transaction.status -ceq 'purging'
+                            metrics = $failureMetrics
+                        }
+                    }
+                    $purgeFailure.Exception.Data['CodexSafeTreeDeleteMetrics'] = $failureMetrics
+                    throw $purgeFailure
+                }
+
+                if ([IO.Directory]::Exists($quarantinePath) -or [IO.File]::Exists($quarantinePath)) {
+                    throw 'safe-delete purge postcheck 目标仍存在。'
+                }
+
+                $ldWrite = [CodexSafeTreeDelete.LeafDispositionDocumentWriter]::BuildFromParallelPurge(
+                    $parsedPlan,
+                    [string]$parsedPlan.GenerationId,
+                    [string]$fastApproved.approvedPlan.sha256,
+                    [string]$fastApproved.path,
+                    $quarantinePath,
+                    [string]$transaction.updatedAtUtc,
+                    $deletedRelativePaths,
+                    $liveSnap,
+                    'purging-subset-resume')
+                $leafDispositionPublication = Publish-CodexSafeTreeDeleteLeafDispositionsBytes `
+                    -Bytes $ldWrite.JsonBytes `
+                    -Sha256 ([string]$ldWrite.Sha256Hex) `
+                    -RunDirectory $runDirectory
+                if ($null -ne $AfterLeafDispositionsPublishForTest) {
+                    & $AfterLeafDispositionsPublishForTest `
+                        ([string]$leafDispositionPublication.path) `
+                        ([string]$leafDispositionPublication.sha256)
+                }
+
+                $transaction.status = 'purged'
+                if ([long]$metricsState.retryAttempts -gt 0L) {
+                    $metricsState.retryResult = 'succeeded-after-retry'
+                }
+                $transaction.updatedAtUtc = [datetimeoffset]::UtcNow.ToString(
+                    'o',
+                    [Globalization.CultureInfo]::InvariantCulture)
+                Set-CodexHookCapabilityJson `
+                    -Path $fastApproved.path `
+                    -Document $transaction `
+                    -CapabilityRoot $runDirectory `
+                    -AllowedExactPaths @($fastApproved.path) `
+                    -Scope 'safe-delete transaction purged'
+                $finalSnapshot = Get-CodexHookCapabilityFileSnapshot `
+                    -Path $fastApproved.path `
+                    -CapabilityRoot $runDirectory `
+                    -AllowedExactPaths @($fastApproved.path) `
+                    -Name 'safe-delete purge transaction published'
+                & $repeatMetricsObserver 'hash-read' 0L ([long]$finalSnapshot.bytes.Length)
+
+                return [pscustomobject][ordered]@{
+                    purged = $true
+                    targetPath = $target.targetPath
+                    quarantinePath = $quarantinePath
+                    transactionPath = $fastApproved.path
+                    transactionSha256 = $finalSnapshot.sha256
+                    leafDispositionsPath = [string]$leafDispositionPublication.path
+                    leafDispositionsSha256 = [string]$leafDispositionPublication.sha256
+                    recoverable = $false
+                    pendingFiles = @()
+                    uncertainFiles = @()
+                    namespaceAbsent = $true
+                    logicalCompletion = $true
+                    physicalReclaimStatus = 'unknown'
+                    physicalReclaimReason = 'independent-filesystem-allocation-evidence-unavailable'
+                    deletionOutcome = New-CodexSafeTreeDeleteOutcome `
+                        -NamespaceAbsent $true `
+                        -LogicalCompletion $true
+                    parallelPurge = $parallelPurgeInfo
+                    metrics = Complete-CodexSafeTreeDeleteMetrics -State $metricsState
+                }
+            } finally {
+                if ($null -ne $sessionHashCache) {
+                    $sessionHashCache.Clear()
+                }
+                if ($held) { [void]$mutex.ReleaseMutex() }
+                $mutex.Dispose()
+            }
+        }
+    }
+
     $initialApproved = Read-CodexSafeTreeDeleteApprovedTransaction `
         -TransactionPath $TransactionPath `
         -ApprovedTransactionSha256 $ApprovedTransactionSha256 `
@@ -10471,6 +11682,7 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
                     action = 'recovered-purged'
                     purged = [bool]$purge.purged
                     transactionPath = [string]$purge.transactionPath
+                    logicalBytes = if ($null -ne $purge.metrics) { [long]$purge.metrics.logicalBytes } else { 0L }
                 })
                 continue
             }
@@ -10507,6 +11719,9 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
                 action = 'planned-applied-purged'
                 purged = [bool]$purge.purged
                 transactionPath = [string]$purge.transactionPath
+                logicalBytes = if ($null -ne $plan.metrics) { [long]$plan.metrics.logicalBytes } else { 0L }
+                fileCount = [long]$plan.fileCount
+                directoryCount = [long]$plan.directoryCount
             })
         } catch {
             $targetFailureMessage = [string]$_.Exception.Message

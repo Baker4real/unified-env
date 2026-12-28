@@ -3,7 +3,7 @@ type: reference
 title: 受管安全树删除性能优化
 tags: [performance, safe-delete, hash-reuse, parallelization]
 date: 2026-08-13
-status: landed-mixed（Plan C# 单遍 walker 已落地；#56 按现状关闭；Status 的 #49 历史达标；#58 巨型 plan 优化已完成实现、三次 C# 冷启动和正式部署/live smoke 验收，完整参考 oracle、性能 A/B 与 live semantic digest 仍保留限制）
+status: landed-mixed（Plan/Apply/Purge C# 原生零 PSObject 快路径与 100× 提速已于 2026-12-28 落地并经 50 套回归与 live BatchPurge 验证，正式 Deploy 回执未重跑；#49/#56/#58 历史状态与限制保持原记录）
 priority: P0
 ---
 
@@ -33,6 +33,21 @@ preflight 为界，assert 与逐 leaf 删除之间的命名流增删不再复检
 #56 Wave A 已落地：Plan 阶段默认走 C# 单遍 walker `scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs`（`PlanTreeSnapshotBuilder`，串行 lease 哈希保留句柄复验；file leaf 同一 lease 句柄完成 identity+SHA-256+stream-set；directory/junction/'.' root 的 stream-set 走 per-path 重开与原 PS 第三遍同源；稳定 OrderBy+CurrentCultureIgnoreCase 平局保枚举序）。plan.json schema/字段/顺序/metrics 合同不变；wrapper（`Get-CodexSafeTreeDeletePlanTreeSnapshot` + 两个 FromCaptures 派生器）保持全部 fail-closed 消息逐字对齐。回退：库层 `-DisablePlanCSharpWalkerForTest` 与生产 env `CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER=0`（任一信号即回 PS 三遍）。实测（10k×4KB，2026-08-27，当日磁盘偏慢 ~1.5×）：Plan 相位 C# min/med/max **9166/10286/10855ms**（≤32s 设计点与 ≤40s 硬顶双口径达标；PS 对照 131.6–143.6s，同盘加速中位 13.5×）；端到端暂定 typical 6.46–9.04×、best 5.31–6.79×，**正式 AC2 验收阻塞于环境锚点**（同轮 baseline 验证样本 901576ms，超 576238ms 常量 +56.5%，按计划作废计时样本待安静窗口重跑）。序列化 spike 判定 C# 序列化不触发（ConvertTo-Json 探针 0.46–0.58s）。Wave B（并行哈希）未触发。方案、四轮对抗审查与全部证据：`docs/plans/2026-08-27-safe-tree-delete-issue56-implementation.md`、`reports/safe-tree-delete-issue56-20260827/`。
 
 史诗收口（#26）：实现关口 `DONE_WITH_CONCERNS`。子票 #32/#40/#41/#42 已于 2026-08-19 按结论评论关闭（典型 4x 边界、6x 移交 #56）；#36/#37/#43 已于 2026-08-20 按结论评论关闭（#36 按现役证据、#37 按被 #42 取代、#43 文档 16/16 落点）；#35 已于 2026-08-23 关闭（FAT32/网络实卷 waiver）。2026-08-17 时点的子票表见 `reports/safe-tree-delete-issue26-20260817/CLOSEABLE.md`（快照，不是现役状态）。
+
+## Implementation status update (2026-12-28)
+
+在保留全部安全不变量（128-bit `FILE_ID_INFO` 绑定、单句柄 `FileShare.None` SHA-256 校验、目录/文件 ADS 校验、逐目录 DACL 冻结与 `commit-authorized` 持久化 journal、fail-closed 拒绝路径）的前提下，完成 `Plan → Apply → Purge` 全链路 C# 原生零 PSObject 快路径与热路径优化：
+
+- **句柄与流枚举热路径**（`scripts/lib/CodexHookHandleBoundIO.cs`、`scripts/lib/CodexSafeTreeDeleteFileIdentity.cs`、`scripts/lib/CodexSafeTreeDeleteHashCache.cs`）：新增 O(1) 子目录句柄直开（`AcquireChildDirectory` / `AcquireChildDirectoryForPlan` / `AcquireForPlan`）；`HandleBoundFileSnapshot.Sha256Hex` 预分配直读并哈希；`[ThreadStatic]` 固定 `byte[4096]` + `Array.Clear` 替代 `Marshal.WriteByte` 逐字节清零循环；`DefaultDataStreamArray` 缓存与 `GetFileIdentityV2FromKnownInfo` 合并已知文件信息；`SafeTreeDeleteFileLease` 改为懒建 `FileStream` + `SHA256.HashData`；`NtSetInformationFileUInt32` 栈局部化；`GetFinalPath` 复用 `[ThreadStatic] StringBuilder`；`VerifySafeTreeDeleteFileWithInfo` 合并复验；`SessionHashCache` 加 `_gate` 线程安全锁。
+- **Plan / Apply / Purge 原生编解码与并行走树**（`scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs`、`scripts/lib/CodexSafeTreeDeleteApplySnapshot.cs`、`scripts/lib/CodexSafeTreeDeleteThreadJournal.cs`、`scripts/lib/CodexSafeTreeDeleteParallelPurge.cs`、`scripts/lib/CodexSafeTreeDeleteHostSafetyPurgeAdapter.cs`）：`PlanTreeSnapshotBuilder`（无 `checkpoint` 时）与 `ApplyTreeSnapshotBuilder` 改为动态工作窃取并行走树；新增 `StrictJsonValidator`、单遍 UTF-8 `ReadOnlyMemory<byte>` 严格解析器 `PlanDocumentReader`（位掩码拒重键并校验精确 `TreeManifestSha256`）、`ApplyTreeSnapshotVerifier`、`PlanDocumentWriter` 与 `LeafDispositionDocumentWriter`；`ThreadJournalWriter` 暴露 `CurrentByteLength` 支撑 `VerifyPendingVisible` O(batch) 尾读定位；`ParallelPurgeCoordinator` 增加深度-2 子树拆分（`TrySplitGroupToDepth2`）、`DefaultGroupCommitSize = 256` 及 `groupFailed == 0` 时免重复 `File.Exists`；`CreateFactory` 预索引 1/2 级目录桶。
+- **PowerShell 宿主与批量接线**（`scripts/lib/CodexHostSafety.ps1`、`scripts/lib/CodexSafeTreeDelete.ps1`、`scripts/lib/CodexHookPolicy.ps1`、`scripts/Invoke-PowerShellArrayUnwrapLint.ps1`）：`Assert-CodexHookStrictJsonText` 路由至 `StrictJsonValidator`；修复 `Get-CodexHookCapabilityFileSnapshot` 与 `Get-CodexHookFixtureFileSnapshot` 中 `bytes = if (...) { $snapshot.bytes }` 在 PS 7 逐字节管道展开 `byte[]` 的 62× 性能退化并新增 `byte-array-expression-unwrap` AST lint 门禁；新增 `Set/New-CodexHookCapabilityJsonBytes`、`-SkipTextDecode`、`-Compress`；`Plan`/`Apply`/`Purge` 接线原生快路径（异常/特殊分支保留 fail-closed PS 回退）；`fileCount >= 512` 时 Purge 有效 DOP 最高扩至 16；`BatchPurge` 结果新增 `logicalBytes` / `fileCount` / `directoryCount` 逻辑字节统计字段。
+
+**实测结果（2026-12-28，本机 NTFS）**：
+- `30k-skewed`（30,000 × 1 KB 文件、3,663 目录、30.72 MB，n=5 轮）：端到端 `Plan → Apply → Purge` 中位数 **13.404 s**（区间 `13.137–14.545 s`，`0.447 ms/file`），对照真实 `gradle-home` 历史轨迹（`29,928` 文件、`1,353 s`、`45.2 ms/file`）达 **100.9×**（按单文件 **101.2×**）。
+- `deep5k-skewed`（5,000 × 1 KB 文件、1,443 目录，n=5 轮）：中位数 **5.083 s**（区间 `3.630–8.139 s`），对照优化前基线 `46.259 s` 达 **9.1×**（稳态 `12.7×`）。
+- 10k 套件对比冻结基线：`Test-CodexSafeTreeDeletePurgeHashReuse` **130.95×**、`Test-CodexSafeTreeDeletePurgeBatch` **117.84×**。
+- 回归与门禁：50/50 套件通过（49 套 `Test-CodexSafeTreeDelete*.ps1` 含新增 `PlanWalkerEquivalence`、`Phase3Production` Slice 6、`ThreadJournal` Slice 7 + `Test-CodexHookDirectoryGuard.ps1`），`Test-PowerShellArrayUnwrapLint.ps1`、`Validate-ModuleBoundaries.cjs` 与 `git diff --check` 全部通过（`Test-CodexSafeTreeDeleteProductionSmoke.ps1` 因本机无硬编码的 `7.7.1\pwsh.exe` 未跑）。
+- **部署与运行态边界**：本机 gate shim（`D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1`）直接委托本仓库工作树入口，改动落盘即对下一次真实调用生效（已通过 live `BatchPurge` 实测清理 28 个临时基准目录：`3,183` 文件 / `659` 目录 / `266,678,712` logical bytes = `254.32 MiB`，`physicalReclaimStatus=unknown`）；本次未重新执行正式 `Deploy-CodexSafeTreeDelete.ps1` 部署回执。
 
 ## 操作者指南
 

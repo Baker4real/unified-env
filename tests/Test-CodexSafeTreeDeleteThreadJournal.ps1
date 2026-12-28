@@ -269,9 +269,91 @@ foreach ($journalPath in $workerThrowFiles) {
     Assert-True (Test-ExclusiveOpen -LiteralPath $journalPath) '工作线程抛错后 finally Dispose 必须关闭句柄'
 }
 
+function Read-JournalTailFromSecondHandle {
+    param(
+        [Parameter(Mandatory)][string]$LiteralPath,
+        [Parameter(Mandatory)][long]$StartOffset
+    )
+
+    $stream = [IO.File]::Open(
+        $LiteralPath,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite)
+    try {
+        [void]$stream.Seek($StartOffset, [IO.SeekOrigin]::Begin)
+        $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false), $false, 1024, $true)
+        try {
+            return $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+$offsetPath = Join-Path $fixtureRoot 'offset.thread-77.jsonl'
+$batch1Pending = '{"op":"pending","path":"目录/甲.txt"}'
+$batch1Commit = '{"op":"commit","path":"目录/甲.txt"}'
+$batch2Pending = '{"op":"pending","path":"目录/乙.txt"}'
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+$expectedBatch1Bytes = $utf8NoBom.GetByteCount($batch1Pending + "`n" + $batch1Commit + "`n")
+$expectedBatch2Bytes = $utf8NoBom.GetByteCount($batch2Pending + "`n")
+
+$offsetWriter = [CodexSafeTreeDelete.ThreadJournalWriter]::new($offsetPath, 77, $evidenceHome)
+try {
+    Assert-True ($offsetWriter.CurrentByteLength -eq 0) '新建 journal 的初始 CurrentByteLength 必须为 0'
+
+    $offsetWriter.WriteEntry($batch1Pending)
+    $offsetWriter.WriteEntry($batch1Commit)
+    $offsetWriter.Flush()
+
+    $preBatch2Offset = $offsetWriter.CurrentByteLength
+    Assert-True ($preBatch2Offset -eq $expectedBatch1Bytes) (
+        "含中文 UTF-8 批次 1 的 CurrentByteLength 必须等于实际字节数 $expectedBatch1Bytes，实际为 $preBatch2Offset")
+    Assert-True ($preBatch2Offset -eq ([IO.FileInfo]::new($offsetPath).Length)) `
+        'CurrentByteLength 必须与磁盘文件长度一致'
+
+    $offsetWriter.WriteEntry($batch2Pending)
+    $offsetWriter.Flush()
+
+    $afterBatch2Offset = $offsetWriter.CurrentByteLength
+    Assert-True ($afterBatch2Offset -eq ($expectedBatch1Bytes + $expectedBatch2Bytes)) (
+        "批次 2 后 CurrentByteLength 必须单调递增到 $($expectedBatch1Bytes + $expectedBatch2Bytes)，实际为 $afterBatch2Offset")
+    Assert-True ($afterBatch2Offset -eq ([IO.FileInfo]::new($offsetPath).Length)) `
+        '批次 2 后 CurrentByteLength 必须仍与磁盘文件长度一致'
+
+    $tailText = Read-JournalTailFromSecondHandle -LiteralPath $offsetPath -StartOffset $preBatch2Offset
+    Assert-True ($tailText -ceq ($batch2Pending + "`n")) (
+        "从 preBatch2Offset 尾读必须只看到批次 2，实际为: $tailText")
+    Assert-True (-not $tailText.Contains('甲.txt')) '从 preBatch2Offset 尾读不得包含批次 1 条目'
+
+    $fullFromZero = Read-JournalTailFromSecondHandle -LiteralPath $offsetPath -StartOffset 0
+    Assert-True ($fullFromZero.Contains('甲.txt') -and $fullFromZero.Contains('乙.txt')) `
+        '对照检查：从偏移 0 读取应同时包含批次 1 与批次 2'
+} finally {
+    $offsetWriter.Dispose()
+}
+
+$disposedLengthThrew = $false
+try {
+    [void]$offsetWriter.get_CurrentByteLength()
+} catch {
+    $cur = $_.Exception
+    while ($null -ne $cur) {
+        if ($cur -is [ObjectDisposedException]) {
+            $disposedLengthThrew = $true
+            break
+        }
+        $cur = $cur.InnerException
+    }
+}
+Assert-True $disposedLengthThrew 'Dispose 后调用 get_CurrentByteLength() 必须抛 ObjectDisposedException'
+
 [pscustomobject][ordered]@{
     ok = $true
     suite = 'CodexSafeTreeDeleteThreadJournal'
     issue = 38
-    slices = 6
+    slices = 7
 }

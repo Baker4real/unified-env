@@ -108,15 +108,76 @@ namespace CodexSafeTreeDelete
             SessionHashCache sessionCache,
             object cacheLock)
         {
+            // Pre-index directories by depth-1 and depth-2 prefixes once so each deleter's
+            // DeleteEmptyDirectories() is O(owned) instead of scanning all directories per group.
+            string fullTreeRoot = Path.GetFullPath(treeRoot).TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar);
+            Dictionary<string, List<HostSafetyParallelPurgeDirectorySpec>> byPrefix =
+                new Dictionary<string, List<HostSafetyParallelPurgeDirectorySpec>>(StringComparer.OrdinalIgnoreCase);
+            if (directories != null)
+            {
+                for (int i = 0; i < directories.Count; i++)
+                {
+                    HostSafetyParallelPurgeDirectorySpec dir = directories[i];
+                    if (dir == null || string.IsNullOrWhiteSpace(dir.LiteralPath))
+                    {
+                        continue;
+                    }
+
+                    string full = Path.GetFullPath(dir.LiteralPath).TrimEnd(
+                        Path.DirectorySeparatorChar,
+                        Path.AltDirectorySeparatorChar);
+                    if (full.Length <= fullTreeRoot.Length + 1 ||
+                        !full.StartsWith(fullTreeRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string rel = full.Substring(fullTreeRoot.Length + 1);
+                    int sep1 = rel.IndexOf(Path.DirectorySeparatorChar);
+                    string top1 = sep1 < 0 ? full : Path.Combine(fullTreeRoot, rel.Substring(0, sep1));
+                    List<HostSafetyParallelPurgeDirectorySpec> bucket1;
+                    if (!byPrefix.TryGetValue(top1, out bucket1))
+                    {
+                        bucket1 = new List<HostSafetyParallelPurgeDirectorySpec>();
+                        byPrefix[top1] = bucket1;
+                    }
+                    bucket1.Add(dir);
+
+                    if (sep1 >= 0)
+                    {
+                        int sep2 = rel.IndexOf(Path.DirectorySeparatorChar, sep1 + 1);
+                        string top2 = sep2 < 0 ? full : Path.Combine(fullTreeRoot, rel.Substring(0, sep2));
+                        List<HostSafetyParallelPurgeDirectorySpec> bucket2;
+                        if (!byPrefix.TryGetValue(top2, out bucket2))
+                        {
+                            bucket2 = new List<HostSafetyParallelPurgeDirectorySpec>();
+                            byPrefix[top2] = bucket2;
+                        }
+                        bucket2.Add(dir);
+                    }
+                }
+            }
+
             return delegate(string topLevelDirectory)
             {
+                string key = Path.GetFullPath(topLevelDirectory).TrimEnd(
+                    Path.DirectorySeparatorChar,
+                    Path.AltDirectorySeparatorChar);
+                List<HostSafetyParallelPurgeDirectorySpec> scopedDirs;
+                if (!byPrefix.TryGetValue(key, out scopedDirs))
+                {
+                    scopedDirs = directories;
+                }
+
                 return new HostSafetyParallelPurgeLeafDeleter(
                     capabilityRoot,
                     treeRoot,
                     topLevelDirectory,
                     allowHardLinks,
                     specs,
-                    directories,
+                    scopedDirs,
                     sessionCache,
                     cacheLock);
             };
@@ -151,7 +212,10 @@ namespace CodexSafeTreeDelete
                 _allowHardLinks);
             try
             {
-                FileIdentityV2 current = FileIdentityReader.GetFileIdentityV2(lease.Handle);
+                FileIdentityV2 current = FileIdentityReader.GetFileIdentityV2FromKnownInfo(
+                    lease.Handle,
+                    lease.InitialLength,
+                    lease.InitialLastWriteFileTimeUtc);
                 if (spec.Identity != null && current != spec.Identity)
                 {
                     throw new IdentityMismatchException(spec.Identity, current);
@@ -168,7 +232,7 @@ namespace CodexSafeTreeDelete
                 }
 
                 byte[] hash = GetOrComputeHash(current, lease);
-                string actualHex = BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
+                string actualHex = Convert.ToHexString(hash).ToLowerInvariant();
                 if (!string.Equals(actualHex, spec.Sha256Hex, StringComparison.Ordinal))
                 {
                     throw new IOException(

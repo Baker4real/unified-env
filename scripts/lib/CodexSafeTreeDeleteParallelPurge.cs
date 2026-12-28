@@ -153,7 +153,7 @@ namespace CodexSafeTreeDelete
             GroupCommitSize = DefaultGroupCommitSize;
         }
 
-        public const int DefaultGroupCommitSize = 32;
+        public const int DefaultGroupCommitSize = 256;
 
         public int MaxDegreeOfParallelism { get; }
 
@@ -408,6 +408,55 @@ namespace CodexSafeTreeDelete
                 }
             }
 
+            // When a skewed tree concentrates most files under fewer top-level directories than DOP
+            // (e.g. gradle-home/caches), split oversized top-level groups into disjoint depth-2
+            // subtrees so multiple cores work in parallel without ancestor/descendant lease conflicts.
+            List<ParallelPurgeDirectoryGroup> deferredParentDirectGroups = null;
+            if (CreateLeafDeleter != null &&
+                MaxDegreeOfParallelism > 1 &&
+                parallelGroups.Count > 0 &&
+                parallelGroups.Count < MaxDegreeOfParallelism &&
+                fileCount >= 256)
+            {
+                int splitThreshold = Math.Max(128, fileCount / MaxDegreeOfParallelism);
+                List<ParallelPurgeDirectoryGroup> balanced = new List<ParallelPurgeDirectoryGroup>();
+                for (int i = 0; i < parallelGroups.Count; i++)
+                {
+                    ParallelPurgeDirectoryGroup g = parallelGroups[i];
+                    if (g.Files.Count < splitThreshold)
+                    {
+                        balanced.Add(g);
+                        continue;
+                    }
+
+                    List<ParallelPurgeDirectoryGroup> childGroups;
+                    ParallelPurgeDirectoryGroup directGroup;
+                    if (TrySplitGroupToDepth2(g, out childGroups, out directGroup))
+                    {
+                        for (int c = 0; c < childGroups.Count; c++)
+                        {
+                            balanced.Add(childGroups[c]);
+                        }
+
+                        if (directGroup != null)
+                        {
+                            if (deferredParentDirectGroups == null)
+                            {
+                                deferredParentDirectGroups = new List<ParallelPurgeDirectoryGroup>();
+                            }
+
+                            deferredParentDirectGroups.Add(directGroup);
+                        }
+                    }
+                    else
+                    {
+                        balanced.Add(g);
+                    }
+                }
+
+                parallelGroups = balanced;
+            }
+
             try
             {
                 Parallel.ForEach(parallelGroups, options, delegate(ParallelPurgeDirectoryGroup group)
@@ -425,6 +474,24 @@ namespace CodexSafeTreeDelete
                         warningLock,
                         ref lastSlowFlushWarning);
                 });
+                if (deferredParentDirectGroups != null)
+                {
+                    Parallel.ForEach(deferredParentDirectGroups, options, delegate(ParallelPurgeDirectoryGroup group)
+                    {
+                        PurgeOneGroup(
+                            group,
+                            ref presentAfterPending,
+                            errors,
+                            ref deleted,
+                            ref failed,
+                            deletedRelativePaths,
+                            ref totalFlushTimeMs,
+                            ref flushCount,
+                            ref slowFlushCount,
+                            warningLock,
+                            ref lastSlowFlushWarning);
+                    });
+                }
                 for (int i = 0; i < rootGroups.Count; i++)
                 {
                     PurgeOneGroup(
@@ -513,6 +580,8 @@ namespace CodexSafeTreeDelete
                     ? CreateLeafDeleter(group.TopLevelDirectory)
                     : new FileDeleteLeafDeleter();
                 ThreadJournalWriter writer = owner.GetOrCreateThreadJournal();
+                int groupDeleted = 0;
+                int groupFailed = 0;
                 PurgeFilesInGroups(
                     deleter,
                     writer,
@@ -521,14 +590,20 @@ namespace CodexSafeTreeDelete
                     errors,
                     ref deleted,
                     ref failed,
+                    ref groupDeleted,
+                    ref groupFailed,
                     deletedRelativePaths);
-                bool groupEmpty = true;
-                for (int i = 0; i < group.Files.Count; i++)
+                bool groupEmpty = groupFailed == 0 && groupDeleted == group.Files.Count;
+                if (!groupEmpty)
                 {
-                    if (File.Exists(group.Files[i]))
+                    groupEmpty = true;
+                    for (int i = 0; i < group.Files.Count; i++)
                     {
-                        groupEmpty = false;
-                        break;
+                        if (File.Exists(group.Files[i]))
+                        {
+                            groupEmpty = false;
+                            break;
+                        }
                     }
                 }
 
@@ -583,6 +658,8 @@ namespace CodexSafeTreeDelete
             ConcurrentBag<string> errors,
             ref int deleted,
             ref int failed,
+            ref int groupDeleted,
+            ref int groupFailed,
             ConcurrentBag<string> deletedRelativePaths)
         {
             int batchSize = GroupCommitSize;
@@ -605,6 +682,8 @@ namespace CodexSafeTreeDelete
                         errors,
                         ref deleted,
                         ref failed,
+                        ref groupDeleted,
+                        ref groupFailed,
                         deletedRelativePaths);
                     batch.Clear();
                 }
@@ -620,6 +699,8 @@ namespace CodexSafeTreeDelete
                     errors,
                     ref deleted,
                     ref failed,
+                    ref groupDeleted,
+                    ref groupFailed,
                     deletedRelativePaths);
             }
         }
@@ -632,11 +713,14 @@ namespace CodexSafeTreeDelete
             ConcurrentBag<string> errors,
             ref int deleted,
             ref int failed,
+            ref int groupDeleted,
+            ref int groupFailed,
             ConcurrentBag<string> deletedRelativePaths)
         {
             List<string> pendingLines = new List<string>(batch.Count);
             List<string> preparedPaths = new List<string>(batch.Count);
             List<string> commitLines = new List<string>(batch.Count);
+            long preBatchOffset = writer.CurrentByteLength;
 
             for (int i = 0; i < batch.Count; i++)
             {
@@ -661,6 +745,7 @@ namespace CodexSafeTreeDelete
                 catch (Exception ex)
                 {
                     Interlocked.Increment(ref failed);
+                    groupFailed++;
                     errors.Add(filePath + ": " + ex.Message);
                 }
             }
@@ -672,7 +757,7 @@ namespace CodexSafeTreeDelete
 
             // All pending lines in this batch must be durable before any delete.
             writer.Flush();
-            VerifyPendingVisible(writer.JournalFilePath, pendingLines);
+            VerifyPendingVisible(writer.JournalFilePath, preBatchOffset, pendingLines);
 
             for (int i = 0; i < preparedPaths.Count; i++)
             {
@@ -709,10 +794,12 @@ namespace CodexSafeTreeDelete
                     commitLines.Add("{\"op\":\"commit\",\"path\":\"" + EscapeJson(relJson) + "\"}");
                     deletedRelativePaths.Add(relJson);
                     Interlocked.Increment(ref deleted);
+                    groupDeleted++;
                 }
                 catch (Exception ex)
                 {
                     Interlocked.Increment(ref failed);
+                    groupFailed++;
                     errors.Add(filePath + ": " + ex.Message);
                 }
             }
@@ -731,7 +818,70 @@ namespace CodexSafeTreeDelete
             writer.Flush();
         }
 
-        private static void VerifyPendingVisible(string journalPath, IList<string> pendingLines)
+        private static bool TrySplitGroupToDepth2(
+            ParallelPurgeDirectoryGroup group,
+            out List<ParallelPurgeDirectoryGroup> childGroups,
+            out ParallelPurgeDirectoryGroup directGroup)
+        {
+            childGroups = null;
+            directGroup = null;
+            string topPrefix = group.TopLevelDirectory.TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar);
+            Dictionary<string, ParallelPurgeDirectoryGroup> map =
+                new Dictionary<string, ParallelPurgeDirectoryGroup>(StringComparer.OrdinalIgnoreCase);
+            List<string> directFiles = null;
+
+            for (int i = 0; i < group.Files.Count; i++)
+            {
+                string fullFile = group.Files[i];
+                if (fullFile.Length <= topPrefix.Length + 1)
+                {
+                    return false;
+                }
+
+                string tail = fullFile.Substring(topPrefix.Length + 1);
+                int sep = IndexOfDirSep(tail);
+                if (sep < 0)
+                {
+                    if (directFiles == null)
+                    {
+                        directFiles = new List<string>();
+                    }
+
+                    directFiles.Add(fullFile);
+                    continue;
+                }
+
+                string subName = tail.Substring(0, sep);
+                string subPath = Path.Combine(topPrefix, subName);
+                ParallelPurgeDirectoryGroup subGroup;
+                if (!map.TryGetValue(subName, out subGroup))
+                {
+                    string safeSubKey = group.DirectoryKey + "_" + SanitizeDirectoryKey(subPath);
+                    subGroup = new ParallelPurgeDirectoryGroup(safeSubKey, subPath);
+                    map[subName] = subGroup;
+                }
+
+                subGroup.Files.Add(fullFile);
+            }
+
+            if (map.Count < 2)
+            {
+                return false;
+            }
+
+            childGroups = new List<ParallelPurgeDirectoryGroup>(map.Values);
+            if (directFiles != null && directFiles.Count > 0)
+            {
+                directGroup = new ParallelPurgeDirectoryGroup(group.DirectoryKey, group.TopLevelDirectory);
+                directGroup.Files.AddRange(directFiles);
+            }
+
+            return true;
+        }
+
+        private static void VerifyPendingVisible(string journalPath, long startOffset, IList<string> pendingLines)
         {
             FileStream stream = new FileStream(
                 journalPath,
@@ -740,6 +890,11 @@ namespace CodexSafeTreeDelete
                 FileShare.ReadWrite);
             try
             {
+                if (startOffset > 0 && startOffset <= stream.Length)
+                {
+                    stream.Seek(startOffset, SeekOrigin.Begin);
+                }
+
                 StreamReader reader = new StreamReader(
                     stream,
                     new UTF8Encoding(false),

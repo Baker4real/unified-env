@@ -112,6 +112,25 @@ Assert-True ($commaRes.exitCode -eq 1 -and $commaRes.report.errors -eq 2) "Expec
 Assert-True (@($commaRes.report.findings | Where-Object { $_.code -cne 'double-wrapped-comma-return' }).Count -eq 0) 'Expected double-wrapped-comma-return code'
 Assert-True ($commaRes.report.findings[0].line -eq 6 -and $commaRes.report.findings[1].line -eq 7) 'Expected findings on lines 6 and 7'
 
+# Bare if/switch/try emitting byte[] or *.bytes inside a hashtable or assignment unrolls byte[] element-by-element in PS 7.
+$byteUnwrap = Join-Path $FixtureRoot 'byte-unwrap.ps1'
+[System.IO.File]::WriteAllText($byteUnwrap, @'
+param($snapshot)
+$row = [pscustomobject][ordered]@{
+    bytes = if ($snapshot.probe.safeToRead) { $snapshot.bytes } else { $null }
+    casted = if ($snapshot.probe.safeToRead) { [byte[]]$snapshot.raw } else { $null }
+    safeComma = if ($snapshot.probe.safeToRead) { ,$snapshot.bytes } else { $null }
+    safeScalar = if ($snapshot.probe.safeToRead) { $snapshot.sha256 } else { $null }
+}
+$assigned = if ($snapshot.probe.safeToRead) { $snapshot.bytes } else { $null }
+$safeBytes = $null
+if ($snapshot.probe.safeToRead) { $safeBytes = $snapshot.bytes }
+'@, $utf8)
+$byteRes = Invoke-Lint @($byteUnwrap)
+Assert-True ($byteRes.exitCode -eq 1 -and $byteRes.report.errors -eq 3) "Expected 3 byte-array-expression-unwrap findings, got $($byteRes.report.errors)"
+Assert-True (@($byteRes.report.findings | Where-Object { $_.code -cne 'byte-array-expression-unwrap' }).Count -eq 0) 'Expected byte-array-expression-unwrap code'
+Assert-True ((@($byteRes.report.findings | ForEach-Object { $_.line }) -join ',') -ceq '3,4,8') "Expected byte unwrap findings on lines 3,4,8, got $((@($byteRes.report.findings | ForEach-Object { $_.line }) -join ','))"
+
 # The repository's tracked PowerShell is clean.
 $result = Invoke-Lint
 Assert-True ($result.report.files -gt 0) 'The lint must check the tracked PowerShell files'

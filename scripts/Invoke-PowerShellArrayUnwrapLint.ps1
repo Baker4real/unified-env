@@ -11,7 +11,7 @@ inside it. Write such a value as @(...). Not listed: a target cast to an array t
 wraps the value again; compound assignments such as +=; ,@(...), which keeps the array; and the bare form
 $x = if (...) { @(...) }, whose branches may output scalars on purpose.
 
-Errors: parse-error, subexpression-array-unwrap, double-wrapped-comma-return.
+Errors: parse-error, subexpression-array-unwrap, double-wrapped-comma-return, byte-array-expression-unwrap.
 Without -Path it checks every tracked *.ps1 and *.psm1 file of this repository.
 Prints one JSON report and writes nothing; exit 0 when there is no finding, 1 otherwise.
 
@@ -82,6 +82,42 @@ function Get-WholeSubExpression($Value) {
 function Test-UnwrapsArray($Value) {
     $subExpression = Get-WholeSubExpression $Value
     $null -ne $subExpression -and (Test-OutputsArray $subExpression.SubExpression.Statements)
+}
+
+function Test-OutputsByteArray($Statements) {
+    foreach ($statement in $Statements) {
+        if ($statement -is [System.Management.Automation.Language.PipelineAst]) {
+            $elements = $statement.PipelineElements
+            if ($elements.Count -ne 1 -or $elements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst]) { continue }
+            $expression = $elements[0].Expression
+            if ($expression -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+                $expression.Type.TypeName -is [System.Management.Automation.Language.ArrayTypeName] -and
+                $expression.Type.TypeName.ElementType.Name -in 'byte', 'System.Byte') {
+                return $true
+            }
+            if ($expression -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                $expression.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                $expression.Member.Value -ieq 'bytes') {
+                return $true
+            }
+            continue
+        }
+        foreach ($block in @(Get-OutputBlock $statement)) {
+            if ($null -ne $block -and (Test-OutputsByteArray $block.Statements)) { return $true }
+        }
+    }
+    $false
+}
+
+function Test-UnwrapsByteArray($Value) {
+    $subExpression = Get-WholeSubExpression $Value
+    if ($null -ne $subExpression) {
+        return (Test-OutputsByteArray $subExpression.SubExpression.Statements)
+    }
+    foreach ($block in @(Get-OutputBlock $Value)) {
+        if ($null -ne $block -and (Test-OutputsByteArray $block.Statements)) { return $true }
+    }
+    $false
 }
 
 function Test-IsCommaArrayReturn($ReturnAst) {
@@ -175,6 +211,11 @@ foreach ($file in $files) {
         # [string[]]$x = $(...) and [array]$x = $(...) wrap the value again.
         if ($target -is [System.Management.Automation.Language.ConvertExpressionAst] -and
             ($target.Type.TypeName.IsArray -or $target.Type.TypeName.Name -in 'array', 'System.Array')) { continue }
+        if (Test-UnwrapsByteArray $assignment.Right) {
+            $detail = '{0} = if/switch/try/... unrolls byte[] element-by-element; assign in a statement block or prefix with unary comma ,' -f $target.Extent.Text
+            $fileFindings.Add([pscustomobject]@{ code = 'byte-array-expression-unwrap'; line = $assignment.Extent.StartLineNumber; detail = $detail })
+            continue
+        }
         if (Test-UnwrapsArray $assignment.Right) {
             $detail = '{0} = $(...) unwraps the array it outputs; use @(...)' -f $target.Extent.Text
             $fileFindings.Add([pscustomobject]@{ code = 'subexpression-array-unwrap'; line = $assignment.Extent.StartLineNumber; detail = $detail })
@@ -182,6 +223,11 @@ foreach ($file in $files) {
     }
     foreach ($hashtable in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true)) {
         foreach ($pair in $hashtable.KeyValuePairs) {
+            if (Test-UnwrapsByteArray $pair.Item2) {
+                $detail = '{0} = if/switch/try/... unrolls byte[] element-by-element; compute before the hashtable or prefix with unary comma ,' -f $pair.Item1.Extent.Text
+                $fileFindings.Add([pscustomobject]@{ code = 'byte-array-expression-unwrap'; line = $pair.Item2.Extent.StartLineNumber; detail = $detail })
+                continue
+            }
             if (Test-UnwrapsArray $pair.Item2) {
                 $detail = '{0} = $(...) unwraps the array it outputs; use @(...)' -f $pair.Item1.Extent.Text
                 $fileFindings.Add([pscustomobject]@{ code = 'subexpression-array-unwrap'; line = $pair.Item2.Extent.StartLineNumber; detail = $detail })

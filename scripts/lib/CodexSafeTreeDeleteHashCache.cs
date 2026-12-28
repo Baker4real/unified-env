@@ -26,6 +26,7 @@ namespace CodexSafeTreeDelete
 
     public sealed class SessionHashCache
     {
+        private readonly object _gate = new object();
         private readonly Dictionary<FileIdentityV2, byte[]> _hashes =
             new Dictionary<FileIdentityV2, byte[]>();
 
@@ -37,10 +38,13 @@ namespace CodexSafeTreeDelete
             }
 
             byte[] stored;
-            if (!_hashes.TryGetValue(identity, out stored))
+            lock (_gate)
             {
-                hash = null;
-                return false;
+                if (!_hashes.TryGetValue(identity, out stored))
+                {
+                    hash = null;
+                    return false;
+                }
             }
 
             hash = (byte[])stored.Clone();
@@ -59,17 +63,30 @@ namespace CodexSafeTreeDelete
                 throw new ArgumentNullException(nameof(hash));
             }
 
-            _hashes[identity] = (byte[])hash.Clone();
+            byte[] copy = (byte[])hash.Clone();
+            lock (_gate)
+            {
+                _hashes[identity] = copy;
+            }
         }
 
         public void Clear()
         {
-            _hashes.Clear();
+            lock (_gate)
+            {
+                _hashes.Clear();
+            }
         }
 
         public int Count
         {
-            get { return _hashes.Count; }
+            get
+            {
+                lock (_gate)
+                {
+                    return _hashes.Count;
+                }
+            }
         }
     }
 

@@ -263,6 +263,39 @@ namespace CodexSafeTreeDelete
                 CapturedAtUtc = DateTime.UtcNow
             };
         }
+
+        internal static FileIdentityV2 GetFileIdentityV2FromKnownInfo(
+            SafeFileHandle handle,
+            long fileSize,
+            long lastWriteFileTimeUtc)
+        {
+            if (handle == null || handle.IsInvalid)
+            {
+                throw new ArgumentException("handle must be a valid file handle.", nameof(handle));
+            }
+
+            FILE_ID_INFO fileIdInfo = new FILE_ID_INFO();
+            if (!GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                ref fileIdInfo,
+                Marshal.SizeOf<FILE_ID_INFO>()))
+            {
+                int error = Marshal.GetLastWin32Error();
+                throw new Win32Exception(
+                    error,
+                    "Failed to get FILE_ID_INFO. This file system may not support 128-bit FileId.");
+            }
+
+            return new FileIdentityV2
+            {
+                VolumeSerialNumber = fileIdInfo.VolumeSerialNumber,
+                FileId128 = fileIdInfo.FileId.ToArray(),
+                FileSize = fileSize,
+                LastWriteTimeUtc = DateTime.FromFileTimeUtc(lastWriteFileTimeUtc),
+                CapturedAtUtc = DateTime.UtcNow
+            };
+        }
     }
 
     public sealed class FileSystemCapabilities
@@ -535,17 +568,47 @@ namespace CodexSafeTreeDelete
             };
         }
 
+        private static readonly string[] DefaultDataStreamArray = new string[] { "::$DATA" };
+
+        [ThreadStatic]
+        private static byte[] t_streamInfoBuffer;
+
+        internal static string[] CaptureStreamNamesOnly(SafeFileHandle handle)
+        {
+            if (handle == null || handle.IsInvalid)
+            {
+                throw new ArgumentException("handle must be a valid leaf handle.", nameof(handle));
+            }
+
+            return ReadStreamNames(handle);
+        }
+
         private static string[] ReadStreamNames(SafeFileHandle handle)
         {
             int bufferLength = 4096;
             while (true)
             {
-                IntPtr buffer = Marshal.AllocHGlobal(bufferLength);
+                bool useThreadBuffer = bufferLength == 4096;
+                GCHandle pinned = default(GCHandle);
+                IntPtr buffer = IntPtr.Zero;
                 try
                 {
-                    for (int index = 0; index < bufferLength; index++)
+                    if (useThreadBuffer)
                     {
-                        Marshal.WriteByte(buffer, index, 0);
+                        byte[] managed = t_streamInfoBuffer ?? (t_streamInfoBuffer = new byte[4096]);
+                        Array.Clear(managed, 0, managed.Length);
+                        pinned = GCHandle.Alloc(managed, GCHandleType.Pinned);
+                        buffer = pinned.AddrOfPinnedObject();
+                    }
+                    else
+                    {
+                        buffer = Marshal.AllocHGlobal(bufferLength);
+                        byte[] zeroes = new byte[4096];
+                        for (int offsetZero = 0; offsetZero < bufferLength; offsetZero += zeroes.Length)
+                        {
+                            int count = Math.Min(zeroes.Length, bufferLength - offsetZero);
+                            Marshal.Copy(zeroes, 0, IntPtr.Add(buffer, offsetZero), count);
+                        }
                     }
 
                     if (!GetFileInformationByHandleEx(
@@ -557,7 +620,7 @@ namespace CodexSafeTreeDelete
                         int error = Marshal.GetLastWin32Error();
                         if (error == ErrorHandleEof)
                         {
-                            return new string[0];
+                            return Array.Empty<string>();
                         }
 
                         if (error == ErrorMoreData && bufferLength < 1024 * 1024)
@@ -571,9 +634,30 @@ namespace CodexSafeTreeDelete
                             "Unable to enumerate streams for the leaf stream-set handle.");
                     }
 
+                    int offset = 0;
+                    int firstNextOffset = Marshal.ReadInt32(buffer, 0);
+                    int firstNameLength = Marshal.ReadInt32(buffer, 4);
+                    if (firstNextOffset == 0)
+                    {
+                        if (firstNameLength < 0 || (firstNameLength & 1) != 0 ||
+                            StreamHeaderLength + firstNameLength > bufferLength)
+                        {
+                            throw new IOException(
+                                "The leaf stream enumeration returned an invalid name.");
+                        }
+
+                        string onlyName = Marshal.PtrToStringUni(
+                            IntPtr.Add(buffer, StreamHeaderLength),
+                            firstNameLength / 2);
+                        if (string.Equals(onlyName, "::$DATA", StringComparison.Ordinal))
+                        {
+                            return DefaultDataStreamArray;
+                        }
+                        return new string[] { onlyName };
+                    }
+
                     System.Collections.Generic.List<string> names =
                         new System.Collections.Generic.List<string>();
-                    int offset = 0;
                     while (true)
                     {
                         if (offset < 0 || offset + StreamHeaderLength > bufferLength)
@@ -616,7 +700,17 @@ namespace CodexSafeTreeDelete
                 }
                 finally
                 {
-                    Marshal.FreeHGlobal(buffer);
+                    if (useThreadBuffer)
+                    {
+                        if (pinned.IsAllocated)
+                        {
+                            pinned.Free();
+                        }
+                    }
+                    else if (buffer != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
                 }
             }
         }

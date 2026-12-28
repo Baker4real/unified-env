@@ -32,6 +32,15 @@ function Assert-CodexHookJsonElementUniqueProperties {
 function Assert-CodexHookStrictJsonText {
     param([Parameter(Mandatory)][string]$JsonText)
 
+    if ('CodexSafeTreeDelete.StrictJsonValidator' -as [type]) {
+        try {
+            [CodexSafeTreeDelete.StrictJsonValidator]::AssertStrictJsonText($JsonText)
+            return
+        } catch {
+            throw (Get-CodexHookInnermostException -Exception $_.Exception).Message
+        }
+    }
+
     $options = [System.Text.Json.JsonDocumentOptions]::new()
     $options.AllowTrailingCommas = $false
     $options.CommentHandling = [System.Text.Json.JsonCommentHandling]::Disallow
@@ -310,6 +319,7 @@ function Get-CodexHookHandleBoundFileSnapshot {
                 identity = $null
             }
             bytes = $null
+            sha256 = $null
             sddl = $null
         }
     }
@@ -331,6 +341,7 @@ function Get-CodexHookHandleBoundFileSnapshot {
                     identity = $null
                 }
                 bytes = $null
+                sha256 = $null
                 sddl = $null
             }
         }
@@ -347,13 +358,14 @@ function Get-CodexHookHandleBoundFileSnapshot {
                     identity = $null
                 }
                 bytes = $null
+                sha256 = $null
                 sddl = $null
             }
         }
         throw
     }
 
-    [byte[]]$bytes = $nativeSnapshot.Bytes
+    $bytes = $nativeSnapshot.Bytes
     return [pscustomobject][ordered]@{
         probe = [pscustomobject][ordered]@{
             path = $fullPath
@@ -369,6 +381,7 @@ function Get-CodexHookHandleBoundFileSnapshot {
             )
         }
         bytes = $bytes
+        sha256 = [string]$nativeSnapshot.Sha256Hex
         sddl = [string]$nativeSnapshot.SecurityDescriptorSddl
     }
 }
@@ -396,7 +409,8 @@ function Read-CodexHookSafeUtf8FileSnapshot {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$Name,
         [string[]]$AllowedExactPaths = @(),
-        [string[]]$AllowedRoots = @()
+        [string[]]$AllowedRoots = @(),
+        [switch]$SkipTextDecode
     )
 
     $snapshot = Get-CodexHookHandleBoundFileSnapshot -Path $Path -Name $Name -AllowedExactPaths $AllowedExactPaths -AllowedRoots $AllowedRoots
@@ -404,14 +418,13 @@ function Read-CodexHookSafeUtf8FileSnapshot {
         throw "$Name 无法安全读取 snapshot：state=$($snapshot.probe.state)"
     }
 
-    [byte[]]$bytes = $snapshot.bytes
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $sha256 = [Convert]::ToHexString($sha.ComputeHash($bytes)).ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
+    $bytes = $snapshot.bytes
+    $sha256 = if (-not [string]::IsNullOrEmpty([string]$snapshot.sha256)) {
+        [string]$snapshot.sha256
+    } else {
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
     }
-    $text = ConvertFrom-CodexHookStrictUtf8Bytes -Bytes $bytes -Name $Name
+    $text = if ($SkipTextDecode) { $null } else { ConvertFrom-CodexHookStrictUtf8Bytes -Bytes $bytes -Name $Name }
 
     return [pscustomobject][ordered]@{
         probe = $snapshot.probe
@@ -532,14 +545,29 @@ function Get-CodexHookCapabilityFileSnapshot {
         -AllowedExactPaths $AllowedExactPaths `
         -Name $Name
     $snapshot = Get-CodexHookHandleBoundFileSnapshot -Path $fullPath -Name $Name -AllowedExactPaths @($fullPath)
+    $safeToRead = [bool]$snapshot.probe.safeToRead
+    $snapshotSha = $null
+    $snapshotBytes = $null
+    $snapshotIdentity = @()
+    $snapshotSddl = $null
+    if ($safeToRead) {
+        $snapshotBytes = $snapshot.bytes
+        $snapshotSha = if (-not [string]::IsNullOrEmpty([string]$snapshot.sha256)) {
+            [string]$snapshot.sha256
+        } else {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($snapshotBytes)).ToLowerInvariant()
+        }
+        $snapshotIdentity = @($snapshot.probe.identity)
+        $snapshotSddl = [string]$snapshot.sddl
+    }
     return [pscustomobject][ordered]@{
         path = $fullPath
         exists = $snapshot.probe.exists -eq $true
         state = [string]$snapshot.probe.state
-        sha256 = if ($snapshot.probe.safeToRead) { Get-CodexHookBytesSha256 -Bytes ([byte[]]$snapshot.bytes) } else { $null }
-        bytes = if ($snapshot.probe.safeToRead) { [byte[]]$snapshot.bytes } else { $null }
-        identity = if ($snapshot.probe.safeToRead) { @($snapshot.probe.identity) } else { @() }
-        sddl = if ($snapshot.probe.safeToRead) { [string]$snapshot.sddl } else { $null }
+        sha256 = $snapshotSha
+        bytes = $snapshotBytes
+        identity = $snapshotIdentity
+        sddl = $snapshotSddl
     }
 }
 
@@ -612,7 +640,8 @@ function Set-CodexHookAtomicFileBytesWithCapability {
         -CapabilityRoot $CapabilityRoot `
         -AllowedExactPaths $AllowedExactPaths `
         -Name $Scope
-    if ((Get-CodexHookBytesSha256 -Bytes $Bytes) -cne $AfterSha256) {
+    $computedAfterSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+    if ($computedAfterSha -cne $AfterSha256) {
         throw "$Scope 待发布 bytes 与 after SHA-256 不一致。"
     }
 
@@ -2092,16 +2121,101 @@ function Remove-CodexHookCapabilityDirectoryTree {
     }
 }
 
+function Set-CodexHookCapabilityJsonBytes {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object]$Bytes,
+        [Parameter(Mandatory)][string]$AfterSha256,
+        [Parameter(Mandatory)][string]$CapabilityRoot,
+        [AllowEmptyCollection()][string[]]$AllowedExactPaths = @(),
+        [string]$Scope = 'capability json'
+    )
+
+    $existing = Get-CodexHookCapabilityFileSnapshot `
+        -Path $Path `
+        -CapabilityRoot $CapabilityRoot `
+        -AllowedExactPaths $AllowedExactPaths `
+        -Name "$Scope before"
+    Set-CodexHookAtomicFileBytesWithCapability `
+        -Path $Path `
+        -Bytes $Bytes `
+        -ExpectedExists $existing.exists `
+        -ExpectedSha256 $existing.sha256 `
+        -AfterSha256 $AfterSha256 `
+        -CapabilityRoot $CapabilityRoot `
+        -AllowedExactPaths $AllowedExactPaths `
+        -Scope $Scope
+}
+
+function New-CodexHookCapabilityJsonBytes {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object]$Bytes,
+        [Parameter(Mandatory)][string]$AfterSha256,
+        [Parameter(Mandatory)][string]$CapabilityRoot,
+        [AllowEmptyCollection()][string[]]$AllowedExactPaths = @(),
+        [string]$Scope = 'create-only capability json'
+    )
+
+    $publication = [pscustomobject][ordered]@{
+        renamePrepared = $false
+        identity = $null
+    }
+    try {
+        Set-CodexHookAtomicFileBytesWithCapability `
+            -Path $Path `
+            -Bytes $Bytes `
+            -ExpectedExists $false `
+            -ExpectedSha256 $null `
+            -AfterSha256 $AfterSha256 `
+            -CapabilityRoot $CapabilityRoot `
+            -AllowedExactPaths $AllowedExactPaths `
+            -Scope $Scope `
+            -BeforeRename {
+                param($PreparedSnapshot)
+                $publication.renamePrepared = $true
+                $publication.identity = @($PreparedSnapshot.identity)
+            }
+    } catch {
+        $failure = $_
+        if ($publication.renamePrepared) {
+            try {
+                $published = Get-CodexHookCapabilityFileSnapshot `
+                    -Path $Path `
+                    -CapabilityRoot $CapabilityRoot `
+                    -AllowedExactPaths $AllowedExactPaths `
+                    -Name "$Scope indeterminate publish"
+                if ($published.exists -and
+                    [string]$published.sha256 -ceq $AfterSha256 -and
+                    (Test-CodexHookDirectoryTreeIdentityEqual `
+                        -Expected @($publication.identity) `
+                        -Actual @($published.identity))) {
+                    return $published
+                }
+            } catch {
+                throw $failure
+            }
+        }
+        throw
+    }
+}
+
 function Set-CodexHookCapabilityJson {
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][object]$Document,
         [Parameter(Mandatory)][string]$CapabilityRoot,
         [AllowEmptyCollection()][string[]]$AllowedExactPaths = @(),
-        [string]$Scope = 'capability json'
+        [string]$Scope = 'capability json',
+        [switch]$Compress
     )
 
-    [byte[]]$bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Document | ConvertTo-Json -Depth 100))
+    $jsonText = if ($Compress) {
+        $Document | ConvertTo-Json -Depth 100 -Compress
+    } else {
+        $Document | ConvertTo-Json -Depth 100
+    }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($jsonText)
     $existing = Get-CodexHookCapabilityFileSnapshot `
         -Path $Path `
         -CapabilityRoot $CapabilityRoot `
@@ -2112,7 +2226,7 @@ function Set-CodexHookCapabilityJson {
         -Bytes $bytes `
         -ExpectedExists $existing.exists `
         -ExpectedSha256 $existing.sha256 `
-        -AfterSha256 (Get-CodexHookBytesSha256 -Bytes $bytes) `
+        -AfterSha256 ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()) `
         -CapabilityRoot $CapabilityRoot `
         -AllowedExactPaths $AllowedExactPaths `
         -Scope $Scope

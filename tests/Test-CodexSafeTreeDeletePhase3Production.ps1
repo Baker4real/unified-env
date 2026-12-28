@@ -318,6 +318,35 @@ try {
     Assert-True ([bool]$serialPurge.purged) 'DisableParallelPurgeForTest 仍必须删完'
     Assert-True (-not [bool]$serialPurge.parallelPurge.used) 'DisableParallelPurgeForTest 必须串行'
     $results.Add([pscustomobject]@{ id = 'disable-parallel-flag'; ok = $true })
+
+    # Skewed tree depth-2 balancing + BatchPurge logicalBytes/fileCount/directoryCount verification.
+    $skewTarget = Join-Path $capabilityRoot 'skewed-depth2-candidate'
+    [void][IO.Directory]::CreateDirectory($skewTarget)
+    $skewPayload = [Text.UTF8Encoding]::new($false).GetBytes(('x' * 64))
+    for ($t = 0; $t -lt 2; $t++) {
+        $td = Join-Path $skewTarget ("top-$t")
+        [void][IO.Directory]::CreateDirectory($td)
+        [IO.File]::WriteAllBytes((Join-Path $td "direct-$t.bin"), $skewPayload)
+        for ($m = 0; $m -lt 6; $m++) {
+            $md = Join-Path $td ("mid-$m")
+            [void][IO.Directory]::CreateDirectory($md)
+            for ($f = 0; $f -lt 50; $f++) {
+                [IO.File]::WriteAllBytes((Join-Path $md ("f-$f.bin")), $skewPayload)
+            }
+        }
+    }
+    $skewBatch = Invoke-CodexSafeTreeDeleteBatchPurge `
+        -TargetPaths @($skewTarget) `
+        -CapabilityRoot $capabilityRoot `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($skewBatch.completed -and $skewBatch.purgedCount -eq 1) '偏斜树 BatchPurge 必须成功'
+    Assert-True (-not [IO.Directory]::Exists($skewTarget)) '偏斜树删除后必须消失'
+    $skewRow = @($skewBatch.results)[0]
+    Assert-True ([long]$skewRow.fileCount -eq 602L) "BatchPurge 必须回报 fileCount=602，实际 $($skewRow.fileCount)"
+    Assert-True ([long]$skewRow.directoryCount -eq 15L) "BatchPurge 必须回报 directoryCount=15，实际 $($skewRow.directoryCount)"
+    Assert-True ([long]$skewRow.logicalBytes -eq (602L * 64L)) "BatchPurge 必须回报 logicalBytes=38528，实际 $($skewRow.logicalBytes)"
+    $results.Add([pscustomobject]@{ id = 'skewed-depth2-batch-stats'; ok = $true; fileCount = [long]$skewRow.fileCount })
 } finally {
     if ([IO.Directory]::Exists($fixtureRoot)) {
         $quarantines = @(
