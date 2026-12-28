@@ -274,6 +274,7 @@ function runParallel(commands, powershellExecutable, maxJobs) {
         const startedAt = process.hrtime.bigint();
         const child = spawn(powershellExecutable, command.arguments, {
           cwd: PROJECT_ROOT,
+          env: { ...process.env, CODEX_TEST_RUNNER_PARALLEL_JOBS: String(maxJobs) },
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });

@@ -251,6 +251,12 @@ try {
     $nestedCmd = '& ''{0}'' -NoProfile -NonInteractive -File ''{1}'' -RepositoryRoot ''{2}'' -StateRootForTest ''{3}'' -MutexNameForTest ''{4}''; exit $LASTEXITCODE # Run-PowerShellTests.cjs {3}' -f @(
         $pwsh, $checkScript, $repo, $stNested.stateRoot, $stNested.mutexName)
 
+    $runnerParallelJobs = 1
+    if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
+        [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
+    }
+    $waveParallel = if ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount)) { 2 } else { 4 }
+
     $wave1 = Invoke-CheckBatch @(
         @{ name = 'baseline'; arguments = $seamArguments }
         @{ name = 'mutex-held'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName) }
@@ -265,7 +271,7 @@ try {
         @{ name = 'index-lock'; arguments = @('-RepositoryRoot', $repoLock.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
         @{ name = 'non-git'; arguments = @('-RepositoryRoot', $stateRoot, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName); gitCeiling = $FixtureRoot }
         @{ name = 'half-seam'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stateRoot) }
-    ) 4
+    ) $waveParallel
 
     Assert-Quiet $wave1['baseline'] '基线'
     Assert-OnlyFailing $wave1['mutex-held'] 'gate-idle' 'deployment mutex 存在'
@@ -308,7 +314,7 @@ try {
         @{ name = 'mutex-released'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName) }
         @{ name = 'blocker-stopped'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stBlocker.stateRoot, '-MutexNameForTest', $stBlocker.mutexName) }
         @{ name = 'repo-restored'; arguments = @('-RepositoryRoot', $repoTracked.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
-    ) 3
+    ) ([Math]::Min(3, $waveParallel))
     Assert-Quiet $wave2['mutex-released'] 'mutex 关闭后'
     Assert-Quiet $wave2['blocker-stopped'] 'runner 进程退出后'
     Assert-Quiet $wave2['repo-restored'] '工作树还原后'

@@ -413,7 +413,13 @@ function Assert-HistoryScanShape {
         "$Scope canonicalFiles + fallbackFiles 必须等于 enumeratedFiles"
 }
 
-if ($Slice -ceq 'All') {
+$runnerParallelJobs = 1
+if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
+    [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
+}
+$useParallelSlices = -not ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount))
+
+if ($Slice -ceq 'All' -and $useParallelSlices) {
     $sliceOrder = @('S1', 'S2', 'S3', 'S4')
     $active = [Collections.Generic.List[object]]::new()
     $outputs = @{}
@@ -473,7 +479,7 @@ if ($Slice -ceq 'All') {
 }
 
 try {
-    if ($Slice -ceq 'S1') {
+    if ($Slice -in @('All', 'S1')) {
     # --- 切片 1：historyScan 字段、fast 模式 scanCount 恒为 1、kill switch 只认 '0' ---
     $switchFixture = New-HistoryFixture -Name 'switch'
     $switchTargets = @(
@@ -546,7 +552,7 @@ try {
     }
     }
 
-    if ($Slice -ceq 'S2') {
+    if ($Slice -in @('All', 'S2')) {
     # --- 切片 2：快慢等价（同一份 evidence 布局各建一份，分别以 reference / fast 跑同一批）---
     $referenceFixture = New-EquivalenceFixture -Name 'ref'
     $fastFixture = New-EquivalenceFixture -Name 'fast'
@@ -704,7 +710,7 @@ try {
         "扫描后被删除的目标必须报告 already-absent：$(@($vanishResult.results.action) -join ',')"
     }
 
-    if ($Slice -ceq 'S3') {
+    if ($Slice -in @('All', 'S3')) {
     # --- 切片 6：祖先与后代同批：后代在处理时才复查存在性与隔离目录，报告 already-absent ---
     $nestedReferenceFixture = New-NestedFixture -Name 'nest-ref'
     $nestedFastFixture = New-NestedFixture -Name 'nest-fast'
@@ -861,7 +867,7 @@ try {
         "预筛夹具 fast 模式的扫描计数不符（排除 3、候选 1、回退 6）：$($prefilterFast.historyScan | ConvertTo-Json -Compress)"
     }
 
-    if ($Slice -ceq 'S4') {
+    if ($Slice -in @('All', 'S4')) {
     # --- 切片 9：参考链一定失败的规范位置记录：预筛必须回退而不是排除，两种模式都在扫描阶段
     # fail-closed，且结果逐字段相等。每条坏记录除了一处缺陷都是规范形态的终态记录（或 live 但
     # targetPath 为空），缺少对应防线的预筛会把它排除，fast 模式随之「成功」。---

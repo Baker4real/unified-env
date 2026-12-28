@@ -565,7 +565,11 @@ try {
     }
     $activeHandles = [Collections.Generic.List[object]]::new()
     $nextScenarioIndex = 0
-    $maxCrashParallel = 4
+    $runnerParallelJobs = 1
+    if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
+        [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
+    }
+    $maxCrashParallel = if ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount)) { 2 } else { 4 }
     try {
         while ($nextScenarioIndex -lt $scenarios.Count -or $activeHandles.Count -gt 0) {
             while ($nextScenarioIndex -lt $scenarios.Count -and $activeHandles.Count -lt $maxCrashParallel) {

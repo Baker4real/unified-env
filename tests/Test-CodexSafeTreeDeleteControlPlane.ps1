@@ -789,7 +789,13 @@ function Initialize-FencedFixture {
     }
 }
 
-if ($Slice -ceq 'All') {
+$runnerParallelJobs = 1
+if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
+    [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
+}
+$useParallelSlices = -not ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount))
+
+if ($Slice -ceq 'All' -and $useParallelSlices) {
     $sliceOrder = @('Core', 'ProducerFencing', 'Retry', 'Reclaim')
     $active = [Collections.Generic.List[object]]::new()
     $outputs = @{}
@@ -850,12 +856,13 @@ if ($Slice -ceq 'All') {
 }
 
 try {
+    $runAllInProcess = ($Slice -ceq 'All')
     if ($Slice -ceq 'Reclaim') {
         Invoke-ReclaimScenarios
         return
     }
 
-    if ($Slice -ceq 'Core') {
+    if ($runAllInProcess -or $Slice -ceq 'Core') {
 
     [void][IO.Directory]::CreateDirectory($targetPath)
     [void][IO.Directory]::CreateDirectory($evidenceRoot)
@@ -1976,18 +1983,20 @@ try {
         }
     Assert-True ($manualBatchError -match 'producer fence') 'manual-only BatchPurge 必须给出稳定拒绝原因'
     Assert-True ([IO.Directory]::Exists($manualBatchTarget)) 'manual-only BatchPurge 拒绝必须零写入'
+    if ($Slice -ceq 'Core') {
         [pscustomobject][ordered]@{
             ok = $true
             suite = 'CodexSafeTreeDeleteCore'
         }
         return
     }
+    }
 
     $fencedFixture = Initialize-FencedFixture
     $fencedPolicyPath = $fencedFixture.PolicyPath
     $fencedEvidenceRoot = $fencedFixture.EvidenceRoot
 
-    if ($Slice -ceq 'ProducerFencing') {
+    if ($runAllInProcess -or $Slice -ceq 'ProducerFencing') {
 
     $v1BatchTarget = Join-Path $fixtureRoot 'batch-v1-candidate'
     [void][IO.Directory]::CreateDirectory($v1BatchTarget)
@@ -2553,7 +2562,7 @@ try {
     }
     }
 
-    if ($Slice -ceq 'Retry') {
+    if ($runAllInProcess -or $Slice -ceq 'Retry') {
 
     foreach ($restoreCrashScenario in @(
             'after-intent',
