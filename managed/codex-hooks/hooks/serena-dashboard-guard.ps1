@@ -18,7 +18,7 @@ function Set-SerenaPolicy {
         $tomlBefore=Get-CodexHookSha256 $tomlPath;$tomlText=[IO.File]::ReadAllText($tomlPath)
         $sections=[ordered]@{
             'mcp_servers.serena'=[ordered]@{type='"stdio"';command='"D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe"';args=[ordered]@{value='[ "-NoLogo", "-NoProfile", "-NonInteractive", "-File", "D:\\Codex\\.codex\\scripts\\start-serena-mcp.ps1", "start-mcp-server", "--context=D:\\agents\\tooling\\serena\\contexts\\codex-file-tools.yml", "--project-from-cwd", "--enable-web-dashboard=true", "--open-web-dashboard=false" ]';kind='array'}}
-            'mcp_servers.serena.env'=[ordered]@{UV_TOOL_DIR='"D:\\Codex\\tools\\uv\\tools"';UV_TOOL_BIN_DIR='"D:\\Codex\\tools\\uv\\bin"';UV_PYTHON='"D:\\Dev\\runtimes\\python\\3.14\\python.exe"';PYTHON314_HOME='"D:\\Codex\\tools\\python314-official"';PYTHON314_EXE='"D:\\Dev\\runtimes\\python\\3.14\\python.exe"'}
+            'mcp_servers.serena.env'=[ordered]@{UV_TOOL_DIR='"D:\\Dev\\tools\\uv\\tools"';UV_TOOL_BIN_DIR='"D:\\Dev\\tools\\uv\\bin"';UV_PYTHON='"D:\\Dev\\runtimes\\python\\3.14\\python.exe"';PYTHON314_HOME='"D:\\Dev\\runtimes\\python\\3.14"';PYTHON314_EXE='"D:\\Dev\\runtimes\\python\\3.14\\python.exe"'}
         }
         $tomlAfter=Update-CodexTomlPolicyText -Text $tomlText -Sections $sections
         $yamlBefore=Get-CodexHookSha256 $yamlPath;$yamlText=[IO.File]::ReadAllText($yamlPath)

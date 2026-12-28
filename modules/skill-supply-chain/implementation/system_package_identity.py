@@ -26,8 +26,9 @@ def _sha256(path: Path) -> str:
 
 def _powershell() -> str:
     candidates = (
-        Path(r"D:\Codex\tools\powershell\7\pwsh.exe"),
+        Path(r"D:\Dev\runtimes\PowerShell\current\pwsh.exe"),
         Path(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        Path(r"D:\Codex\tools\powershell\7\pwsh.exe"),
     )
     for candidate in candidates:
         if candidate.is_file():
