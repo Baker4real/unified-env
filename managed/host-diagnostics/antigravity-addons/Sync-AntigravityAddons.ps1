@@ -19,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $ToolsDir = $PSScriptRoot
-$NodeExe = if (Test-Path -LiteralPath 'D:\Codex\tools\bin\node.exe' -PathType Leaf) { 'D:\Codex\tools\bin\node.exe' } else { 'node' }
+$NodeExe = if (Test-Path -LiteralPath 'D:\Dev\bin\node.exe' -PathType Leaf) { 'D:\Dev\bin\node.exe' } else { 'node' }
 $Reconciler = Join-Path $ToolsDir 'reconcile-addons.mjs'
 if ([string]::IsNullOrWhiteSpace($StateDir)) {
     $StateDir = Join-Path $ToolsDir 'state'

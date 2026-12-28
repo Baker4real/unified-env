@@ -15,10 +15,10 @@ function compareVersionParts(a, b) {
 }
 
 function resolvePwshPath() {
-  const current = 'D:\\Codex\\tools\\PowerShell\\current\\pwsh.exe';
+  const current = 'D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe';
   if (fs.existsSync(current)) return current;
 
-  const root = 'D:\\Codex\\tools\\PowerShell';
+  const root = 'D:\\Dev\\runtimes\\PowerShell';
   let bestPath = '';
   let bestParts = [];
   if (fs.existsSync(root)) {
@@ -40,7 +40,7 @@ function resolvePwshPath() {
   return 'pwsh.exe';
 }
 
-const syncScript = 'D:\\Codex\\tools\\antigravity-addons\\Sync-AntigravityAddons.ps1';
+const syncScript = 'D:\\agents\\hosts\\antigravity\\addons\\Sync-AntigravityAddons.ps1';
 const extraArgs = process.argv.slice(2).some((a) => a.toLowerCase() === '--relaunch')
   ? ['-RelaunchAfterUpdate']
   : [];

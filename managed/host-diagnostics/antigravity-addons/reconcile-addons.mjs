@@ -373,6 +373,19 @@ const VENDOR_REDIRECT = legacyLanguageRedirect([LEGACY_HTTPS_URL]);
 const LEGACY_HTTP_REDIRECT = legacyLanguageRedirect([LEGACY_HTTPS_URL, LEGACY_HTTP_URL]);
 const MANAGED_REDIRECT = languageRedirect(LANGUAGE_URLS);
 
+// Inspect the Windows branch used by the protocol handler, not just the current disk layout.
+// Never open an arbitrary path supplied by an archive or its build record.
+function languageStateIssue(scheme, dir, layer) {
+  const bindings = [...scheme.matchAll(/^\s*if \(process\.platform === 'win32'\) return path\.join\(("(?:[^"\\]|\\.)*"), 'auto-learned-translations\.json'\);\s*$/gm)];
+  if (bindings.length !== 1) return 'Localized UI state directory binding missing or ambiguous';
+  const expected = toPosix(dir);
+  const matches = (a, b) => typeof a === 'string' && (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!matches(bindings[0][1], JSON.stringify(expected)) || (layer && !matches(layer.stateDir, expected))) {
+    return 'Localized UI state directory mismatch between archive, build record and current root';
+  }
+  return null;
+}
+
 function languageLoaderIssue(scheme, constants, allowLegacy = false, { requiresQuery = false } = {}) {
   const source = `\n${scheme}\n`;
   const isManaged = source.includes(`\n${MANAGED_REDIRECT}\n`);
@@ -669,7 +682,7 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
     const versionStateDir = toPosix(path.join(stateRoot, `language-${hostVersion}`));
     let patchedScheme = replaceUniqueAnchor(patchCustomSchemeSource(origCustomScheme), VENDOR_REDIRECT, MANAGED_REDIRECT, 'desktop-zhcn onBeforeRequest');
 
-    const defaultStateLiteral = '"D:/Codex/tools/antigravity-addons/state/language"';
+    const defaultStateLiteral = '"D:/agents/hosts/antigravity/addons/state/language"';
     if (countOccurrences(patchedScheme, defaultStateLiteral) !== 1) {
       throw new Error('Unexpected state directory literal count in patched customScheme.js');
     }
@@ -686,7 +699,8 @@ async function applyLanguageLayer({ appAsarPath, hostVersion, origCustomScheme, 
       patchedScheme = patchedScheme.replace(willQuitAnchor, () => willQuitGuarded);
     }
 
-    const issue = languageLoaderIssue(patchedScheme, constants, false, { requiresQuery: embeddedMeta.requiresQuery });
+    const issue = languageLoaderIssue(patchedScheme, constants, false, { requiresQuery: embeddedMeta.requiresQuery })
+      || languageStateIssue(patchedScheme, versionStateDir);
     if (issue) throw new Error(issue);
     if (!patchedScheme.includes('onlineTranslate: false, titleWriteBack: false')) {
       throw new Error('Patched customScheme.js missing offline defaults');
@@ -2253,7 +2267,7 @@ async function applyContextViewerLayer({ hostVersion, origUtils, origPreload, st
     throw new Error('Main-world decorator bootstrap missing');
   }
 
-  // Build 21 overlay files purely from D:\Codex\tools\antigravity-addons\context-viewer-v0.8.8
+  // Build 21 overlay files purely from D:\agents\hosts\antigravity\addons\context-viewer-v0.8.8
   const contextStateWin = path.win32.normalize(path.join(stateRoot, 'context'));
   const oldStateLine = "  const dir = path.join(base, 'AntigravityContextMeter');";
   const newStateLine = `  const dir = process.platform === 'win32' ? ${JSON.stringify(contextStateWin)} : path.join(base, 'AntigravityContextMeter');`;
@@ -2752,6 +2766,33 @@ function parseArgs(argv) {
 // Main commands
 // ---------------------------------------------------------------------------
 
+// Missing components can be recreated. Never follow a link or junction to read or repair a bundle.
+async function ordinaryFilePath(file) {
+  const nodes = [path.resolve(file)];
+  while (path.dirname(nodes[0]) !== nodes[0]) nodes.unshift(path.dirname(nodes[0]));
+  for (const node of nodes) {
+    try {
+      const stat = await fsp.lstat(node);
+      if (node === nodes.at(-1) ? !stat.isFile() : !stat.isDirectory()) return false;
+    } catch (error) {
+      return error.code === 'ENOENT';
+    }
+  }
+  return true;
+}
+
+async function pendingMatches(pending, stateRoot, version, langUiPath) {
+  const buffer = await fsp.readFile(path.join(stateRoot, 'pending-app.asar')).catch(() => null);
+  if (!buffer || pending.version !== version || sha256(buffer) !== pending.combinedSha256) return false;
+  const { header, body } = unpackAsar(buffer);
+  const entry = walkAsar(header).get('dist/customScheme.js');
+  const scheme = entry && !entry.unpacked ? getAsarMember(body, entry).toString('utf8') : '';
+  const layer = pending.layers?.language;
+  if (layer?.status !== 'applied') return !scheme.includes('agy-zhcn://bundle/main.js');
+  return !languageStateIssue(scheme, path.dirname(langUiPath), layer) &&
+    typeof layer.uiSha256 === 'string' && (await sha256File(langUiPath).catch(() => null)) === layer.uiSha256;
+}
+
 async function inspectLive(opts) {
   const reconcilerSha256 = await sha256File(RECONCILER_FILE);
   const appAsarPath = path.join(opts.appDir, 'resources/app.asar');
@@ -2768,10 +2809,12 @@ async function inspectLive(opts) {
   const pendingAsarExists = fs.existsSync(path.join(opts.stateRoot, 'pending-app.asar'));
 
   const langUiPath = path.join(opts.stateRoot, `language-${pkg.version}`, 'agy_zhcn_ui_main.js');
-  const langUiExists = fs.existsSync(langUiPath);
+  const safeUiPath = /^\d+\.\d+\.\d+$/.test(pkg.version) && await ordinaryFilePath(langUiPath);
+  const langUiExists = safeUiPath && fs.existsSync(langUiPath);
 
   let state = 'needs-reconcile';
   let languageIssue;
+  let repairLanguage = false;
   const pendingTargetSha = pending ? (pending.replaceTargetSha256 || pending.officialSha256) : null;
   const activeMatchesAsar = Boolean(active && active.combinedSha256 === currentAsarSha);
   const activeMatchesLive = Boolean(activeMatchesAsar && active.languageServerSha256 === lsSha);
@@ -2786,15 +2829,14 @@ async function inspectLive(opts) {
     pendingAsarExists &&
     pendingTargetSha === currentAsarSha &&
     pending.languageServerSha256 === lsSha &&
-    pending.reconcilerSha256 === reconcilerSha256
+    pending.reconcilerSha256 === reconcilerSha256 &&
+    safeUiPath && await pendingMatches(pending, opts.stateRoot, pkg.version, langUiPath)
   ) {
     state = 'pending-ready';
   } else if (activeMatchesLive || activeMatchesLsChanged) {
     if (entries.has('dist/customScheme.js') || entries.has('dist/constants.js')) {
       if (!markers.includes('desktop-zhcn') || active.layers?.language?.status === 'skipped') {
         languageIssue = active.layers?.language?.reason || 'Desktop-zhcn loader missing';
-      } else if (!langUiExists) {
-        languageIssue = 'Localized UI bundle missing';
       } else {
         const scheme = getAsarMember(body, entries.get('dist/customScheme.js')).toString('utf8');
         const constants = entries.get('dist/constants.js');
@@ -2803,14 +2845,19 @@ async function inspectLive(opts) {
           : false;
         languageIssue = languageLoaderIssue(scheme,
           constants && !constants.unpacked ? getAsarMember(body, constants).toString('utf8') : null, true, { requiresQuery });
-        const expected = active.layers?.language?.uiSha256;
-        if (!languageIssue && active.layers?.language?.status === 'applied') {
-          const actual = await sha256File(langUiPath).catch(() => null);
-          if (!actual || actual !== expected) {
+        const layer = active.layers?.language;
+        if (!languageIssue && layer?.status === 'applied') {
+          languageIssue = !safeUiPath ? 'Unsafe localized UI state directory or file' : languageStateIssue(scheme, path.dirname(langUiPath), layer);
+          if (!languageIssue && !langUiExists) languageIssue = 'Localized UI bundle missing';
+          if (!languageIssue && (await sha256File(langUiPath).catch(() => null)) !== layer.uiSha256) {
             languageIssue = 'Localized UI bundle SHA-256 unavailable or mismatched';
-          } else if (active.layers?.language?.hasZhCnCatalog === true && active.layers?.language?.nativeI18n !== true) {
+          }
+          repairLanguage = Boolean(languageIssue);
+          if (!languageIssue && layer.hasZhCnCatalog === true && layer.nativeI18n !== true) {
             languageIssue = 'Native zh-CN i18n catalog is present but native i18n bootstrap anchor did not match';
           }
+        } else if (!languageIssue && !langUiExists) {
+          languageIssue = 'Localized UI bundle missing';
         }
       }
     }
@@ -2833,7 +2880,9 @@ async function inspectLive(opts) {
     markers,
     skippedLayers,
     langUiExists,
+    safeUiPath,
     languageIssue,
+    repairLanguage,
     activeBuild: active,
     pendingApply: pending && pendingAsarExists ? pending : null,
     asarBuf,
@@ -2911,6 +2960,10 @@ async function verifyLanguageServerEmbeddedUiUnchanged(info, stateRoot) {
 
 async function cmdReconcile(opts) {
   const info = await inspectLive(opts);
+  // A moved loader is still a tracked patch. Never overlay it a second time or merely
+  // refresh the server hash: rebuild only against its exact, unmodified original.
+  const repair = info.repairLanguage && opts.apply && !opts.dryRun && !opts.stageOnly && !opts.fromBackup;
+  if (repair) opts = { ...opts, fromBackup: true };
   if (!opts.fromBackup) {
     if (info.state === 'up-to-date' || info.state === 'language-degraded') {
       return { status: info.state, version: info.version, combinedSha256: info.currentAsarSha, markers: info.markers, languageIssue: info.languageIssue };
@@ -2987,11 +3040,20 @@ async function cmdReconcile(opts) {
   let backupPath = path.join(opts.backupDir, `app.asar.${info.version}.original`);
 
   if (opts.fromBackup) {
+    if (repair && (!info.safeUiPath || !await ordinaryFilePath(path.join(opts.stateRoot, 'context/modules.json')) ||
+        !await ordinaryFilePath(backupPath) || info.activeBuild.version !== info.version ||
+        !Array.isArray(info.activeBuild.appliedLayers) || !info.activeBuild.appliedLayers.includes('language') ||
+        !(await fsp.lstat(backupPath).catch(() => null))?.isFile())) {
+      return { status: 'refused-language-repair', reason: 'Unsafe path, missing tracked build or missing official backup' };
+    }
     if (!fs.existsSync(backupPath)) {
       throw new Error(`Official backup not found for --from-backup: ${backupPath}`);
     }
     sourceBuf = await fsp.readFile(backupPath);
     officialSha = sha256(sourceBuf);
+    if (repair && officialSha !== info.activeBuild.officialSha256) {
+      return { status: 'refused-language-repair', reason: 'Official backup SHA-256 mismatch' };
+    }
     const unpacked = unpackAsar(sourceBuf);
     sourceHeader = unpacked.header;
     sourceBody = unpacked.body;
@@ -3007,13 +3069,13 @@ async function cmdReconcile(opts) {
   const workDir = path.join(stageDir, '.work');
   await fsp.mkdir(workDir, { recursive: true });
   try {
-    return await executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntries, officialSha, backupPath, stageDir, workDir });
+    return await executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntries, officialSha, backupPath, stageDir, workDir, repair });
   } finally {
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntries, officialSha, backupPath, stageDir, workDir }) {
+async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntries, officialSha, backupPath, stageDir, workDir, repair }) {
 
   // Immutable official backup (never overwrite existing version backup)
   if (!opts.dryRun && !opts.fromBackup) {
@@ -3175,6 +3237,19 @@ async function executeReconcile({ opts, info, sourceBuf, sourceBody, sourceEntri
 
   const appliedLayers = Object.entries(layers).filter(([, v]) => v.status === 'applied').map(([k]) => k);
   const skippedLayers = Object.entries(layers).filter(([, v]) => v.status !== 'applied').map(([k, v]) => ({ layer: k, reason: v.reason }));
+
+  if (repair) {
+    const previous = info.activeBuild.layers.language;
+    const current = layers.language;
+    if (info.activeBuild.appliedLayers.some(name => !appliedLayers.includes(name)) ||
+        !current.uiSha256 || current.uiSha256 !== previous.uiSha256 ||
+        !current.embeddedUiSha256 || current.embeddedUiSha256 !== previous.embeddedUiSha256 ||
+        (previous.nativeI18n && !current.nativeI18n) ||
+        await sha256File(info.appAsarPath) !== info.currentAsarSha ||
+        await sha256File(path.join(opts.appDir, 'resources/bin/language_server.exe')) !== info.languageServerSha256) {
+      return { status: 'refused-language-repair', reason: 'Host, UI fingerprint or previously applied layers changed' };
+    }
+  }
 
   if (appliedLayers.length === 0) {
     const abortReceipt = {

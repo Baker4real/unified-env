@@ -14,7 +14,7 @@ param(
     [string]$Mode = 'Check',
     [string]$AddonsSourceRoot = $PSScriptRoot,
     [string]$LauncherSourcePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'antigravity\LaunchAntigravity.cs'),
-    [string]$ToolsTargetRoot = 'D:\Codex\tools\antigravity-addons',
+    [string]$ToolsTargetRoot = 'D:\agents\hosts\antigravity\addons',
     [string]$LauncherTargetRoot = 'D:\Apps\Google.Antigravity.Local',
     [string]$EvidenceRoot = 'D:\agents\run-evidence\antigravity-addons'
 )

@@ -71,7 +71,13 @@ internal static class TestLauncher
         Expect(environment["ALL_PROXY"], null, "system proxy off clears inherited fallback proxy");
         Expect(environment["NO_PROXY"], "localhost", "loopback bypass survives all switches");
 
-        TestPreLaunchReconcile();
+        try { TestPreLaunchReconcile(); }
+        catch (InvalidOperationException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            Environment.ExitCode = 1;
+            return;
+        }
         Console.WriteLine("Antigravity launcher fixture passed.");
     }
 
@@ -183,6 +189,41 @@ internal static class TestLauncher
             Expect(r1.ToString(), LaunchAntigravity.ReconcileOutcome.FastPathUpToDate.ToString(), "fast-path matches active-build.json");
             Expect(coldCalls.ToString(), "0", "fast-path must not invoke cold reconciler");
 
+            // Moving the state tree preserves all three hashes, but not the path baked into the loader.
+            var languageDir = Path.Combine(stateDir, "language-2.43.1");
+            Directory.CreateDirectory(languageDir);
+            var uiPath = Path.Combine(languageDir, "agy_zhcn_ui_main.js");
+            File.WriteAllText(uiPath, "localized bundle", Encoding.UTF8);
+            var uiSha = LaunchAntigravity.ComputeSha256Hex(uiPath);
+            Func<string, string, string> localized = (json, dir) => json.TrimEnd('}') +
+                ",\"version\":\"2.43.1\",\"appliedLayers\":[\"language\"],\"layers\":{\"language\":{" +
+                "\"status\":\"applied\",\"version\":\"3.0.8\",\"stateDir\":\"" + dir.Replace('\\', '/') +
+                "\",\"titleHooks\":{\"selector\":true},\"uiSha256\":\"" + uiSha + "\"}}}";
+            var activePath = Path.Combine(stateDir, "active-build.json");
+            var retiredDir = Path.Combine(tmpRoot, "retired", "language-2.43.1");
+            var current = localized(activeJson, languageDir);
+            int repairs = 0;
+            Func<bool, LaunchAntigravity.ReconcileOutcome> check = running => LaunchAntigravity.ReconcileAddonsBeforeLaunch(
+                asarPath, stateDir, fakeSync, fakePwsh, () => running, (p, s) => { repairs++; return 0; });
+            File.WriteAllText(activePath, localized(activeJson, retiredDir));
+            Expect(check(false).ToString(), "InvokedColdReconciler", "relocated state invalidates fast path despite matching bytes");
+            Expect(check(true).ToString(), "SkippedDesktopRunning", "relocated active build must not mutate a running desktop");
+            File.WriteAllText(activePath, current);
+            Expect(check(false).ToString(), "FastPathUpToDate", "correctly located language layer stays on fast path");
+            File.WriteAllText(uiPath, "damaged bundle", Encoding.UTF8);
+            Expect(check(false).ToString(), "InvokedColdReconciler", "damaged localized bundle");
+            File.Delete(uiPath);
+            Expect(check(false).ToString(), "InvokedColdReconciler", "missing localized bundle");
+            File.WriteAllText(uiPath, "localized bundle", Encoding.UTF8);
+            File.WriteAllText(activePath, current.Replace("\"stateDir\":", "\"stateDir\":\"ambiguous\",\"stateDir\":"));
+            Expect(check(false).ToString(), "InvokedColdReconciler", "duplicate language directory is ambiguous");
+            File.WriteAllText(activePath, current.Replace("2.43.1\",\"appliedLayers", "2.43.0\",\"appliedLayers"));
+            Expect(check(false).ToString(), "InvokedColdReconciler", "directory must match the host version");
+            File.WriteAllText(activePath, activeJson.TrimEnd('}') + ",\"layers\":{\"language\":{\"status\":\"skipped\"}}}");
+            Expect(check(false).ToString(), "FastPathUpToDate", "no bundle required for skipped language layer");
+            Expect(repairs.ToString(), "5", "one repair per invalid active build");
+            File.WriteAllText(activePath, activeJson);
+
             // 2. Cold reconciler invoked when app.asar changes (official update) and desktop is not running
             File.WriteAllText(asarPath, "official-asar-v2", Encoding.UTF8);
             var officialV2Sha = LaunchAntigravity.ComputeSha256Hex(asarPath);
@@ -225,6 +266,25 @@ internal static class TestLauncher
             var r6 = LaunchAntigravity.ReconcileAddonsBeforeLaunch(
                 asarPath, stateDir, fakeSync, fakePwsh, () => false, (p, s) => { coldCalls++; return 0; });
             Expect(r6.ToString(), LaunchAntigravity.ReconcileOutcome.FastPathUpToDate.ToString(), "promoted active-build enables fast-path");
+
+            // A pending build for the current ASAR must not displace a working build with an unavailable UI.
+            File.WriteAllText(pendingAsarPath, "localized-asar-v2", Encoding.UTF8);
+            var localizedSha = LaunchAntigravity.ComputeSha256Hex(pendingAsarPath);
+            var pendingJson = "{\"replaceTargetSha256\":\"" + combinedV2Sha + "\",\"combinedSha256\":\"" + localizedSha +
+                "\",\"languageServerSha256\":\"" + lsSha + "\"}";
+            File.WriteAllText(pendingMetaPath, localized(pendingJson, retiredDir));
+            Expect(check(true).ToString(), "SkippedDesktopRunning", "running desktop keeps pending state untouched");
+            Expect(check(false).ToString(), "InvokedColdReconciler", "stale pending path must not be promoted");
+            File.WriteAllText(pendingMetaPath, localized(pendingJson, languageDir));
+            File.WriteAllText(uiPath, "damaged bundle", Encoding.UTF8);
+            Expect(check(false).ToString(), "InvokedColdReconciler", "corrupt pending UI must not be promoted");
+            Expect(LaunchAntigravity.ComputeSha256Hex(asarPath), combinedV2Sha, "failed promotion preserves active ASAR");
+            Expect(File.ReadAllText(activePath), goodPendingJson, "failed promotion preserves active metadata");
+            File.WriteAllText(uiPath, "localized bundle", Encoding.UTF8);
+            Expect(check(false).ToString(), "AppliedPending", "valid localized pending build is promoted");
+            Expect(LaunchAntigravity.ComputeSha256Hex(asarPath), localizedSha, "valid localized bytes installed");
+            Expect(check(false).ToString(), "FastPathUpToDate", "promoted localized build is reusable");
+            Expect(repairs.ToString(), "7", "only invalid offline builds request repair");
 
             // 7. Production RunHiddenReconciler path (no delegate stand-in; exercises real pwsh.exe + ProcessStartInfo args)
             var realPwsh = ResolveRealPwsh();
@@ -292,9 +352,6 @@ internal static class TestLauncher
 
     private static string ResolveRealPwsh()
     {
-        var preferred = @"D:\Codex\tools\PowerShell\7.7.0\pwsh.exe";
-        if (File.Exists(preferred))
-            return preferred;
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var entry in pathEnv.Split(Path.PathSeparator))
         {

@@ -15,8 +15,8 @@ Each layer runs independent syntax (`node --check` + `vm.Script`) and offline be
 ## Automatic Triggers
 
 - **Pre-launch fast-path (`D:\Apps\Google.Antigravity.Local\LaunchAntigravity.exe`)**:
-  - Normal launches: compares `app.asar` SHA-256 against `state\active-build.json` (~12 ms) and launches immediately.
-  - Pre-staged update: swaps verified `state\pending-app.asar` into `resources\app.asar` in < 50 ms before launch.
+  - Normal launches: checks the installed archive and recorded language server hashes. An applied language layer also requires the current `state\language-<host version>` directory and the recorded UI hash. The launcher derives the file path locally, not from the receipt.
+  - Pre-staged update: checks the target and candidate hashes and the same language requirements before swapping `state\pending-app.asar` into `resources\app.asar`. An invalid language path or bundle goes to cold reconciliation, not promotion.
   - Cold update (no pre-staged build, no desktop window running): runs `Sync-AntigravityAddons.ps1 -Mode Apply -Quiet` before launch.
   - Strictly fail-open: any error is ignored so Antigravity always starts.
 - **Post-quit hook (`state\post-quit-hook.json` -> `post-quit-reconcile.mjs`)**:
@@ -32,16 +32,16 @@ Each layer runs independent syntax (`node --check` + `vm.Script`) and offline be
 & 'D:\agents\projects\统一环境\managed\host-diagnostics\antigravity-addons\Deploy-AntigravityAddons.ps1' -Mode Apply
 
 # Check current state, official backup, and shortcut targets
-& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Status
+& 'D:\agents\hosts\antigravity\addons\Sync-AntigravityAddons.ps1' -Mode Status
 
 # Reconcile immediately (or pre-stage if Antigravity is running)
-& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Apply
+& 'D:\agents\hosts\antigravity\addons\Sync-AntigravityAddons.ps1' -Mode Apply
 
 # Rebuild cleanly from immutable official backup (e.g., after upgrading a local addon)
-& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Rebuild -StageOnly
+& 'D:\agents\hosts\antigravity\addons\Sync-AntigravityAddons.ps1' -Mode Rebuild -StageOnly
 
 # Roll back to the immutable official app.asar.<version>.original (close Antigravity first)
-& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Rollback
+& 'D:\agents\hosts\antigravity\addons\Sync-AntigravityAddons.ps1' -Mode Rollback
 
 # 在仓库根目录运行 CI 回归，包括合成跨版本更新与登记诊断
 node managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs
@@ -49,16 +49,24 @@ node managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs
 # 在仓库根目录运行官方 2.34.0 载荷离线演练
 node managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs --e2e
 
-# Inspect arbitrary Electron app.asar members (canonical host tool, no ad-hoc unpacker)
-python -B -I 'D:\Codex\tools\asar-extract\asar_extract.py' grep 'D:\Apps\Google.Antigravity\resources\app.asar' 'listWslDistros' --paths '^dist/'
+# 在仓库根目录检查现役归档，不解包、不启动客户端
+python -B -I ./managed/host-diagnostics/asar_extract.py grep 'D:\Apps\Google.Antigravity\resources\app.asar' 'auto-learned-translations|agy_zhcn_ui_main' --paths '^dist/customScheme\.js$'
 ```
+
+## 迁移后黑屏只剩顶栏
+
+先在本轮启动日志中找 `ENOENT` 和 `agy_zhcn_ui_main.js`，再运行上面的 `Status` 和归档检索。顶栏独立加载，`langUiExists=true` 只代表新目录里有文件。检查 `agy-zhcn://bundle/main.js` 处理器从哪个目录读取脚本：Windows 默认目录、构建记录 `layers.language.stateDir` 和当前 `state\language-<宿主版本>` 应一致。若设置了 `AGY_ZHCN_STATE_DIR`，先核对实际进程的覆盖值；磁盘检查只验证打包时的默认路径。
+
+已应用的受管语言层若路径不符、脚本缺失或指纹不符，`Status` 报 `language-degraded`；语言服务器也变化时读 `language-server-changed` 中的 `languageIssue`。冷启动 `Apply` 只从哈希匹配的同版官方原件重建，并要求原有插件层、内嵌界面和汉化脚本指纹保持一致。遇到重定向目录或校验失败，查看 `refused-language-repair` 的 `reason`，不要改写记录或把旧目录接回去。
+
+迁移还要核对 `state\post-quit-hook.json` 的 `nodePath` 和 `daemonScript`、归档中的退出接力与 `state\context` 账本位置。手动恢复前先备份现役归档与状态，按下节流程分开验证待生效包和现役包。重开后确认主区域能显示内容，且新日志不再报同一文件缺失。
 
 ## 更新后中文界面变回英文
 
 先判断磁盘上的汉化包，再核对当前窗口。两项检查都不会启动或重启客户端。在仓库根目录运行：
 
 ```powershell
-& 'D:\Codex\tools\antigravity-addons\Sync-AntigravityAddons.ps1' -Mode Status
+& 'D:\agents\hosts\antigravity\addons\Sync-AntigravityAddons.ps1' -Mode Status
 pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCustomizationStatus.ps1 -LanguageOnly -WaitSeconds 5
 ```
 
@@ -66,7 +74,7 @@ pwsh -NoProfile -File ./managed/host-diagnostics/antigravity/Get-AntigravityCust
 - `up-to-date` 表示磁盘检查通过，`pending-ready` 表示有包待生效。两者都不能证明窗口已显示中文。只有窗口检查返回 `status=verified`、`language=zh-CN` 才通过。`en` 或 `mixed` 表示读到英文或混合控件；`unknown` 时查看 `reason`，先确认已打开唯一主窗口并展开侧栏。不要为验证自动关闭用户窗口。
 - Antigravity 2.39 的 `WINDOW_ORIGIN` 是 HTTPS，2.40 改为 HTTP；2.41.1 将前端文案迁至内嵌 `i18n/<locale>.json`（由 `enable-i18n` 门控，`main.js` 不再含 `"Automations"` 静态字面量），且 `index.html` 改为 `<script src="/main.js?v=<hash>">`。对账器在 vendor `runtime-bundle.mjs` 未命中时回退到受管 ZIP 校验提取（核验 `main.js` 唯一性、CRC32、`chrome.i18n.getMessage(` 标记与同包 `i18n/zh-CN.json`），同步启用原生 `zh-CN` i18n（兼容 2.41.1、2.42.0 含 `storageService` 以及 2.43.0 `enabled` 变量 + `autoSwitchMode` 尾参形态，并拦截运行期 `setEnabled(false)` 防止实验开关回退英文；记录于 `layers.language.hasZhCnCatalog` / `layers.language.nativeI18n`；若官方包存在 `i18n/zh-CN.json` 但原生 i18n 入口失配，`status` 会立即报 `language-degraded` 而非静默报告 `up-to-date`）并保留 `desktop-zhcn` 覆盖层与标题翻译，同时在 `dist/customScheme.js` 仅对 `127.0.0.1` 的 HTTP/HTTPS `/main.js*` 注册重定向并在回调内精确校验 `pathname === '/main.js'`。若将来入口或地址改变，先核对官方 `dist/constants.js`、`dist/customScheme.js` 与内嵌 `index.html` 的实际注册，再扩展测试。不要扩大到任意主机或全部脚本。
 
-恢复前确认 `updateTarget.ready`、同版本官方备份及哈希，保留现有组合包与状态。普通 `Apply` 保留已跟踪的降级包，避免在旧补丁上重复叠加。经授权部署修复后，运行上方 `Rebuild -StageOnly`，检查 `appliedLayers` 和 `skippedLayers`，确认其他层不丢失。用户保存工作并正常退出后从原快捷方式启动，再复查磁盘和窗口。只有在接受撤下全部叠加层时才使用 `Rollback`。
+恢复前确认 `updateTarget.ready`、同版本官方备份及哈希，保留现有组合包与状态。除上节的资源路径或脚本修复外，普通 `Apply` 不会在已跟踪的降级包上重复叠加。经授权部署修复后，运行上方 `Rebuild -StageOnly`，检查 `appliedLayers` 和 `skippedLayers`，确认其他层不丢失。用户保存工作并正常退出后从原快捷方式启动，再复查磁盘和窗口。只有在接受撤下全部叠加层时才使用 `Rollback`。
 
 ## 菜单是中文，会话标题仍是英文
 
@@ -93,5 +101,5 @@ node ./managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs --c
 ## Paths & State
 
 - Immutable official backups: `D:\Apps\Google.Antigravity.Local\app.asar.<version>.original`
-- Active / pending metadata & per-version UI bundles: `D:\Codex\tools\antigravity-addons\state\`
+- Active / pending metadata & per-version UI bundles: `D:\agents\hosts\antigravity\addons\state\`
 - Audit receipts (`result.json` per sync run): `D:\agents\run-evidence\antigravity-addons\sync-*`

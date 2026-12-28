@@ -41,7 +41,7 @@ const OFFICIAL_LS = path.join(OFFICIAL_DIR, 'd-runtime-stage/program/resources/b
 const EXPECTED_OFFICIAL_SHA = '8934adef0622c9271c92eea950a71848764a66f7b10023ccbd82e54b959adb0e';
 const EXPECTED_LS_SHA = 'cc94d648c39a67c293d0fdc8befc51e953d1a8f55617bf49fff69885ba475db9';
 const LAUNCHER_TEST = path.join(SCRIPT_DIR, '../antigravity/Test-AntigravityLauncher.ps1');
-const VENDOR_ROOT = 'D:/Codex/tools/antigravity-addons';
+const VENDOR_ROOT = 'D:/agents/hosts/antigravity/addons';
 const ALL_LAYERS = ['contextViewer', 'language', 'pulse', 'updater', 'wsl'];
 const ALL_MARKERS = ['context-viewer-preload', 'context-viewer-utils', 'desktop-zhcn', 'pulse', 'taskbar-aumid', 'updater-relaunch', 'wsl'];
 
@@ -1459,7 +1459,13 @@ async function verifyLanguageLoader(tmpRoot, syntheticWslJs) {
   const setUi = source => fsp.writeFile(path.join(lib, 'localize-progress.mjs'),
     `export const createLocalizedBundleWithProgress = () => ({ buffer: Buffer.from(${JSON.stringify(source)}) });`);
   const vendorPatch = `
-    const state = "D:/Codex/tools/antigravity-addons/state/language";
+    electron_1.protocol.handle('agy-zhcn', async (request) => {
+        const getAutoDictPath = () => {
+            if (process.platform === 'win32') return path.join("D:/agents/hosts/antigravity/addons/state/language", 'auto-learned-translations.json');
+        };
+        const bundlePath = path.join(path.dirname(getAutoDictPath()), 'agy_zhcn_ui_main.js');
+        return fsPromises.readFile(bundlePath);
+    });
     const defaults = { onlineTranslate: false, titleWriteBack: false };
 ${oldScheme}
 `;
@@ -1580,6 +1586,92 @@ ${oldScheme}
   assert.ok(!v241Status.skippedLayers.some((entry) => entry.layer === 'language' || entry.layer === 'wsl'));
   const v241Ui = await fsp.readFile(path.join(v241.stateRoot, 'language-2.41.1/agy_zhcn_ui_main.js'), 'utf8');
   verifyNativeI18nInBundle(v241Ui, true);
+  // Move the complete state, not the archive. The bundle hash still matches at its new location.
+  const movedRoot = path.join(v241.base, 'moved state');
+  const movedCli = (...args) => runCli([...args, ...v241.commonArgs, '--state-root', movedRoot], v241Cli);
+  const serve = async () => {
+    const scheme = unpackAsarMember(await fsp.readFile(v241.asarPath), 'dist/customScheme.js').toString('utf8');
+    let handler;
+    let redirect;
+    const protocol = { handle(name, cb) { assert.equal(name, 'agy-zhcn'); handler = cb; } };
+    const webRequest = { onBeforeRequest(filter, cb) { redirect = cb; } };
+    vm.runInNewContext(scheme, { URL, path, process: { platform: 'win32' }, fsPromises: { readFile: fsp.readFile },
+      electron_1: { protocol, session: { defaultSession: { webRequest } } } });
+    let url;
+    redirect({ url: 'http://127.0.0.1:45001/main.js?v=2247c7df' }, result => { url = result.redirectURL; });
+    assert.equal(url, 'agy-zhcn://bundle/main.js');
+    return handler({ url });
+  };
+  const originalAsar = await fsp.readFile(v241.asarPath);
+  assert.equal((await serve()).toString(), v241Ui);
+  await fsp.rename(v241.stateRoot, movedRoot);
+  await assert.rejects(serve(), { code: 'ENOENT' });
+  const misplaced = movedCli('status');
+  assert.equal(misplaced.langUiExists, true);
+  assert.equal(misplaced.status, 'language-degraded', 'A matching bundle at the new root cannot fix a stale packed path');
+  assert.match(misplaced.languageIssue, /state directory/i);
+  const movedMeta = path.join(movedRoot, 'active-build.json');
+  const originalMeta = await fsp.readFile(movedMeta);
+  const relabeled = JSON.parse(originalMeta);
+  relabeled.layers.language.stateDir = path.join(movedRoot, 'language-2.41.1').replaceAll('\\', '/');
+  await fsp.writeFile(movedMeta, JSON.stringify(relabeled));
+  assert.equal(movedCli('status').status, 'language-degraded', 'Relabeling the receipt cannot fix the actual loader');
+  await fsp.writeFile(movedMeta, originalMeta);
+  const movedPending = path.join(movedRoot, 'pending-apply.json');
+  const movedAsar = path.join(movedRoot, 'pending-app.asar');
+  await fsp.writeFile(movedAsar, originalAsar);
+  await fsp.writeFile(movedPending, JSON.stringify({ ...JSON.parse(originalMeta), replaceTargetSha256: sha256(originalAsar) }));
+  assert.equal(movedCli('status').status, 'language-degraded', 'Pending promotion must also reject the stale path');
+  const backup = path.join(v241.backupDir, 'app.asar.2.41.1.original');
+  const goodBackup = await fsp.readFile(backup);
+  await fsp.writeFile(backup, languageAsar('/* unrelated */', httpOrigin, '2.41.1'));
+  assert.equal(movedCli('reconcile', '--apply').status, 'refused-language-repair');
+  assert.equal(sha256File(v241.asarPath), sha256(originalAsar));
+  assert.deepEqual(await fsp.readFile(movedMeta), originalMeta);
+  await fsp.writeFile(backup, goodBackup);
+  const originalLs = await fsp.readFile(v241.lsPath);
+  const mutatedUiLs = buildSyntheticZip({
+    'index.html': versionedIndex,
+    'i18n/zh-CN.json': zhCatalog,
+    'main.js': i18nMainBody.replace('xxx', 'yyy'),
+  }, 'MZ\x90\x00patched-prompt-slot');
+  await fsp.writeFile(v241.lsPath, mutatedUiLs);
+  assert.equal(movedCli('reconcile', '--apply').status, 'refused-language-repair');
+  assert.equal(sha256File(v241.asarPath), sha256(originalAsar));
+  assert.deepEqual(await fsp.readFile(movedMeta), originalMeta);
+  await fsp.writeFile(v241.lsPath, originalLs);
+  const movedLanguage = path.join(movedRoot, 'language-2.41.1');
+  const sentinel = path.join(v241.base, 'redirected language');
+  await fsp.rename(movedLanguage, sentinel);
+  await fsp.symlink(sentinel, movedLanguage, 'junction');
+  try {
+    assert.equal(movedCli('reconcile', '--apply').status, 'refused-language-repair', 'Do not repair through a junction');
+    assert.equal(sha256File(v241.asarPath), sha256(originalAsar));
+    assert.deepEqual(await fsp.readFile(movedMeta), originalMeta);
+  } finally {
+    await fsp.unlink(movedLanguage);
+    await fsp.rename(sentinel, movedLanguage);
+  }
+  await fsp.appendFile(v241.lsPath, 'changed outside UI');
+  assert.equal(movedCli('status').status, 'language-server-changed');
+  assert.match(movedCli('status').languageIssue, /state directory/i);
+  assert.equal(movedCli('reconcile', '--apply').status, 'applied', 'Cold repair must not merely sync the LS hash');
+  assert.equal((await serve()).toString(), v241Ui);
+  assert.equal(movedCli('reconcile', '--apply').status, 'up-to-date');
+  assert.ok(!fs.existsSync(movedPending) && !fs.existsSync(movedAsar));
+  await fsp.writeFile(v241.asarPath, originalAsar);
+  await fsp.writeFile(movedMeta, originalMeta);
+  await fsp.writeFile(v241.lsPath, originalLs);
+  assert.equal(movedCli('reconcile', '--from-backup', '--stage-only').status, 'staged-pending');
+  assert.equal(movedCli('status').status, 'pending-ready');
+  assert.equal(sha256File(v241.asarPath), sha256(originalAsar));
+  assert.equal(movedCli('reconcile', '--apply').status, 'applied-from-pending');
+  assert.equal((await serve()).toString(), v241Ui);
+  await fsp.writeFile(v241.asarPath, originalAsar);
+  await fsp.writeFile(movedMeta, originalMeta);
+  await fsp.rename(movedRoot, v241.stateRoot);
+  assert.equal(sha256File(v241.asarPath), sha256(originalAsar));
+  assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'up-to-date');
   assert.throws(() => verifyNativeI18nInBundle(v241Ui.replace('"zh-CN"', 'void 0'), true), /native zh-CN i18n/);
   verifyNativeI18nInBundle('/* legacy bundle without native i18n */', false);
   const i18nCalls = [];
@@ -1614,11 +1706,6 @@ ${oldScheme}
 
   // Negative control: mutating embedded main.js inside language_server.exe must fail closed and keep active-build.json unchanged
   const activeBeforeUiMutation = await fsp.readFile(path.join(v241.stateRoot, 'active-build.json'), 'utf8');
-  const mutatedUiLs = buildSyntheticZip({
-    'index.html': versionedIndex,
-    'i18n/zh-CN.json': zhCatalog,
-    'main.js': i18nMainBody.replace('xxx', 'yyy'),
-  }, 'MZ\x90\x00patched-prompt-slot');
   await fsp.writeFile(v241.lsPath, mutatedUiLs);
   assert.equal(runCli(['status', ...v241.commonArgs], v241Cli).status, 'language-server-changed');
   const refusedUiDrift = runCli(['reconcile', '--apply', ...v241.commonArgs], v241Cli);

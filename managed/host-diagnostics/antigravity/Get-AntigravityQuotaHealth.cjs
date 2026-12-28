@@ -10,7 +10,7 @@ const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 
-const DEFAULT_ADDONS_STATE_DIR = 'D:/Codex/tools/antigravity-addons/state';
+const DEFAULT_ADDONS_STATE_DIR = 'D:/agents/hosts/antigravity/addons/state';
 
 function parseArgs(argv) {
   const opts = {

@@ -190,7 +190,7 @@ try {
 $syncScript = Join-Path $PSScriptRoot 'Sync-AntigravityAddons.ps1'
 $reconcilerScript = Join-Path $PSScriptRoot 'reconcile-addons.mjs'
 $pwshExe = Join-Path $PSHOME 'pwsh.exe'
-$nodeCmd = if (Test-Path -LiteralPath 'D:\Codex\tools\bin\node.exe' -PathType Leaf) { 'D:\Codex\tools\bin\node.exe' } else { 'node' }
+$nodeCmd = if (Test-Path -LiteralPath 'D:\Dev\bin\node.exe' -PathType Leaf) { 'D:\Dev\bin\node.exe' } else { 'node' }
 
 # Exercise Sync-AntigravityAddons.ps1 production default parameter path without any fixture target overrides.
 $defaultStatusRaw = & $pwshExe -NoProfile -NonInteractive -File $syncScript -Mode Status
