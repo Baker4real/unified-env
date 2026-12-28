@@ -120,35 +120,31 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## Aura 风扇灯自动关闭
 
-- 登录后通过 `C:\Users\WINDOWS\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\aura-lights-off.lnk` 运行；该快捷方式只承载 Startup 兼容配置，目标直接指向 D 盘无控制台解释器 `D:\Codex\tools\asus-aura-hid\.venv\Scripts\pythonw.exe`，参数为 `"D:\Codex\tools\asus-aura-hid\turn_off_aura_hid_startup.py"`（工作目录 `D:\Codex\tools\asus-aura-hid`），不再经 `wscript.exe` 或 `Start-AuraLightsOffHidden.vbs` 中转。该 venv 含有必需的 `hidapi`。
+- 登录后通过 `C:\Users\WINDOWS\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\aura-lights-off.lnk` 运行；该快捷方式只承载 Startup 兼容配置，目标直接指向 D 盘无控制台解释器 `D:\SysTools\asus-aura-hid\.venv\Scripts\pythonw.exe`，参数为 `"D:\SysTools\asus-aura-hid\turn_off_aura_hid_startup.py"`（工作目录 `D:\SysTools\asus-aura-hid`，2026-12-28 从 `D:\Codex\tools\asus-aura-hid` 迁出），不再经 `wscript.exe` 或 `Start-AuraLightsOffHidden.vbs` 中转。该 venv 含有必需的 `hidapi`。
 - 此自动化只关闭 ASUS Aura / 风扇 RGB，不改变风扇转速或散热策略；不要在常规 Startup 清理中删除或改写快捷方式与 D 盘载荷。
 - 2026-09-02：关灯运行时已从退役的 Hermes 树迁出。2026-12-24：改为快捷方式直调 `pythonw.exe` 并回收 `Start-AuraLightsOffHidden.vbs`，现场 HID 运行退出码为 `0`；灯光是否熄灭仍须用户目视确认。若修复或迁移，仍须同时核对启动器退出码与实际灯光状态。
 
 ## Codex provider 代理（后台）
 
 - 此代理是 Codex 主机服务，不属于 Hermes 项目。脚本固定为 `D:\Codex\.codex\scripts\codex-provider-proxy.py`，日志固定为 `D:\Codex\.codex\logs\codex-provider-proxy.log`；现役官方 Python 运行时及验收入口以 `D:\Codex\.codex\docs\agent-guidance\host-runbook\shell-and-runtime.md` 为准。
-- 入口源码位于 `D:\Codex\tools\codex-launcher\`，现役入口为 `D:\Codex\tools\bin\codex.exe`。修改脚本或 launcher 后必须重新发布并核验现役入口，不能改动官方 Store/AppX Codex 二进制。
+- 入口源码位于 `D:\Codex\launcher\`，现役入口为 `D:\Dev\bin\codex.exe`（2026-12-28 迁出原 `D:\Codex\tools\`）。修改脚本或 launcher 后必须重新发布并核验现役入口，不能改动官方 Store/AppX Codex 二进制。
 - launcher 只在 stdin、stdout、stderr 都连接真实终端，且 `TERM` 缺失或为 `dumb` 时，为官方 Codex 子进程设置 `TERM=xterm-256color`；重定向、GUI 和后台入口必须保留原值。修改该契约后运行 `tests\Test-CodexLauncherTerminalEnvironment.ps1`，并在不显式覆盖 `TERM` 的真实 PTY 中复验 `codex doctor --json`。
 - 服务子进程必须以 `pythonw.exe` 和 `CREATE_NO_WINDOW` 后台启动；验收时检查 `/health`、`/v1/models`、窗口句柄为零且没有 `conhost.exe` 后代，不能通过关闭用户终端来掩盖问题。
 - 不得把 proxy 或其日志放进已退役的 Hermes 树。`D:\hermes-data` 已于 2026-09-02 退役删除。
 
 ## 共享工具判定根
 
-- 环境盘点的 canonical shared roots 为 `D:\Codex\tools`、`D:\Codex\envs` 和 `D:\uv`。
+- 2026-12-28 本机（`jia-li`）完成 `D:\Codex` 去合集化六域重构（总证据与回滚：`D:\agents\run-evidence\env-governance\20261228-codex-debloat-final\SUMMARY.md`）：
+  - `D:\Codex\` 仅留 Codex 强相关资产（`.codex`、`apps\codex_switch`、`codex-runtimes`、`launcher`、`projects`）及 3 个受 `safe-tree-delete\policy.json` 登记的临时根（`.tmp`、`temp`、`tmp`）。
+  - 通用工具与运行时：`D:\Dev\`（`bin`、`runtimes`、`tools`、`.cargo`、`.rustup`、`dotnet-home`、`dotnet-cli-home`）；`C:\Program Files\PowerShell\7` junction 指向 `D:\Dev\runtimes\PowerShell\7.7.1`。
+  - 全局 XDG 根：`D:\UserData\`（`.config`、`.local`、`.cache`）；非 Codex AI 宿主：`D:\agents\hosts\`；跨宿主工具：`D:\agents\tooling\`；硬件/系统守卫：`D:\SysTools\`（`asus-aura-hid`、`wsl-guard`、`host-health-watchdog`、`winrt-projection`）；User `TEMP`/`TMP`：`D:\Temp\`。
+  - 迁移或升级 Python/uv/CLI 运行时后的隐性硬编码审计入口：`managed/host-diagnostics/runtime_migration_audit.py`（检查 `pyvenv.cfg`、`uv-receipt.toml`、editable `.pth`/`direct_url.json`、`activate*`/`.cmd`/`.shim`、`distlib` `.exe`、`uv` Win32 资源型 trampoline 及 junction 目标）。
 - `D:\hermes-data\.local` 与 `D:\hermes-data\.npm-global` 已随 Hermes 于 2026-09-02 退役删除；不得把它们恢复为共享工具根。
 
 ## CodeGraph 与 Serena
 
-- CodeGraph `1.5.0` 已安装在 `D:\Codex\tools\codegraph\releases\1.5.0`，受管
-  `current\bin\codegraph.cmd` 已指向该版本；旧 `1.4.1` release 保留为回滚点。独立
-  MCP 的 `initialize`、`tools/list` 与真实查询均已通过。
-- 2026-07-23 重启后复核：所有现役受管 CodeGraph MCP 进程均运行 `1.5.0`，
-  不再有 `1.4.1` 旧会话等待自然退出；受管 wrapper 的真实 MCP
-  `initialize`、`tools/list` 与查询再次通过。
-- Serena 现役 CLI 为 `1.7.0`（`D:\Codex\tools\uv\bin\serena.exe`，2026-08-26 核验
-  `--version`）。2026-07-23 的 MCP 验收针对当时的 `1.6.1`，是历史快照，不能当作当前版本。
-  上游自 `1.6.1` 起已直接要求 `anthropic==0.117.0`，不再需要本机针对 `1.6.0` 的依赖
-  metadata override。
+- CodeGraph 现役位于 `D:\agents\tooling\codegraph\`（2026-12-28 从 `D:\Codex\tools\codegraph` 迁出），受管 `current\bin\codegraph.cmd` 指向当前版本。
+- Serena 现役 CLI 位于 `D:\Dev\tools\uv\bin\serena.exe`、`SERENA_HOME=D:\agents\tooling\serena`（2026-12-28 迁移后已重签 `uv` trampoline 资源并通过 `Invoke-CodexHostHookReconciliation.ps1 -Mode Check` 7/7 验收）。
 
 ## Codex 设备连接
 
@@ -175,7 +171,7 @@ intent: 记录家里设备的受控环境事实与差异
 
 - 2026-12-17 按用户要求迁回 Google Antigravity「隔天更新」（sidecar `codex-ecosystem-update`）独立调度，沿用每周二、四、六 02:00（Asia/Shanghai），完整迁移原 DSH 任务的双机（家里和办公室）与 DSH 插件独立更新描述；DeepSeek Harness「更新全部 Skills 及相关组件」（`schedule-63f5fa9a-784b-4d62-8254-8f6ee9e4c770`）改为暂停，保留定义供回滚。备份和核验记录见 `D:\agents\run-evidence\env-governance\20261217-antigravity-takeover\`（2026-12-12 切至 DSH 的历史记录留在 `D:\agents\run-evidence\env-governance\20261212-dsh-takeover\`）。
 - 2026-12-24 接入「双机硬盘垃圾清理与存储健康巡检」（`scripts/daily-update/storage-hygiene.py` + `finalize-run.py` `home-storage-cleanup` / `office-storage-cleanup` 必查门禁）：覆盖两台设备全部本地固定 NTFS 盘（家里 `C/D/E/F/G`、办公室 `C/D/E`，自动排除外接 U 盘），仅清理严格绿灯缓存与已取代旧版并经 `Invoke-ManagedRecycle.ps1` 自动清空非空回收站（已空盘只读 `EmptyCheck` 跳过零写入），硬保护 `E:\_bad_cluster_quarantine_20261209`、游戏目录、腾讯视频本体与黄灯用户/证据目录。
-- 2026-12-27 明确 Antigravity 原生插件 `qiaomu-ui-learn`（`D:\Codex\.config\antigravity\plugins\qiaomu-ui-learn` + `C:\Users\WINDOWS\.gemini\config\plugins\qiaomu-ui-learn`）纳入「隔天更新」持续跟新最新 `joeseesun/qiaomu-ui-learn-agy`（`main` / 正式 tag/release）范围：更新前备份回滚点，若上游尚未合入本地 `appOrigin: "agy-mcp-app"` 补丁则自动重放并重建校验，仅同步 C 盘静态元数据（保留指向 D 盘的 `mcp_config.json` 与 `plugin-data`），随后经 `RefreshMcpServers` 热重载 `qiaomu-ui-learn_app` 验收。
+- 2026-12-27 明确 Antigravity 原生插件 `qiaomu-ui-learn`（2026-12-28 D 盘源码已由 `D:\Codex\.config\antigravity\plugins\qiaomu-ui-learn` 迁至 `D:\agents\hosts\antigravity\config\plugins\qiaomu-ui-learn` + `C:\Users\WINDOWS\.gemini\config\plugins\qiaomu-ui-learn`）纳入「隔天更新」持续跟新最新 `joeseesun/qiaomu-ui-learn-agy`（`main` / 正式 tag/release）范围：更新前备份回滚点，若上游尚未合入本地 `appOrigin: "agy-mcp-app"` 补丁则自动重放并重建校验，仅同步 C 盘静态元数据（保留指向 D 盘的 `mcp_config.json` 与 `plugin-data`），随后经 `RefreshMcpServers` 热重载 `qiaomu-ui-learn_app` 验收。
 - 新会话按提示词真源 `D:\agents\projects\统一环境\docs\automation\daily-update-prompt.md` 在 `D:\agents\projects\统一环境` 执行更新并加载该项目规则。Codex Desktop 自动化 `codex` 保持 `PAUSED`，ZCode 的 `每日更新` 已从实时数据库删除，Windows 任务 `Cursor Daily Codex Ecosystem Update` 继续保持 Disabled。
 - 2026-11-09 执行面裁决前的阻塞证据：`D:\agents\run-evidence\daily-codex-ecosystem-update\20261109-211825\RESULT.md`；旧 Codex 接管迁移证据：`D:\agents\run-evidence\daily-update-scheduler-migration\20261011-codex-takeover\verification.json`。
 - 调度、证据入口和授权边界以 `D:\Codex\.codex\docs\agent-guidance\host-runbook.md` 的「Daily Codex Ecosystem Update」为准。
@@ -184,9 +180,9 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## GitHub CLI
 
-- 官方二进制：`D:\Codex\tools\gh\bin\gh.exe`
-- Codex 原生入口：`D:\Codex\tools\bin\gh.exe`
-- 配置目录：`D:\Codex\.config\gh`
+- 官方二进制：`D:\Dev\tools\gh\bin\gh.exe`
+- Codex 原生入口：`D:\Dev\bin\gh.exe`
+- 配置目录：`D:\UserData\.config\gh`
 - 检查与修复入口：`D:\Codex\.codex\hooks\codex-github-cli-guard.ps1`
 
 守卫默认只读；只有显式 `-Repair` 才允许修改入口、环境或 health 状态。完整验收使用 `-Json -CheckAuth -Strict`，预期 `ok:true`、`authProbe.success:true`、`restartRequired:false`。GitHub 登录和认证验收必须在设备的交互终端执行；SSH 网络登录会话可能无法读取 Windows Credential Manager 中的 DPAPI 凭据，不能复制 token 或配置文件绕过该边界。

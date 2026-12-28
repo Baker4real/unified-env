@@ -601,7 +601,7 @@
             "tests/Test-GitHubReleaseAsset.ps1",
             "tests/Test-UuMarkerReader.ps1"
           ],
-          "python": ["tests/Test-CodexDiagnostics.py", "managed/host-diagnostics/native-gui.test.py", "managed/host-diagnostics/test_asar_extract.py"],
+          "python": ["tests/Test-CodexDiagnostics.py", "managed/host-diagnostics/native-gui.test.py", "managed/host-diagnostics/test_asar_extract.py", "managed/host-diagnostics/test_runtime_migration_audit.py"],
           "node": ["managed/host-diagnostics/gui-session.test.mjs", "managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs"]
         },
         "fixture": {
@@ -661,7 +661,7 @@
             "tests/Test-CodexSafeTreeDeleteScratchResidue.ps1",
             "tests/Test-CodexSafeTreeDeletePurgePreflightLockRefusal.ps1"
           ],
-          "python": ["tests/Test-GitWorktreeInventory.py", "managed/host-diagnostics/native-gui.test.py", "managed/host-diagnostics/test_asar_extract.py"],
+          "python": ["tests/Test-GitWorktreeInventory.py", "managed/host-diagnostics/native-gui.test.py", "managed/host-diagnostics/test_asar_extract.py", "managed/host-diagnostics/test_runtime_migration_audit.py"],
           "node": ["managed/host-diagnostics/gui-session.test.mjs", "managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs"]
         },
         "fixture-base": {
