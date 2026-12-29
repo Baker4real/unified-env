@@ -1,6 +1,9 @@
 #Requires -Version 7.5
 [CmdletBinding()]
-param([string]$EvidenceRoot = 'D:/agents/run-evidence/host-diagnostics-fixtures')
+param(
+    [string]$EvidenceRoot = 'D:/agents/run-evidence/host-diagnostics-fixtures',
+    [ValidateSet('All', 'Core', 'Extended')][string]$Slice = 'All'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -101,6 +104,63 @@ function Format-DiagnosticsFailure($Result) {
 Assert-True (Test-Path -LiteralPath $entry -PathType Leaf) 'The managed host diagnostics entry must exist.'
 $deployEntry = Join-Path $projectRoot 'scripts/Deploy-HostDiagnostics.ps1'
 Assert-True (Test-Path -LiteralPath $deployEntry -PathType Leaf) 'The host diagnostics deployment entry must exist.'
+$sourceRoot = Split-Path -Parent $entry
+
+# Keep Core + Extended an exact, disjoint partition of every suite in managed/host-diagnostics/Test-HostDiagnostics.ps1.
+$coreSuiteNames = @('powershell', 'projection', 'session-document', 'screenshot-geometry', 'sensitive-log')
+$extendedSuiteNames = @(
+    'recycle', 'explorer', 'local-perf', 'wsl-launch', 'wsl-state', 'console',
+    'browser', 'display-topology', 'power-crash', 'vcpkg', 'github-target',
+    'nvidia', 'codex-diagnostics', 'benchmark-reset'
+)
+$managedTokens = $null; $managedParseErrors = $null
+$managedAst = [Management.Automation.Language.Parser]::ParseFile($entry, [ref]$managedTokens, [ref]$managedParseErrors)
+Assert-True ($managedParseErrors.Count -eq 0) 'Managed host diagnostics entry must parse cleanly.'
+$suiteAssign = $managedAst.Find({
+    param($node)
+    $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+        $node.Left.VariablePath.UserPath -eq 'suiteDefinitions'
+}, $true)
+Assert-True ($null -ne $suiteAssign) 'Managed host diagnostics must define $suiteDefinitions.'
+$declaredSuiteNames = @(
+    foreach ($ht in @($suiteAssign.Right.FindAll({ param($n) $n -is [Management.Automation.Language.HashtableAst] }, $true))) {
+        foreach ($kvp in $ht.KeyValuePairs) {
+            if ($kvp.Item1 -is [Management.Automation.Language.StringConstantExpressionAst] -and $kvp.Item1.Value -eq 'name') {
+                $valAst = $kvp.Item2.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)
+                if ($null -ne $valAst) { $valAst.Value }
+            }
+        }
+    }
+)
+Assert-True ($declaredSuiteNames.Count -ge 14) 'Managed host diagnostics must declare at least 14 suites.'
+$partitionOverlap = @($coreSuiteNames | Where-Object { $_ -in $extendedSuiteNames })
+Assert-True ($partitionOverlap.Count -eq 0) ('Diagnostic slices Core and Extended must be disjoint: ' + ($partitionOverlap -join ', '))
+$partitionUnion = @($coreSuiteNames + $extendedSuiteNames | Sort-Object -Unique)
+$declaredSorted = @($declaredSuiteNames | Sort-Object -Unique)
+Assert-True (($partitionUnion -join ',') -ceq ($declaredSorted -join ',')) (
+    'Diagnostic slices Core + Extended drifted from managed/host-diagnostics/Test-HostDiagnostics.ps1: slices=[' +
+    ($partitionUnion -join ',') + '] declared=[' + ($declaredSorted -join ',') + ']'
+)
+
+$runDeploymentAndCore = ($Slice -ceq 'All' -or $Slice -ceq 'Core')
+$runExtended = ($Slice -ceq 'All' -or $Slice -ceq 'Extended')
+$diagnosticsArgs = @('-EvidenceRoot', $EvidenceRoot)
+if ($Slice -ceq 'All') {
+    $diagnosticsArgs += '-SkipLiveSnapshot'
+} elseif ($Slice -ceq 'Core') {
+    $diagnosticsArgs += @('-OnlySuites', ($coreSuiteNames -join ','))
+} else {
+    $diagnosticsArgs += @('-SkipLiveSnapshot', '-OnlySuites', ($extendedSuiteNames -join ','))
+}
+
+$bundleCount = $null
+$deploymentReport = $null
+$deploymentResultPath = $null
+$diagnosticsHandle = Start-PublicScript $entry $diagnosticsArgs
+$result = $null
+try {
+if ($runDeploymentAndCore) {
 $deployRoot = Join-Path $EvidenceRoot ('deployment-fixture-' + [guid]::NewGuid().ToString('N'))
 $targetRoot = Join-Path $deployRoot 'target'
 $deployEvidence = Join-Path $deployRoot 'evidence'
@@ -111,7 +171,6 @@ $previousFile = Join-Path $targetRoot 'Read-BoundedProjection.ps1'
 [IO.File]::WriteAllText($previousFile,'# previous managed fixture',$utf8)
 $sentinelHash = Get-Sha256Hex $sentinel
 $previousHash = Get-Sha256Hex $previousFile
-$sourceRoot = Split-Path -Parent $entry
 function Invoke-DeployInProcess([hashtable]$Parameters) {
     $global:LASTEXITCODE = 0
     $lines = @(& $deployEntry @Parameters)
@@ -122,10 +181,7 @@ function Invoke-DeployInProcess([hashtable]$Parameters) {
     }
 }
 
-# Start the isolated managed diagnostics suite in parallel with the deployment fixture checks (separate roots, read-only source).
-$diagnosticsHandle = Start-PublicScript $entry @('-EvidenceRoot',$EvidenceRoot,'-SkipLiveSnapshot')
-$result = $null
-try {
+# Deployment fixture checks run in parallel with the managed diagnostics child (separate roots, read-only source).
 
 $check = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence}
 $checkReport = $check.stdout | ConvertFrom-Json -ErrorAction Stop
@@ -203,6 +259,7 @@ $deploymentReport = [ordered]@{
 }
 $deploymentResultPath = Join-Path $deployRoot 'deployment-result.json'
 [IO.File]::WriteAllText($deploymentResultPath,($deploymentReport | ConvertTo-Json -Depth 4),$utf8)
+}
 
 $result = Complete-PublicScript $diagnosticsHandle
 }
@@ -215,45 +272,68 @@ finally {
 if ($result.exitCode -ne 0) { throw (Format-DiagnosticsFailure $result) }
 Assert-True ([string]::IsNullOrWhiteSpace($result.stderr)) 'Managed host diagnostics wrote unexpected stderr.'
 $report = $result.stdout | ConvertFrom-Json -ErrorAction Stop
-Assert-True ($report.status -eq 'passed-with-skips') 'CI must report its live snapshot omission explicitly.'
-Assert-True ($report.syntaxChecks -eq $bundleCount) 'The complete deployed bundle must pass syntax checks.'
-Assert-True ($report.suites.Count -ge 14 -and @($report.suites | Where-Object name -eq 'codex-diagnostics').Count -eq 1) 'All managed diagnostic suites, including Codex, must run.'
-Assert-True (@($report.suites | Where-Object { $_.status -notin @('passed','passed-with-skips') }).Count -eq 0) 'A diagnostic suite failed.'
-$explorerSuite = @($report.suites | Where-Object name -eq 'explorer')[0]
-$explorer = Get-Content -LiteralPath $explorerSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
-$skipped = @($explorer.Results | Where-Object Status -eq 'skipped')
-Assert-True ($skipped.Count -eq 1 -and $skipped[0].Case -eq 'RealReadOnlySnapshot' -and $skipped[0].Reason -eq 'SkipLiveSnapshot') 'Only the explicitly requested real snapshot may be skipped.'
-Assert-True (@($explorer.Results | Where-Object Status -eq 'passed').Count -eq 11) 'All isolated Explorer recovery cases must still pass.'
-$recycleSuite = @($report.suites | Where-Object name -eq 'recycle')[0]
-$recycle = Get-Content -LiteralPath $recycleSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
-$recycleSkipped = @($recycle.results | Where-Object status -eq 'skipped')
-Assert-True ($recycleSkipped.Count -eq 1 -and $recycleSkipped[0].name -like 'live recycle*' -and $recycleSkipped[0].reason -eq 'SkipLiveRecycle') 'CI must not touch the real Recycle Bin.'
-Assert-True ($recycle.failures -eq 0 -and @($recycle.results | Where-Object status -eq 'passed').Count -eq $recycle.cases - 1) 'All isolated managed recycle cases must still pass.'
-if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
-    Assert-True ($recycle.binSettingsCheck.beforeCheck -eq $false -and $recycle.binSettingsCheck.afterCheck -eq $true) 'On a GitHub-hosted runner the passing Check case must start without bin settings and leave them created.'
+$expectedReportStatus = if ($runExtended) { 'passed-with-skips' } else { 'passed' }
+Assert-True ($report.status -eq $expectedReportStatus) ("Managed host diagnostics status mismatch for slice ${Slice}: expected=$expectedReportStatus actual=$($report.status)")
+if ($runDeploymentAndCore) {
+    Assert-True ($report.syntaxChecks -eq $bundleCount) 'The complete deployed bundle must pass syntax checks.'
+} else {
+    Assert-True ($report.syntaxChecks -ge 44) 'The complete deployed bundle must pass syntax checks.'
 }
-# Local workstations already have BitBucket settings so $resetBinSettings is skipped locally; guard the CI contract structurally.
-$recycleTestSource = [IO.File]::ReadAllText((Join-Path $sourceRoot 'Test-ManagedRecycle.ps1'))
-$resetWindowMatch = [regex]::Match($recycleTestSource, '\$binSettingsCheck\.beforeCheck\s*=\s*Test-BinSettings(?<body>[\s\S]*?)\$binSettingsCheck\.afterCheck\s*=\s*Test-BinSettings')
-Assert-True $resetWindowMatch.Success 'Test-ManagedRecycle.ps1 must keep the beforeCheck/afterCheck BitBucket reset verification block.'
-Assert-True ([regex]::IsMatch($resetWindowMatch.Groups['body'].Value, '\bInvoke-EntrySubprocess\b')) 'Test-ManagedRecycle.ps1 must invoke Check via Invoke-EntrySubprocess after deleting BitBucket settings so shell32.dll per-process cache does not hide key recreation on CI.'
-Assert-True ($explorerSuite.skippedChecks -eq 1 -and $recycleSuite.skippedChecks -eq 1 -and $report.skippedChecks -eq 2) 'Skipped checks must be counted separately from passes.'
-Assert-True (-not (Test-Path -LiteralPath (Join-Path $explorer.EvidenceDirectory 'real-before.json'))) 'CI must not capture the real Explorer snapshot.'
-$powershellSuite = @($report.suites | Where-Object name -eq 'powershell')[0]
-$powershell = Get-Content -LiteralPath $powershellSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
-$runRootPrefix = [IO.Path]::GetFullPath($report.evidenceDirectory).TrimEnd('\') + '\'
-Assert-True ([IO.Path]::GetFullPath($powershell.fixture).StartsWith($runRootPrefix,[StringComparison]::OrdinalIgnoreCase)) 'PowerShell regression evidence must remain under the caller-supplied evidence root.'
+Assert-True (@($report.suites | Where-Object { $_.status -notin @('passed','passed-with-skips') }).Count -eq 0) 'A diagnostic suite failed.'
+if ($Slice -ceq 'All') {
+    Assert-True ($report.suites.Count -ge 14 -and @($report.suites | Where-Object name -eq 'codex-diagnostics').Count -eq 1) 'All managed diagnostic suites, including Codex, must run.'
+} elseif ($Slice -ceq 'Core') {
+    Assert-True ($report.suites.Count -eq $coreSuiteNames.Count) 'Core slice must run every Core diagnostic suite.'
+} else {
+    Assert-True ($report.suites.Count -eq $extendedSuiteNames.Count -and @($report.suites | Where-Object name -eq 'codex-diagnostics').Count -eq 1) 'Extended slice must run every Extended diagnostic suite, including Codex.'
+}
 
-[pscustomobject]@{
-    status = 'passed-with-skips'
+$recycle = $null
+if ($runExtended) {
+    $explorerSuite = @($report.suites | Where-Object name -eq 'explorer')[0]
+    $explorer = Get-Content -LiteralPath $explorerSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
+    $skipped = @($explorer.Results | Where-Object Status -eq 'skipped')
+    Assert-True ($skipped.Count -eq 1 -and $skipped[0].Case -eq 'RealReadOnlySnapshot' -and $skipped[0].Reason -eq 'SkipLiveSnapshot') 'Only the explicitly requested real snapshot may be skipped.'
+    Assert-True (@($explorer.Results | Where-Object Status -eq 'passed').Count -eq 11) 'All isolated Explorer recovery cases must still pass.'
+    $recycleSuite = @($report.suites | Where-Object name -eq 'recycle')[0]
+    $recycle = Get-Content -LiteralPath $recycleSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
+    $recycleSkipped = @($recycle.results | Where-Object status -eq 'skipped')
+    Assert-True ($recycleSkipped.Count -eq 1 -and $recycleSkipped[0].name -like 'live recycle*' -and $recycleSkipped[0].reason -eq 'SkipLiveRecycle') 'CI must not touch the real Recycle Bin.'
+    Assert-True ($recycle.failures -eq 0 -and @($recycle.results | Where-Object status -eq 'passed').Count -eq $recycle.cases - 1) 'All isolated managed recycle cases must still pass.'
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        Assert-True ($recycle.binSettingsCheck.beforeCheck -eq $false -and $recycle.binSettingsCheck.afterCheck -eq $true) 'On a GitHub-hosted runner the passing Check case must start without bin settings and leave them created.'
+    }
+    # Local workstations already have BitBucket settings so $resetBinSettings is skipped locally; guard the CI contract structurally.
+    $recycleTestSource = [IO.File]::ReadAllText((Join-Path $sourceRoot 'Test-ManagedRecycle.ps1'))
+    $resetWindowMatch = [regex]::Match($recycleTestSource, '\$binSettingsCheck\.beforeCheck\s*=\s*Test-BinSettings(?<body>[\s\S]*?)\$binSettingsCheck\.afterCheck\s*=\s*Test-BinSettings')
+    Assert-True $resetWindowMatch.Success 'Test-ManagedRecycle.ps1 must keep the beforeCheck/afterCheck BitBucket reset verification block.'
+    Assert-True ([regex]::IsMatch($resetWindowMatch.Groups['body'].Value, '\bInvoke-EntrySubprocess\b')) 'Test-ManagedRecycle.ps1 must invoke Check via Invoke-EntrySubprocess after deleting BitBucket settings so shell32.dll per-process cache does not hide key recreation on CI.'
+    Assert-True ($explorerSuite.skippedChecks -eq 1 -and $recycleSuite.skippedChecks -eq 1 -and $report.skippedChecks -eq 2) 'Skipped checks must be counted separately from passes.'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $explorer.EvidenceDirectory 'real-before.json'))) 'CI must not capture the real Explorer snapshot.'
+}
+if ($runDeploymentAndCore) {
+    $powershellSuite = @($report.suites | Where-Object name -eq 'powershell')[0]
+    $powershell = Get-Content -LiteralPath $powershellSuite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
+    $runRootPrefix = [IO.Path]::GetFullPath($report.evidenceDirectory).TrimEnd('\') + '\'
+    Assert-True ([IO.Path]::GetFullPath($powershell.fixture).StartsWith($runRootPrefix,[StringComparison]::OrdinalIgnoreCase)) 'PowerShell regression evidence must remain under the caller-supplied evidence root.'
+}
+
+$outputObj = [ordered]@{
+    status = $report.status
+    slice = $Slice
     suites = $report.suites.Count
     passedChecks = $report.passedChecks
     skippedChecks = $report.skippedChecks
+}
+if ($runExtended) {
     # False on a fresh runner means the passing Check/Plan cases created the bin settings themselves.
-    recycleBinSettingsAtStart = $recycle.binSettingsAtStart
+    $outputObj['recycleBinSettingsAtStart'] = $recycle.binSettingsAtStart
     # On a GitHub-hosted runner beforeCheck=false and afterCheck=true prove the query-first order; reset says the test removed them.
-    recycleBinSettingsCheck = $recycle.binSettingsCheck
-    deploymentChecks = $deploymentReport.cases.Count
-    deploymentEvidence = $deploymentResultPath
-    evidenceDirectory = $report.evidenceDirectory
-} | ConvertTo-Json -Compress
+    $outputObj['recycleBinSettingsCheck'] = $recycle.binSettingsCheck
+}
+if ($runDeploymentAndCore) {
+    $outputObj['deploymentChecks'] = $deploymentReport.cases.Count
+    $outputObj['deploymentEvidence'] = $deploymentResultPath
+}
+$outputObj['evidenceDirectory'] = $report.evidenceDirectory
+[pscustomobject]$outputObj | ConvertTo-Json -Compress

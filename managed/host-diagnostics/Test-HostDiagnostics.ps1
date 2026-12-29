@@ -6,7 +6,8 @@ Validate host diagnostic tools. Explorer recovery uses isolated owned test proce
 [CmdletBinding()]
 param(
     [string]$EvidenceRoot = 'D:/agents/run-evidence/host-diagnostics-checks',
-    [switch]$SkipLiveSnapshot
+    [switch]$SkipLiveSnapshot,
+    [string[]]$OnlySuites = @()
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -107,8 +108,22 @@ $suiteDefinitions = @(
     @{name='codex-diagnostics';file='Test-CodexDiagnostics.py';args=@()}
 )
 if ($SkipLiveSnapshot) {
-    ($suiteDefinitions | Where-Object name -eq 'explorer').args += '-SkipLiveSnapshot'
-    ($suiteDefinitions | Where-Object name -eq 'recycle').args += '-SkipLiveRecycle'
+    foreach ($s in @($suiteDefinitions | Where-Object name -eq 'explorer')) { $s.args += '-SkipLiveSnapshot' }
+    foreach ($s in @($suiteDefinitions | Where-Object name -eq 'recycle')) { $s.args += '-SkipLiveRecycle' }
+}
+if ($OnlySuites.Count -gt 0) {
+    $requestedSuites = @($OnlySuites | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($requestedSuites.Count -eq 0) {
+        throw 'Empty or whitespace-only suite filter passed to -OnlySuites.'
+    }
+    $knownNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($def in $suiteDefinitions) { [void]$knownNames.Add([string]$def.name) }
+    $unknownSuites = @($requestedSuites | Where-Object { -not $knownNames.Contains($_) })
+    if ($unknownSuites.Count -gt 0) {
+        throw ('Unknown diagnostic suite(s) in -OnlySuites: ' + ($unknownSuites -join ', '))
+    }
+    $selectedSet = [Collections.Generic.HashSet[string]]::new([string[]]$requestedSuites, [StringComparer]::OrdinalIgnoreCase)
+    $suiteDefinitions = @($suiteDefinitions | Where-Object { $selectedSet.Contains([string]$_.name) })
 }
 $suites = [Collections.Generic.List[object]]::new()
 function Start-DiagnosticSuiteProcess {
@@ -349,7 +364,15 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
             $parallelIndices.Enqueue($idx)
         }
     }
-    $maxParallel = [Math]::Max(1, [Math]::Min(5, [Environment]::ProcessorCount))
+    $runnerParallelJobs = 1
+    if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
+        [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
+    }
+    $maxParallel = if ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount)) {
+        2
+    } else {
+        [Math]::Max(1, [Math]::Min(5, [Environment]::ProcessorCount))
+    }
     $runspacePool = $null
     if ($pooledIndices.Count -gt 0) {
         $runspacePool = [runspacefactory]::CreateRunspacePool(1, 1)

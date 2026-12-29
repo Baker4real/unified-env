@@ -76,15 +76,39 @@ jobs:
           import sys
 
           # Ordered heaviest-first so the largest shards grab open Windows runner slots immediately after changes completes.
-          # 5 balanced shards keep total routine jobs at 14 (13 Windows VMs, with Deployment finishing fast even if queued behind dev-environment).
+          # 5 balanced ~140-157 suite-second shards keep total routine jobs at 14 (13 Windows VMs, zero burst queueing).
           ROUTINE_SAFE_DELETE_MATRIX = [
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (ControlPlane & rest A-C)',
+                  'name': 'host-safety fixtures (Core, Leaf & M-Q)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete(\.ps1(\s|$)|(LeafStreamSet|[M-Q]\w*)\.ps1$)',
+                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Deployment, Crash & Archive)',
                   'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)',
+                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety|ArchiveBatch)\.ps1$',
                   'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (ControlPlane & A-C)',
+                  'checkout_mode': 'sparse',
+                  'only': r'^Test-CodexSafeTreeDelete[A-C]\w*\.ps1(\s|$)',
+                  'skip': r'^Test-CodexSafeTreeDelete(ArchiveBatch|CrashSafety)\.ps1$',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (HashReuse, Purge & D-L)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete([D-L]\w*|PurgeBatch|PurgeHashReuse)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(Deployment|LeafStreamSet)\.ps1$',
               },
               {
                   'module': 'host-safety',
@@ -92,30 +116,6 @@ jobs:
                   'name': 'host-safety fixtures (Phase1, Phase3 & Status)',
                   'checkout_mode': 'sparse-reports',
                   'only': r'^Test-CodexSafeTreeDelete(Phase1Integration|Phase3Integration|Restore|Status\w*)\.ps1$',
-                  'skip': '',
-              },
-              {
-                  'module': 'host-safety',
-                  'profile': 'fixture',
-                  'name': 'host-safety fixtures (HashReuse, Purge & rest D-L)',
-                  'checkout_mode': 'sparse-reports',
-                  'only': r'^Test-CodexSafeTreeDelete([D-L]\w*|PurgeBatch|PurgeHashReuse)\.ps1$',
-                  'skip': r'^Test-CodexSafeTreeDeleteDeployment\.ps1$',
-              },
-              {
-                  'module': 'host-safety',
-                  'profile': 'fixture',
-                  'name': 'host-safety fixtures (rest M-Q)',
-                  'checkout_mode': 'sparse-reports',
-                  'only': r'^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$',
-                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
-              },
-              {
-                  'module': 'host-safety',
-                  'profile': 'fixture',
-                  'name': 'host-safety fixtures (Deployment)',
-                  'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDeleteDeployment\.ps1$',
                   'skip': '',
               },
           ]
@@ -148,25 +148,25 @@ jobs:
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (rest M-Q)',
+                  'name': 'host-safety fixtures (Core & rest M-Q)',
                   'checkout_mode': 'sparse-reports',
-                  'only': r'^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$',
+                  'only': r'^Test-CodexSafeTreeDelete(\.ps1(\s|$)|[M-Q]\w*\.ps1$)',
                   'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
               },
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (ControlPlane & rest A-C)',
+                  'name': 'host-safety fixtures (ControlPlane & A-C)',
                   'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)',
-                  'skip': '',
+                  'only': r'^Test-CodexSafeTreeDelete[A-C]\w*\.ps1(\s|$)',
+                  'skip': r'^Test-CodexSafeTreeDelete(ArchiveBatch|CrashSafety)\.ps1$',
               },
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (Deployment)',
+                  'name': 'host-safety fixtures (Deployment, Crash & Archive)',
                   'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDeleteDeployment\.ps1$',
+                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety|ArchiveBatch)\.ps1$',
                   'skip': '',
               },
               {
@@ -233,17 +233,18 @@ jobs:
             name: host-safety fixtures (rest)
             checkout_mode: sparse-safe-delete-reports
             skip: '^Test-CodexSafeTreeDelete(([A-Q]\w*)?|(Restore|Status\w*))\.ps1(\s|$)'
-          # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish quickly.
+          # Host diagnostics balance Core (CheckedPowerShell + deployment checks + 4 pooled suites) against
+          # Extended (14 remaining diagnostic suites) + remote/contract suites across the two Wave 1 VMs.
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics
             checkout_mode: sparse
-            only: '^Test-HostDiagnostics\.ps1$'
+            only: '^Test-HostDiagnostics\.ps1 -Slice Core$'
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics (remote)
             checkout_mode: sparse
-            skip: '^Test-HostDiagnostics\.ps1$'
+            skip: '^Test-HostDiagnostics\.ps1 -Slice Core$'
     steps:
       - name: Prepare canonical project path and Node 24
         id: prepare

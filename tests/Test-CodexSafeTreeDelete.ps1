@@ -1,5 +1,7 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('All', 'Core', 'Extended')][string]$Slice = 'All'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -386,7 +388,9 @@ $policy = [pscustomobject][ordered]@{
 }
 [IO.File]::WriteAllText($policyPath, ($policy | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
 
+$runAllSlices = ($Slice -ceq 'All')
 try {
+if ($runAllSlices -or $Slice -ceq 'Core') {
     Assert-True ([IO.File]::Exists($productionEntryPath)) '生产安全删除 CLI 必须存在'
     Assert-True ([IO.File]::Exists($entryPath)) '安全删除 fixture CLI 必须存在'
     $productionCommand = Get-Command -Name $productionEntryPath
@@ -917,7 +921,9 @@ try {
     Assert-True ($partialTargetReappearedError -match '重新出现') 'purging transaction 原目标重新出现必须返回稳定原因'
     Assert-True ([IO.Directory]::Exists([string]$partialTargetReappeared.targetPath)) '原目标重新出现拒绝不得触及新目录'
     Assert-True ([IO.Directory]::Exists([string]$partialTargetReappeared.quarantinePath)) '原目标重新出现拒绝必须保留 quarantine'
+}
 
+if ($runAllSlices -or $Slice -ceq 'Extended') {
     $rootParentEscapeError = Assert-Throws -Message 'minimumDescendantDepth=0 不得授权父目录' -Action {
         & $entryPath `
             -Mode Plan `
@@ -1973,8 +1979,13 @@ try {
     Assert-True `
         ([IO.File]::ReadAllText($linkAwareExternalFile) -ceq 'must-survive') `
         '删除 hard link 目录项不得触及外部源文件'
+}
 
-    [pscustomobject][ordered]@{ ok = $true; suite = 'CodexSafeTreeDelete'; slices = 12 }
+    if ($runAllSlices) {
+        [pscustomobject][ordered]@{ ok = $true; suite = 'CodexSafeTreeDelete'; slices = 12 }
+    } else {
+        [pscustomobject][ordered]@{ ok = $true; suite = 'CodexSafeTreeDelete'; slice = $Slice; slices = 6 }
+    }
 } finally {
     if ([IO.Directory]::Exists($linkAwareJunctionPath)) {
         & $env:ComSpec /d /c rmdir $linkAwareJunctionPath | Out-Null

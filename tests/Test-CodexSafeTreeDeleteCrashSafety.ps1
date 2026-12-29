@@ -404,7 +404,7 @@ function Invoke-CrashCaseProcess {
     return Complete-CrashCaseProcess -Handle (Start-CrashCaseProcess -Case $Case)
 }
 
-function Invoke-ApplyCrashCaseProcess {
+function Start-ApplyCrashCaseProcess {
     param([Parameter(Mandatory)][object]$Case)
 
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -437,15 +437,24 @@ function Invoke-ApplyCrashCaseProcess {
 
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $start
+    Assert-True $process.Start() 'apply crash fixture 必须启动'
+    return [pscustomobject][ordered]@{
+        process = $process
+        stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        stderrTask = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Complete-ApplyCrashCaseProcess {
+    param([Parameter(Mandatory)][object]$Handle)
+
+    $process = $Handle.process
     try {
-        Assert-True $process.Start() 'apply crash fixture 必须启动'
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
         Assert-True ($process.WaitForExit(20000)) 'apply crash fixture 必须在 20 秒内退出'
         return [pscustomobject][ordered]@{
             exitCode = $process.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+            stdout = $Handle.stdoutTask.GetAwaiter().GetResult()
+            stderr = $Handle.stderrTask.GetAwaiter().GetResult()
         }
     } finally {
         if (-not $process.HasExited) {
@@ -454,6 +463,11 @@ function Invoke-ApplyCrashCaseProcess {
         }
         $process.Dispose()
     }
+}
+
+function Invoke-ApplyCrashCaseProcess {
+    param([Parameter(Mandatory)][object]$Case)
+    return Complete-ApplyCrashCaseProcess -Handle (Start-ApplyCrashCaseProcess -Case $Case)
 }
 
 function Get-CaseJournal {
@@ -964,51 +978,23 @@ try {
 
 $adversarialScenarios = 0
 $applyCrashCase = $null
-try {
-    $applyCrashCase = New-ApplyCrashCase
-    $applyCrashResult = Invoke-ApplyCrashCaseProcess -Case $applyCrashCase
-    Assert-True ($applyCrashResult.exitCode -ne 0) `
-        "apply crash fixture 必须非零退出：stdout=$($applyCrashResult.stdout) stderr=$($applyCrashResult.stderr)"
-    Assert-True (
-        [IO.File]::Exists((Join-Path $applyCrashCase.markerRoot 'after-quarantine-rename.marker'))
-    ) 'Apply hard crash 必须命中 rename 后、状态发布前 checkpoint'
-    Assert-True (-not [IO.Directory]::Exists([string]$applyCrashCase.targetPath)) `
-        'Apply hard crash 后原目标必须保持缺失'
-    Assert-True ([IO.Directory]::Exists([string]$applyCrashCase.quarantinePath)) `
-        'Apply hard crash 后 quarantine 必须保留'
-    $preparedTransaction = Read-JsonDocument -Path ([string]$applyCrashCase.transactionPath)
-    Assert-True ($preparedTransaction.status -ceq 'prepared') `
-        'Apply hard crash 必须留下 rename 前已发布的 prepared transaction'
-    Assert-True (@($preparedTransaction.directoryCommitAnchors).Count -eq 0) `
-        'prepared transaction 不得包含 directory commit anchor'
-    $applyCrashRecovery = & $entryPath `
-        -Mode BatchPurge `
-        -TargetPaths @([string]$applyCrashCase.targetPath) `
-        -CapabilityRoot ([string]$applyCrashCase.targetPath) `
-        -ConfirmApply `
-        -ConfirmPurge `
-        -FixturePolicyPath ([string]$applyCrashCase.policyPath) `
-        -FixtureEvidenceRoot ([string]$applyCrashCase.evidenceRoot)
-    Assert-True ($applyCrashRecovery.completed -eq $true) `
-        'Apply hard crash 后 BatchPurge 必须完成受管恢复'
-    Assert-True ($applyCrashRecovery.recoveredCount -eq 1) `
-        'Apply hard crash 后 BatchPurge 必须识别 prepared recovery transaction'
-    Assert-True (-not [IO.Directory]::Exists([string]$applyCrashCase.quarantinePath)) `
-        'Apply hard crash recovery 必须清理 quarantine'
-    $recoveredTransaction = Read-JsonDocument -Path ([string]$applyCrashCase.transactionPath)
-    Assert-True ($recoveredTransaction.status -ceq 'purged') `
-        'Apply hard crash recovery 必须将 transaction 收尾为 purged'
-    $adversarialScenarios++
-} finally {
-    if ($null -ne $applyCrashCase) {
-        Remove-TestTree -Path ([string]$applyCrashCase.caseRoot)
-    }
-}
-
+$publishCrashCase = $null
+$emptyPublishCrashCase = $null
+$applyCrashHandle = $null
+$publishCrashHandle = $null
+$emptyPublishCrashHandle = $null
 $applyRaceRoot = Join-Path `
     'D:\Codex\projects' `
     ('.safe-tree-delete-apply-race-{0}' -f [guid]::NewGuid().ToString('N'))
+$purgeRaceCase = $null
+$orphanCommitCase = $null
 try {
+    # Overlap the two independent crash subprocesses (<= 2 concurrent child pwsh) with the in-process adversarial checks.
+    $applyCrashCase = New-ApplyCrashCase
+    $publishCrashCase = New-PublishCrashCase
+    $applyCrashHandle = Start-ApplyCrashCaseProcess -Case $applyCrashCase
+    $publishCrashHandle = Start-CrashCaseProcess -Case $publishCrashCase
+
     $applyRaceTarget = Join-Path $applyRaceRoot '.codex'
     $applyRaceEvidenceRoot = Join-Path $applyRaceRoot 'evidence'
     $applyRacePolicyPath = Join-Path $applyRaceRoot 'policy.json'
@@ -1069,12 +1055,7 @@ try {
     Assert-True ($applyRacePurge.purged -eq $true) `
         '并发 Apply 后的已隔离 transaction 必须仍可正常 Purge'
     $adversarialScenarios++
-} finally {
-    Remove-TestTree -Path $applyRaceRoot
-}
 
-$purgeRaceCase = $null
-try {
     $purgeRaceCase = New-CrashCase -Scenario 'PurgeRace'
     $purgeRaceTransactionSnapshot = Get-TransactionSnapshot `
         -TransactionPath ([string]$purgeRaceCase.apply.transactionPath)
@@ -1105,14 +1086,7 @@ try {
     Assert-True (-not [IO.Directory]::Exists([string]$purgeRaceCase.apply.quarantinePath)) `
         '并发 Purge 完成后 quarantine 必须保持缺失'
     $adversarialScenarios++
-} finally {
-    if ($null -ne $purgeRaceCase) {
-        Remove-TestTree -Path ([string]$purgeRaceCase.caseRoot)
-    }
-}
 
-$orphanCommitCase = $null
-try {
     $orphanCommitCase = New-CrashCase -Scenario 'UnanchoredCommit'
     $orphanCommitPath = Join-Path `
         $orphanCommitCase.runDirectory `
@@ -1143,16 +1117,48 @@ try {
     Assert-True ($orphanTransaction.status -ceq 'purging') `
         '未锚定 commit 拒绝不得伪造 purged transaction'
     $adversarialScenarios++
-} finally {
-    if ($null -ne $orphanCommitCase) {
-        Remove-TestTree -Path ([string]$orphanCommitCase.caseRoot)
-    }
-}
 
-$publishCrashCase = $null
-try {
-    $publishCrashCase = New-PublishCrashCase
-    $publishCrashResult = Invoke-CrashCaseProcess -Case $publishCrashCase
+    $applyCrashResult = Complete-ApplyCrashCaseProcess -Handle $applyCrashHandle
+    $applyCrashHandle = $null
+    # Launch the third crash subprocess as soon as the first exits so <= 2 child pwsh run concurrently.
+    $emptyPublishCrashCase = New-PublishCrashCase -EmptyProjectState
+    $emptyPublishCrashHandle = Start-CrashCaseProcess -Case $emptyPublishCrashCase
+
+    Assert-True ($applyCrashResult.exitCode -ne 0) `
+        "apply crash fixture 必须非零退出：stdout=$($applyCrashResult.stdout) stderr=$($applyCrashResult.stderr)"
+    Assert-True (
+        [IO.File]::Exists((Join-Path $applyCrashCase.markerRoot 'after-quarantine-rename.marker'))
+    ) 'Apply hard crash 必须命中 rename 后、状态发布前 checkpoint'
+    Assert-True (-not [IO.Directory]::Exists([string]$applyCrashCase.targetPath)) `
+        'Apply hard crash 后原目标必须保持缺失'
+    Assert-True ([IO.Directory]::Exists([string]$applyCrashCase.quarantinePath)) `
+        'Apply hard crash 后 quarantine 必须保留'
+    $preparedTransaction = Read-JsonDocument -Path ([string]$applyCrashCase.transactionPath)
+    Assert-True ($preparedTransaction.status -ceq 'prepared') `
+        'Apply hard crash 必须留下 rename 前已发布的 prepared transaction'
+    Assert-True (@($preparedTransaction.directoryCommitAnchors).Count -eq 0) `
+        'prepared transaction 不得包含 directory commit anchor'
+    $applyCrashRecovery = & $entryPath `
+        -Mode BatchPurge `
+        -TargetPaths @([string]$applyCrashCase.targetPath) `
+        -CapabilityRoot ([string]$applyCrashCase.targetPath) `
+        -ConfirmApply `
+        -ConfirmPurge `
+        -FixturePolicyPath ([string]$applyCrashCase.policyPath) `
+        -FixtureEvidenceRoot ([string]$applyCrashCase.evidenceRoot)
+    Assert-True ($applyCrashRecovery.completed -eq $true) `
+        'Apply hard crash 后 BatchPurge 必须完成受管恢复'
+    Assert-True ($applyCrashRecovery.recoveredCount -eq 1) `
+        'Apply hard crash 后 BatchPurge 必须识别 prepared recovery transaction'
+    Assert-True (-not [IO.Directory]::Exists([string]$applyCrashCase.quarantinePath)) `
+        'Apply hard crash recovery 必须清理 quarantine'
+    $recoveredTransaction = Read-JsonDocument -Path ([string]$applyCrashCase.transactionPath)
+    Assert-True ($recoveredTransaction.status -ceq 'purged') `
+        'Apply hard crash recovery 必须将 transaction 收尾为 purged'
+    $adversarialScenarios++
+
+    $publishCrashResult = Complete-CrashCaseProcess -Handle $publishCrashHandle
+    $publishCrashHandle = $null
     Assert-True ($publishCrashResult.exitCode -ne 0) `
         "publish crash fixture 必须非零退出：stdout=$($publishCrashResult.stdout) stderr=$($publishCrashResult.stderr)"
     Assert-True `
@@ -1244,16 +1250,9 @@ try {
     Assert-True ($purgedTransaction.status -ceq 'purged') `
         '收口后 transaction 必须为 purged'
     $adversarialScenarios++
-} finally {
-    if ($null -ne $publishCrashCase) {
-        Remove-TestTree -Path ([string]$publishCrashCase.caseRoot)
-    }
-}
 
-$emptyPublishCrashCase = $null
-try {
-    $emptyPublishCrashCase = New-PublishCrashCase -EmptyProjectState
-    $emptyPublishCrashResult = Invoke-CrashCaseProcess -Case $emptyPublishCrashCase
+    $emptyPublishCrashResult = Complete-CrashCaseProcess -Handle $emptyPublishCrashHandle
+    $emptyPublishCrashHandle = $null
     Assert-True ($emptyPublishCrashResult.exitCode -ne 0) `
         "empty-project-state publish crash fixture 必须非零退出：stdout=$($emptyPublishCrashResult.stdout) stderr=$($emptyPublishCrashResult.stderr)"
     Assert-True `
@@ -1346,8 +1345,30 @@ try {
         'empty-project-state 收口后 transaction 必须为 purged'
     $adversarialScenarios++
 } finally {
-    if ($null -ne $emptyPublishCrashCase) {
-        Remove-TestTree -Path ([string]$emptyPublishCrashCase.caseRoot)
+    foreach ($pendingHandle in @($applyCrashHandle, $publishCrashHandle, $emptyPublishCrashHandle)) {
+        if ($null -ne $pendingHandle) {
+            try { if (-not $pendingHandle.process.HasExited) { $pendingHandle.process.Kill($true); [void]$pendingHandle.process.WaitForExit(1000) } } catch {}
+            try { $pendingHandle.process.Dispose() } catch {}
+        }
+    }
+    $cleanupErrors = [Collections.Generic.List[string]]::new()
+    foreach ($cleanupPath in @(
+        $(if ($null -ne $emptyPublishCrashCase) { [string]$emptyPublishCrashCase.caseRoot }),
+        $(if ($null -ne $publishCrashCase) { [string]$publishCrashCase.caseRoot }),
+        $(if ($null -ne $orphanCommitCase) { [string]$orphanCommitCase.caseRoot }),
+        $(if ($null -ne $purgeRaceCase) { [string]$purgeRaceCase.caseRoot }),
+        $applyRaceRoot,
+        $(if ($null -ne $applyCrashCase) { [string]$applyCrashCase.caseRoot })
+    )) {
+        if ([string]::IsNullOrWhiteSpace($cleanupPath)) { continue }
+        try {
+            Remove-TestTree -Path $cleanupPath
+        } catch {
+            $cleanupErrors.Add("${cleanupPath}: $($_.Exception.Message)")
+        }
+    }
+    if ($cleanupErrors.Count -gt 0) {
+        Write-Warning ('CrashSafety adversarial cleanup errors: ' + ($cleanupErrors -join '; '))
     }
 }
 

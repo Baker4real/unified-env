@@ -13,6 +13,7 @@ const POWERSHELL_EXECUTABLE = process.env.PWSH_PATH || 'pwsh';
 const SERIAL_POWERSHELL_TESTS = new Set();
 // Dispatch heaviest suites first in parallel mode so long suites do not sit at the tail leaving workers idle.
 const HEAVY_POWERSHELL_PRIORITY = Object.freeze([
+  'test-hostdiagnostics.ps1',
   'test-backupretentionvalidation.ps1',
   'test-projectlocalenvrebuilddryrunplan.ps1',
   'test-codexscriptsownershiplint.ps1',
@@ -35,13 +36,13 @@ const HEAVY_POWERSHELL_PRIORITY = Object.freeze([
   'test-codexsafetreedeletephase3integration.ps1',
   'test-codexsafetreedeletephase1integration.ps1',
   'test-codexsafetreedeletedeployment.ps1',
+  'test-codexsafetreedeletecrashsafety.ps1',
+  'test-codexsafetreedelete.ps1',
   'test-codexsafetreedeletehashreuse.ps1',
   'test-codexsafetreedeletepurgebatch.ps1',
   'test-codexsafetreedeletepurgehashreuse.ps1',
   'test-codexsafetreedeleteparallelismbenchmark.ps1',
   'test-codexsafetreedeletecontrolplane.ps1',
-  'test-codexsafetreedelete.ps1',
-  'test-codexsafetreedeletecrashsafety.ps1',
   'test-codexsafetreedeleterealhistorybenchmark.ps1',
   'test-codexsafetreedeletestatus.ps1',
   'test-codexsafetreedeleterestore.ps1',
@@ -133,8 +134,15 @@ const STATE_PATH_REPAIR_HARDENING_CASES = Object.freeze([
   'I13', 'I14', 'I15', 'I16', 'I17', 'I18', 'I19', 'I20', 'I21', 'I22', 'I23',
   'I24', 'I25', 'I26',
 ]);
+// Ordered heaviest-first so the longest ControlPlane slice (Retry) starts at t=0.
 const CONTROL_PLANE_SLICES = Object.freeze([
-  'Core', 'ProducerFencing', 'Retry', 'Reclaim',
+  'Retry', 'ProducerFencing', 'Reclaim', 'Core',
+]);
+const SAFE_TREE_DELETE_SLICES = Object.freeze([
+  'Core', 'Extended',
+]);
+const HOST_DIAGNOSTICS_SLICES = Object.freeze([
+  'Core', 'Extended',
 ]);
 const PARAMETERIZED_TESTS = Object.freeze([
   {
@@ -151,6 +159,16 @@ const PARAMETERIZED_TESTS = Object.freeze([
     name: 'Test-CodexSafeTreeDeleteControlPlane.ps1',
     paramName: '-Slice',
     cases: CONTROL_PLANE_SLICES,
+  },
+  {
+    name: 'Test-CodexSafeTreeDelete.ps1',
+    paramName: '-Slice',
+    cases: SAFE_TREE_DELETE_SLICES,
+  },
+  {
+    name: 'Test-HostDiagnostics.ps1',
+    paramName: '-Slice',
+    cases: HOST_DIAGNOSTICS_SLICES,
   },
 ]);
 
