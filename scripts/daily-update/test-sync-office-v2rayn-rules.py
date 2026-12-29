@@ -27,6 +27,7 @@ prepend:
   - PROCESS-NAME,GameViewer.exe,DIRECT
   - DOMAIN-REGEX,^content[0-9]*\\.steamserver\\.net$,DIRECT
   - DOMAIN,ai.huanling.icu,🇨🇳 Taiwan | 02
+  - DOMAIN-SUFFIX,huanling.icu,Proxies
   - GEOSITE,category-ai-!cn,🤖 其他 AI
 append: []
 """
@@ -40,19 +41,25 @@ const CLAUDE_DOMAINS = ['anthropic.com', 'claude.ai'];
 class SyncOfficeV2rayNRulesTests(unittest.TestCase):
     def test_translates_and_preserves_precedence_and_skips_missing_srs(self) -> None:
         rules, meta = mod.translate_home_rules_to_v2rayn(SAMPLE_YAML, SAMPLE_JS)
-        self.assertEqual(3, len(rules))
-        ip_rule, proxy_rule, direct_rule = rules
+        self.assertEqual(4, len(rules))
+        ip_rule, huanling_rule, proxy_rule, direct_rule = rules
         self.assertEqual("direct", ip_rule["OutboundTag"])
         self.assertIn("100.64.0.0/10", ip_rule["Ip"])
         self.assertIn("fd7a:115c:a1e0::/48", ip_rule["Ip"])
+
+        self.assertEqual("Huanling", huanling_rule["OutboundTag"])
+        self.assertEqual(["full:ai.huanling.icu", "domain:huanling.icu"], huanling_rule["Domain"])
+        self.assertEqual(2, meta["huanlingDomainCount"])
 
         self.assertEqual("proxy", proxy_rule["OutboundTag"])
         for dom in (
             "domain:openai.com", "domain:chatgpt.com", "domain:anthropic.com",
             "domain:tailscale.com", "full:public-ubiservices.ubi.com",
-            "full:dd.ubisoft.com", "domain:datadome.co", "full:ai.huanling.icu",
+            "full:dd.ubisoft.com", "domain:datadome.co",
         ):
             self.assertIn(dom, proxy_rule["Domain"])
+        self.assertNotIn("full:ai.huanling.icu", proxy_rule["Domain"])
+        self.assertNotIn("domain:huanling.icu", proxy_rule["Domain"])
         self.assertNotIn("geosite:category-ai-!cn", proxy_rule["Domain"])
 
         self.assertEqual("direct", direct_rule["OutboundTag"])
@@ -78,6 +85,15 @@ class SyncOfficeV2rayNRulesTests(unittest.TestCase):
         _, m2 = mod.translate_home_rules_to_v2rayn(SAMPLE_YAML, SAMPLE_JS)
         self.assertEqual(m1["canonicalSha256"], m2["canonicalSha256"])
 
+    def test_huanling_always_stays_in_office_huanling_group_even_if_home_uses_direct(self) -> None:
+        direct_home_yaml = SAMPLE_YAML.replace("DOMAIN,ai.huanling.icu,🇨🇳 Taiwan | 02", "DOMAIN,ai.huanling.icu,DIRECT")
+        rules, _ = mod.translate_home_rules_to_v2rayn(direct_home_yaml, SAMPLE_JS)
+        huanling_rule = next(r for r in rules if r["OutboundTag"] == "Huanling")
+        direct_rule = next(r for r in rules if r["OutboundTag"] == "direct" and "Domain" in r)
+        self.assertIn("full:ai.huanling.icu", huanling_rule["Domain"])
+        self.assertIn("domain:huanling.icu", huanling_rule["Domain"])
+        self.assertNotIn("full:ai.huanling.icu", direct_rule["Domain"])
+
     def test_apply_script_stays_under_office_encoded_limit_and_passes_syntax_check(self) -> None:
         import base64
         import subprocess
@@ -101,6 +117,8 @@ class SyncOfficeV2rayNRulesTests(unittest.TestCase):
             mod.run_office_ps1 = orig
 
         ps_code = captured["ps_code"]
+        self.assertIn(r"D:\Dev\runtimes\python\3.15\python.exe", ps_code)
+        self.assertNotIn("python314-official", ps_code)
         enc_len = len(base64.b64encode(ps_code.encode("utf-16le")).decode("ascii"))
         self.assertLess(enc_len, 24000, f"Office encoded PS payload too close to 30000 limit: {enc_len}")
 

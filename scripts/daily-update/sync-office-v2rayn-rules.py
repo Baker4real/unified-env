@@ -82,14 +82,16 @@ def translate_home_rules_to_v2rayn(
 
     Preserves precedence:
       1. Tailscale CGNAT IP-CIDR -> direct
-      2. Tailscale control plane & AI / OpenAI / Claude / Huanling / Leak-check / Ubisoft-auth exceptions -> proxy
-      3. Domestic / UU Remote / Tencent Video / Bilibili / Alipay / Steam CDN / SteamPY / Ubisoft direct -> direct
+      2. Huanling domains (ai.huanling.icu, huanling.icu) -> dedicated Huanling PolicyGroup (HK/JP/TW/SG/US fastest)
+      3. Tailscale control plane & AI / OpenAI / Claude / Leak-check / Ubisoft-auth exceptions -> proxy (OpenAI)
+      4. Domestic / UU Remote / Tencent Video / Bilibili / Alipay / Steam CDN / SteamPY / Ubisoft direct -> direct
     """
     clash_rules = parse_clash_prepend_rules(yaml_text)
     openai_domains = extract_js_string_array(js_text, "OPENAI_DOMAINS")
     claude_domains = extract_js_string_array(js_text, "CLAUDE_DOMAINS")
 
     direct_ips: list[str] = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
+    huanling_domains: list[str] = []
     proxy_domains: list[str] = []
     direct_domains: list[str] = []
     skipped: list[dict] = []
@@ -134,10 +136,16 @@ def translate_home_rules_to_v2rayn(
                 skipped.append({"rule": rule, "reason": "non-direct-ip-cidr"})
         elif kind == "DOMAIN-SUFFIX":
             entry = f"domain:{payload}"
-            add_unique(direct_domains if is_direct else proxy_domains, entry)
+            if payload.lower() == "huanling.icu" or payload.lower().endswith(".huanling.icu"):
+                add_unique(huanling_domains, entry)
+            else:
+                add_unique(direct_domains if is_direct else proxy_domains, entry)
         elif kind == "DOMAIN":
             entry = f"full:{payload}"
-            add_unique(direct_domains if is_direct else proxy_domains, entry)
+            if payload.lower() == "huanling.icu" or payload.lower().endswith(".huanling.icu"):
+                add_unique(huanling_domains, entry)
+            else:
+                add_unique(direct_domains if is_direct else proxy_domains, entry)
         elif kind == "DOMAIN-REGEX":
             entry = f"regexp:{payload}"
             add_unique(direct_domains if is_direct else proxy_domains, entry)
@@ -152,9 +160,11 @@ def translate_home_rules_to_v2rayn(
         else:
             skipped.append({"rule": rule, "reason": f"unsupported-kind:{kind}"})
 
-    # Ensure proxy exceptions take precedence over broader direct suffixes (e.g., dd.ubisoft.com before ubisoft.com)
-    # Remove any accidental overlap from direct_domains that appears identically in proxy_domains
-    proxy_set = set(proxy_domains)
+    # Ensure Huanling & proxy exceptions take precedence over broader direct suffixes
+    # Remove any accidental overlap from proxy_domains/direct_domains
+    huanling_set = set(huanling_domains)
+    proxy_domains = [d for d in proxy_domains if d not in huanling_set]
+    proxy_set = set(proxy_domains) | huanling_set
     direct_domains = [d for d in direct_domains if d not in proxy_set]
 
     v2_rules: list[dict] = [
@@ -165,6 +175,16 @@ def translate_home_rules_to_v2rayn(
             "Enabled": True,
             "Remarks": f"{MANAGED_PREFIX}Tailscale直连IP",
         },
+    ]
+    if huanling_domains:
+        v2_rules.append({
+            "Id": deterministic_id("huanling-fastest"),
+            "OutboundTag": "Huanling",
+            "Domain": huanling_domains,
+            "Enabled": True,
+            "Remarks": f"{MANAGED_PREFIX}幻灵专属最快出口",
+        })
+    v2_rules.extend([
         {
             "Id": deterministic_id("proxy-domains"),
             "OutboundTag": "proxy",
@@ -179,7 +199,7 @@ def translate_home_rules_to_v2rayn(
             "Enabled": True,
             "Remarks": f"{MANAGED_PREFIX}国内与UU直连域名",
         },
-    ]
+    ])
 
     canonical_hash = hashlib.sha256(
         json.dumps(v2_rules, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -188,6 +208,7 @@ def translate_home_rules_to_v2rayn(
         "canonicalSha256": canonical_hash,
         "sourceClashRuleCount": len(clash_rules),
         "directIpCount": len(direct_ips),
+        "huanlingDomainCount": len(huanling_domains),
         "proxyDomainCount": len(proxy_domains),
         "directDomainCount": len(direct_domains),
         "skippedCount": len(skipped),
@@ -352,7 +373,7 @@ c.close()
 if ic!="ok": raise RuntimeError(ic)
 print(json.dumps({{"routingId":rid,"ruleCount":len(merged)}}))
 '@
-    $pyOut = & 'D:\\Codex\\tools\\python314-official\\python.exe' -B -X utf8 -c $pyUpdate '{rules_b64}'
+    $pyOut = & 'D:\\Dev\\runtimes\\python\\3.15\\python.exe' -B -X utf8 -c $pyUpdate '{rules_b64}'
     if ($LASTEXITCODE -ne 0) {{ throw "SQLite routing update failed: $pyOut" }}
     $dbRes = $pyOut | ConvertFrom-Json
     Start-V2rayN
@@ -362,6 +383,7 @@ print(json.dumps({{"routingId":rid,"ruleCount":len(merged)}}))
     $sbRaw = [IO.File]::ReadAllText('D:\\v2rayN-windows-64\\binConfigs\\config.json', $utf8)
     $hasUuDirect = ($sbRaw -match 'uuyc\\.163\\.com')
     $hasOpenAi = ($sbRaw -match 'openai\\.com')
+    $hasHuanlingGroup = ($sbRaw -match 'office-huanling-proxy-Huanling')
     $openaiCode = (& curl.exe -sS --max-time 8 --ssl-no-revoke --proxy 'http://127.0.0.1:10808' --noproxy '' -o NUL -w '%{{http_code}}' 'https://api.openai.com/v1/models' 2>&1) -join ''
     $uuycCode = (& curl.exe -sS --max-time 6 --ssl-no-revoke --proxy 'http://127.0.0.1:10808' --noproxy '' -o NUL -w '%{{http_code}}' 'https://uuyc.163.com/' 2>&1) -join ''
     if (-not $proxyOk -or -not $socksUp -or -not $hasUuDirect -or -not $hasOpenAi -or $openaiCode -eq '403') {{
@@ -372,12 +394,12 @@ print(json.dumps({{"routingId":rid,"ruleCount":len(merged)}}))
     $rbCode = "if (`$env:CODEX_REMOTE_EXECUTION_TARGET -ne 'office') {{ throw 'Remote execution context required: office' }}`n. 'D:\\Codex\\.codex\\tools\\office-v2rayn\\V2rayNOps.ps1'`nInitialize-Ops -Kind 'homesync-rollback'; Enter-OpsLock -WaitSeconds 30`ntry {{ Suspend-FailSafe; Stop-V2rayN; Copy-Item -LiteralPath '$dbBak' -Destination 'D:\\v2rayN-windows-64\\guiConfigs\\guiNDB.db' -Force; Start-V2rayN }} finally {{ Resume-FailSafe; Exit-OpsLock }}`n[pscustomobject]@{{ status='rolled-back'; restoredFrom='$dbBak' }} | ConvertTo-Json -Compress"
     [IO.File]::WriteAllText($rbPath, $rbCode, $utf8)
     $rbPy = 'import hashlib,json,sqlite3;c=sqlite3.connect(r"file:D:\\v2rayN-windows-64\\guiConfigs\\guiNDB.db?mode=ro",uri=True);rules=json.loads(c.execute("SELECT RuleSet FROM RoutingItem WHERE IsActive=1 LIMIT 1").fetchone()[0]);c.close();m=[x for x in rules if str(x.get("Remarks","")).startswith("[HomeSync] ")];print(json.dumps({{"managedCount":len(m),"managedSha256":hashlib.sha256(json.dumps(m,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest(),"totalRules":len(rules)}}))'
-    $verifyObj = (& 'D:\\Codex\\tools\\python314-official\\python.exe' -B -X utf8 -c $rbPy) | ConvertFrom-Json
+    $verifyObj = (& 'D:\\Dev\\runtimes\\python\\3.15\\python.exe' -B -X utf8 -c $rbPy) | ConvertFrom-Json
     $resJson = [pscustomobject]@{{
         status='applied'; routingId=$dbRes.routingId; totalRules=$verifyObj.totalRules; managedCount=$verifyObj.managedCount;
         managedSha256=$verifyObj.managedSha256; hashMatchesExpected=($verifyObj.managedSha256 -eq '{expected_sha}');
         proxyHealthy=$proxyOk; socks10808Listening=$socksUp; clashApi10813Listening=$clashApiUp;
-        singboxHasUuDirect=$hasUuDirect; singboxHasOpenAi=$hasOpenAi; openaiApiHttpCode=$openaiCode; uuycHttpCode=$uuycCode;
+        singboxHasUuDirect=$hasUuDirect; singboxHasOpenAi=$hasOpenAi; singboxHasHuanlingGroup=$hasHuanlingGroup; openaiApiHttpCode=$openaiCode; uuycHttpCode=$uuycCode;
         backupDb=$dbBak; rollbackScript=$rbPath
     }} | ConvertTo-Json -Compress
     Write-Output ("HOMESYNC_RESULT_JSON:" + $resJson)
