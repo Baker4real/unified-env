@@ -139,6 +139,9 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
         for cmd in seen_cmds:
             self.assertEqual(cmd[0], "curl.exe")
             self.assertIn("--ssl-no-revoke", cmd, f"Missing --ssl-no-revoke in {cmd}")
+        post_cmds = [cmd for cmd in seen_cmds if "--data-binary" in cmd]
+        self.assertEqual(len(post_cmds), 1)
+        self.assertIn("Expect:", post_cmds[0], f"POST --data-binary must pass -H Expect: to prevent 1s 100-continue stall: {post_cmds[0]}")
 
     def test_intermediate_tick_keeps_fast_active_node_and_escalates_on_degradation(self) -> None:
         with tempfile.TemporaryDirectory(dir=TEST_TMP_DIR) as td:

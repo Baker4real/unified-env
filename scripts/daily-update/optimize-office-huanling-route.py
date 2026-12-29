@@ -456,6 +456,7 @@ def probe_proxy_bandwidth(
                 "-x", proxy_url,
                 "-X", "POST",
                 "-H", "Content-Type: application/octet-stream",
+                "-H", "Expect:",
                 "--data-binary", f"@{payload_file}",
                 "-w", "%{http_code} %{time_appconnect} %{time_total}",
                 AI_UPLOAD_URL,

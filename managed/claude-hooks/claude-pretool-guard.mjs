@@ -594,6 +594,35 @@ function unquotedDotParameterReason(hit) {
     `（${GUIDANCE}\\windows-pwsh-command-guidelines\\native-cli-arguments.md）。`
 }
 
+// Rule 30. PowerShell silently drops a bare $null argument passed to native curl/curl.exe, so `-o $null -w "..."`
+// passes `-o -w` (swallowing `-w` as output filename and parsing the format string as a malformed URL).
+const CURL_NULL_ARG_FLAGS = new Set([
+  '-o', '--output', '-D', '--dump-header', '-c', '--cookie-jar', '-T', '--upload-file', '-K', '--config'
+])
+
+export function curlNullArgument(command) {
+  for (const words of simpleCommands(command)) {
+    if (!words.length) continue
+    let idx = 0
+    if (words[0] === '&') idx = 1
+    const exe = (words[idx] || '').replace(/^['"]|['"]$/g, '')
+    const base = exe.replace(/.*[/\\]/, '').toLowerCase()
+    if (base !== 'curl' && base !== 'curl.exe') continue
+    for (let i = idx + 1; i + 1 < words.length; i++) {
+      if (words[i] === '--%') break
+      if (CURL_NULL_ARG_FLAGS.has(words[i]) && /^\$null$/i.test(words[i + 1])) {
+        return { flag: words[i], value: words[i + 1] }
+      }
+    }
+  }
+  return null
+}
+
+function curlNullArgumentReason(hit) {
+  return `PowerShell 向原生命令 curl 传入裸 ${hit.value} 时会静默丢弃该参数，导致 ${hit.flag} 吃掉后续参数（例如把 -w 当成输出文件名、把格式串当成非法 URL 报 curl: (3) URL rejected）。` +
+    `Windows 下请改为传入 NUL（如 curl.exe -sS ${hit.flag} NUL -w "..." <url>），不要写 ${hit.flag} ${hit.value}。`
+}
+
 // git clone options that take a separate value, so the value is not mistaken for the source repository.
 const CLONE_VALUE_OPTIONS = new Set([
   '-o', '--origin', '-b', '--branch', '-u', '--upload-pack', '-c', '--config', '-j', '--jobs',
@@ -2097,6 +2126,8 @@ export function evaluate(payload, io = defaultIo) {
     }
     const dotParam = unquotedDotParameter(command)
     if (dotParam) return unquotedDotParameterReason(dotParam)
+    const curlNull = curlNullArgument(command)
+    if (curlNull) return curlNullArgumentReason(curlNull)
     const wildPath = rgWildcardPath(command)
     if (wildPath) return rgWildcardReason(wildPath)
     if (LIKE_DOUBLE_QUESTION.test(command)) {
@@ -2207,6 +2238,16 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'", false],
     ['PowerShell', 'magpie provider models ai "-deepseek-v4.1-flash-1214"', false],
     ['PowerShell', 'curl --http1.1 https://example.com', false],
+    // Rule 30: PowerShell drops bare $null passed to native curl, so -o swallows the next flag.
+    ['PowerShell', 'curl.exe -sS -o $null -w "%{http_code}" https://example.com', true],
+    ['PowerShell', 'curl --output $null https://example.com', true],
+    [TERMINAL_TOOL, 'curl.exe --ssl-no-revoke -x http://127.0.0.1:17897 -o $null -w "code=%{http_code}" https://ai.huanling.icu/v1/models', true],
+    ['PowerShell', "& 'C:\\Windows\\System32\\curl.exe' -D $null -o NUL https://example.com", true],
+    ['PowerShell', 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com', false],
+    ['PowerShell', "curl.exe -sS -o 'NUL' https://example.com", false],
+    ['PowerShell', 'curl.exe -sS https://example.com > $null', false],
+    ['PowerShell', 'Write-Output "curl.exe -o $null"', false],
+    ['Bash', 'curl -sS -o $null https://example.com', false],
     ['PowerShell', 'foo --deepseek-v4.1-flash-1214', false],
     ['PowerShell', 'git log -1.5', false],
     ['PowerShell', 'foo -1a.b', false],

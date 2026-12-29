@@ -1460,6 +1460,35 @@ Assert-Case 'preflight rejects PowerShell pipeline into remote ssh bare POSIX sh
     }
 }
 
+Assert-Case 'preflight rejects native curl passing bare $null to file-taking flags' {
+    $invalidCases = @(
+        'curl.exe -sS -o $null -w "%{http_code}" https://example.com; "CURL-NULL-SECRET-SENTINEL"',
+        'curl --output $null https://example.com',
+        '& "C:\Windows\System32\curl.exe" -D $null -o NUL https://example.com',
+        'curl.exe -c $null https://example.com'
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'native-argument-error command=curl reason=native-null-argument') {
+            throw "Bare `$null native curl argument was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('CURL-NULL-SECRET-SENTINEL')) {
+            throw 'native-null-argument rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        'curl.exe -sS -o NUL -w "%{http_code}" https://example.com',
+        'curl.exe -sS https://example.com > $null',
+        'Write-Output "curl.exe -o $null"'
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Valid curl invocation was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
 Assert-Case 'public subprocess CLI enforces CheckOnly pass and rejection' {
     $ok = Invoke-PublicCliSubprocess @('-CommandText', '[pscustomobject]@{ ok = $true } | ConvertTo-Json -Compress', '-CheckOnly')
     if ($ok.exitCode -ne 0 -or $ok.stderr) {

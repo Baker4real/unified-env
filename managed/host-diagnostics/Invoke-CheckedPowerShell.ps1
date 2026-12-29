@@ -530,6 +530,43 @@ foreach ($pipeline in $ast.FindAll({ param($node) $node -is [System.Management.A
     }
 }
 
+# PowerShell 7 silently drops a bare $null argument passed to a native executable such as curl/curl.exe, so
+# `curl.exe -o $null -w "..." https://...` passes `-o -w` (swallowing `-w` as filename and failing with URL rejected).
+$curlFileArgFlags = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
+    '-o', '--output', '-D', '--dump-header', '-c', '--cookie-jar', '-T', '--upload-file', '-K', '--config'
+), [System.StringComparer]::Ordinal)
+foreach ($cmdAst in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    $elements = @($cmdAst.CommandElements)
+    if ($elements.Count -lt 3) { continue }
+    $exeElem = $elements[0]
+    if ($exeElem -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
+    $exeBase = [IO.Path]::GetFileNameWithoutExtension($exeElem.Value)
+    if ($exeBase -ine 'curl') { continue }
+    for ($i = 1; $i -lt $elements.Count; $i++) {
+        $elem = $elements[$i]
+        $flagText = $null
+        if ($elem -is [System.Management.Automation.Language.CommandParameterAst]) {
+            $flagText = $elem.Extent.Text
+        } elseif ($elem -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            if ($elem.Value -eq '--%') { break }
+            $flagText = $elem.Value
+        }
+        if ($null -eq $flagText -or -not $curlFileArgFlags.Contains($flagText)) { continue }
+        $nextArg = $null
+        if ($elem -is [System.Management.Automation.Language.CommandParameterAst] -and $null -ne $elem.Argument) {
+            $nextArg = $elem.Argument
+        } elseif (($i + 1) -lt $elements.Count) {
+            $nextArg = $elements[$i + 1]
+        }
+        if ($nextArg -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $nextArg.VariablePath.UserPath -ieq 'null') {
+            [Console]::Error.WriteLine(('CheckedPowerShell native-argument-error command=curl reason=native-null-argument line={0} column={1}; PowerShell silently drops bare $null passed to native curl (causing {2} to swallow the next flag); pass NUL on Windows instead' -f
+                $nextArg.Extent.StartLineNumber, $nextArg.Extent.StartColumnNumber, $flagText))
+            exit 2
+        }
+    }
+}
+
 # Assigning to PowerShell's AllScope read-only/constant automatic variables (case-insensitive, e.g. $pId = ...)
 # always throws SessionStateUnauthorizedAccessException at runtime, including inside functions and foreach/param.
 $readOnlyAutoVars = @{

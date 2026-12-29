@@ -179,6 +179,16 @@ function runSelfTest() {
       'allow'
     ],
     [
+      'deny curl -o $null (Rule 30)',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'curl.exe -sS -o $null -w "%{http_code}" https://example.com' } }, cwd: 'D:\\repo' },
+      'deny'
+    ],
+    [
+      'allow curl -o NUL (Rule 30)',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com' } }, cwd: 'D:\\repo' },
+      'allow'
+    ],
+    [
       'allow unknown tool',
       { toolCall: { name: 'read_file', args: { Path: 'D:\\agents\\projects\\home-network\\AGENTS.md' } }, cwd: 'D:\\repo' },
       'allow'

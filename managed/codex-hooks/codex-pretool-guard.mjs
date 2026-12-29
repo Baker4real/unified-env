@@ -219,6 +219,26 @@ function runSelfTest() {
       false
     ],
     [
+      'deny Bash curl -o $null (Rule 30)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'curl.exe -sS -o $null -w "%{http_code}" https://example.com' },
+        cwd: 'D:\\repo'
+      },
+      true
+    ],
+    [
+      'allow Bash curl -o NUL (Rule 30)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com' },
+        cwd: 'D:\\repo'
+      },
+      false
+    ],
+    [
       'allow unknown tool (apply_patch)',
       {
         hook_event_name: 'PreToolUse',

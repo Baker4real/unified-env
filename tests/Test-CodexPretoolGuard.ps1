@@ -63,7 +63,7 @@ Assert-True (Test-Path -LiteralPath $guardPath -PathType Leaf) '缺少 codex-pre
 
 $selfTest = & $node $guardPath --self-test
 Assert-Equal $LASTEXITCODE 0 "codex guard --self-test 必须成功：$selfTest"
-Assert-True ($selfTest -match '12/12 passed') "self-test 用例计数不符：$selfTest"
+Assert-True ($selfTest -match '16/16 passed') "self-test 用例计数不符：$selfTest"
 
 # 验证经 pwsh -NoProfile -Command（与 Codex command_runner.rs Windows 实际调用链一致）的 deny / allow / 容错。
 $viaPwsh = Test-Path -LiteralPath $pwsh -PathType Leaf
@@ -74,7 +74,8 @@ $denyCases = @(
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'gh issue view 1 --json number,title' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'rg -n foo D:\agents\x\*.js' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'Remove-Item -Recurse -Force D:\tmp\x' }; cwd = 'D:\agents\projects\misc' },
-    @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'Get-Item . ; exit 0' }; cwd = 'D:\agents\projects\misc' }
+    @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'Get-Item . ; exit 0' }; cwd = 'D:\agents\projects\misc' },
+    @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'curl.exe -sS -o $null -w "%{http_code}" https://example.com' }; cwd = 'D:\agents\projects\misc' }
 )
 foreach ($case in $denyCases) {
     $res = Invoke-CodexGuard ($case | ConvertTo-Json -Depth 6 -Compress) -ViaPwsh:$viaPwsh
@@ -92,6 +93,7 @@ Assert-True ($dotReason.Contains("'-deepseek-v4.1-flash-1214'")) '拦截理由�
 $allowCases = @(
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = "& 'D:\Apps\magpie\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'" }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'curl --http1.1 https://example.com' }; cwd = 'D:\agents\projects\misc' },
+    @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'Get-Item -Path:foo.bar' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = "rg -n foo D:\agents\projects\home-network -g '*.js'" }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'apply_patch'; tool_input = @{ patch = '*** Begin Patch' }; cwd = 'D:\agents\projects\misc' }
