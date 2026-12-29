@@ -294,14 +294,18 @@ def blob_hunks(repo: Path, old_blob: str, new_blob: str) -> list[tuple[int, int,
     return hunks
 
 
-def hunks_against(repo: Path, commit: str, path: str, data: bytes) -> tuple[bytes, list[tuple[int, int, list[bytes], list[bytes], str]]]:
+def hunks_against(
+    repo: Path, commit: str, path: str, data: bytes, *, old_blob: str | None = None
+) -> tuple[bytes, list[tuple[int, int, list[bytes], list[bytes], str]]]:
     """HEAD's blob of ``path`` and the zero-context hunks turning it into ``data`` after clean filters.
 
     Each hunk is (old start, old length, removed lines, added lines, header).
     """
-    if tree_entry_mode(repo, commit, path) is None:
-        raise CommitError(f"{path} 不在 {commit} 里；新文件用 --file")
-    old_blob = git_text(repo, "rev-parse", "--verify", f"{commit}:{path}")
+    if old_blob is None:
+        entry = tree_entry(repo, commit, path)
+        if entry is None:
+            raise CommitError(f"{path} 不在 {commit} 里；新文件用 --file")
+        old_blob = entry[1]
     new_blob = git_text(repo, "hash-object", "-w", f"--path={path}", "--stdin", data=data)
     hunks = [
         (start, length, removed, added, header)
@@ -390,6 +394,25 @@ def refresh_shared_index(repo: Path, git_dir: Path, head: str, paths: list[str])
             ) from exc
 
 
+def _read_blobs(repo: Path, oids: list[str]) -> list[bytes]:
+    if not oids:
+        return []
+    output = git(repo, "cat-file", "--batch", data="".join(f"{oid}\n" for oid in oids).encode("ascii")).stdout
+    contents: list[bytes] = []
+    offset = 0
+    for oid in oids:
+        header_end = output.index(b"\n", offset)
+        header = output[offset:header_end].decode("ascii")
+        parts = header.split(" ")
+        if len(parts) < 3 or parts[1] != "blob":
+            raise CommitError(f"读取对象 {oid} 失败：{header}")
+        size = int(parts[2])
+        start = header_end + 1
+        contents.append(output[start : start + size])
+        offset = start + size + 1
+    return contents
+
+
 def replay_entries(
     repo: Path, expected: str, source: Path, commit: str
 ) -> tuple[list[tuple[str, str, str]], list[str], bytes, str | None]:
@@ -399,20 +422,27 @@ def replay_entries(
     commit to reproduce.  A path that ``expected`` holds differently from the parent stops the replay, since writing
     the snapshot's version would overwrite whatever changed it.
     """
-    snapshot = git_text(source, "rev-parse", "--verify", f"{commit}^{{commit}}")
-    parents = git_text(source, "rev-list", "--parents", "-n", "1", snapshot).split()[1:]
+    if commit and not commit.startswith(("-", "^")) and ".." not in commit and not any(ch.isspace() for ch in commit):
+        rev_parts = git_text(source, "rev-list", "--parents", "-n", "1", f"{commit}^{{commit}}").split()
+        if not rev_parts:
+            raise CommitError(f"无法解析提交：{commit}")
+        snapshot, parents = rev_parts[0], rev_parts[1:]
+    else:
+        snapshot = git_text(source, "rev-parse", "--verify", f"{commit}^{{commit}}")
+        parents = git_text(source, "rev-list", "--parents", "-n", "1", snapshot).split()[1:]
     if len(parents) != 1:
         raise CommitError(f"{snapshot} 有 {len(parents)} 个父提交；--from-commit 只重放单个父提交的提交")
     raw = git(source, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", parents[0], snapshot).stdout.split(b"\0")
+    pairs = [(meta, name.decode("utf-8")) for meta, name in zip(raw[0:-1:2], raw[1::2])]
+    in_expected = tree_entries(repo, expected, [path for _, path in pairs])
     changes: list[tuple[str, str, str]] = []
     moved: list[str] = []
-    for meta, name in zip(raw[0:-1:2], raw[1::2]):
+    for meta, path in pairs:
         old_mode, new_mode, old_blob, new_blob, _ = meta.decode("ascii").lstrip(":").split(" ")
-        path = name.decode("utf-8")
         for mode in (old_mode, new_mode):
             if mode != "000000" and mode not in REGULAR_FILE_MODES:
                 raise CommitError(f"{path}：不支持 mode {mode}")
-        if tree_entry(repo, expected, path) != (None if old_mode == "000000" else (old_mode, old_blob)):
+        if blob_entry(in_expected, expected, path) != (None if old_mode == "000000" else (old_mode, old_blob)):
             moved.append(path)
         changes.append((new_mode, new_blob, path))
     if moved:
@@ -424,17 +454,21 @@ def replay_entries(
         raise CommitError(f"{snapshot} 没有改动")
     entries: list[tuple[str, str, str]] = []
     deletes: list[str] = []
+    blob_changes: list[tuple[str, str, str]] = []
     for new_mode, new_blob, path in changes:
         if new_mode == "000000":
             deletes.append(path)
-            continue
-        data = git(source, "cat-file", "blob", new_blob).stdout
+        else:
+            blob_changes.append((new_mode, new_blob, path))
+    blobs_data = _read_blobs(source, [new_blob for _, new_blob, _ in blob_changes])
+    for (new_mode, new_blob, path), data in zip(blob_changes, blobs_data, strict=True):
         if git_text(repo, "hash-object", "-w", "--no-filters", "--stdin", data=data) != new_blob:
             raise CommitError(f"{path}：写进本仓库的 blob 与快照的 {new_blob} 不同")
         entries.append((new_mode, new_blob, path))
     message = git(source, "log", "-1", "--format=%B", snapshot).stdout
-    same_base = git_text(source, "rev-parse", f"{parents[0]}^{{tree}}") == git_text(repo, "rev-parse", f"{expected}^{{tree}}")
-    return entries, deletes, message, git_text(source, "rev-parse", f"{snapshot}^{{tree}}") if same_base else None
+    parent_tree, snap_tree = git_text(source, "rev-parse", f"{parents[0]}^{{tree}}", f"{snapshot}^{{tree}}").splitlines()
+    same_base = parent_tree == git_text(repo, "rev-parse", f"{expected}^{{tree}}")
+    return entries, deletes, message, snap_tree if same_base else None
 
 
 def sync_work_tree(repo: Path, head: str, paths: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -697,7 +731,21 @@ def staged_refusal(repo: Path, paths: list[str]) -> str:
     )
 
 
-def commit_exact(
+def _resolve_expected_and_git_dir(repo: Path, expected_head: str) -> tuple[str, Path]:
+    if expected_head and not expected_head.startswith(("-", "^")) and ".." not in expected_head and not any(ch.isspace() for ch in expected_head):
+        lines = git_text(repo, "rev-parse", "--absolute-git-dir", f"{expected_head}^{{commit}}", "HEAD").splitlines()
+        if len(lines) == 3:
+            git_dir, expected, head = Path(lines[0]), lines[1], lines[2]
+            if head != expected:
+                raise CommitError(f"HEAD 已不是 {expected}，重新核对后再提交")
+            return expected, git_dir
+    expected = git_text(repo, "rev-parse", "--verify", f"{expected_head}^{{commit}}")
+    if git_text(repo, "rev-parse", "--verify", "HEAD") != expected:
+        raise CommitError(f"HEAD 已不是 {expected}，重新核对后再提交")
+    return expected, Path(git_text(repo, "rev-parse", "--absolute-git-dir"))
+
+
+def _commit_exact_with_paths(
     *,
     repo: Path,
     expected_head: str,
@@ -708,13 +756,8 @@ def commit_exact(
     executables: list[str] = (),
     replay: tuple[Path, str] | None = None,
     staged: list[tuple[str, str]] = (),
-) -> str:
-    """Commit ``files`` (path, content source, reviewed SHA-256), ``hunks`` (path, reviewed work-tree SHA-256, hunk numbers), ``staged`` (path, reviewed blob of its shared index entry) and ``deletes`` on ``expected_head``; ``executables`` names files to commit as 100755.
-
-    ``replay`` (snapshot repository, commit) commits that commit's changes instead, with its message unless
-    ``message_file`` is given.
-    """
-
+    resolved: tuple[str, Path] | None = None,
+) -> tuple[str, list[str]]:
     paths = [path for path, _, _ in files] + [path for path, _, _ in hunks] + [path for path, _ in staged] + deletes
     duplicates = sorted({path for path in paths if paths.count(path) > 1})
     if duplicates:
@@ -722,9 +765,10 @@ def commit_exact(
     stray_executables = sorted(set(executables) - {path for path, _, _ in files})
     if stray_executables:
         raise CommitError(f"--executable 只能指 --file 或 --file-from 提交的路径：{stray_executables}")
-    expected = git_text(repo, "rev-parse", "--verify", f"{expected_head}^{{commit}}")
-    if git_text(repo, "rev-parse", "--verify", "HEAD") != expected:
-        raise CommitError(f"HEAD 已不是 {expected}，重新核对后再提交")
+    if resolved is not None:
+        expected, git_dir = resolved
+    else:
+        expected, git_dir = _resolve_expected_and_git_dir(repo, expected_head)
     entries: list[tuple[str, str, str]] = []
     message, snapshot_tree = b"", None
     if replay:
@@ -754,7 +798,9 @@ def commit_exact(
             raise CommitError(f"{path}：共享 index 里暂存的 blob 是 {blob}，不是评审过的 {reviewed}")
         entries.append((mode, blob, path))
     removed = [] if replay else deletes
-    in_head = tree_entries(repo, expected, [path for path, _, _ in files] + removed)
+    in_head = tree_entries(
+        repo, expected, [path for path, _, _ in files] + [path for path, _, _ in hunks] + removed
+    )
     rows: list[tuple[str, Path | bytes, bytes]] = []
     modes: list[str] = []
     for path, source, reviewed in files:
@@ -775,10 +821,13 @@ def commit_exact(
         actual = hashlib.sha256(data).hexdigest()
         if actual != reviewed.lower():
             raise CommitError(f"{path}：工作树 sha256 是 {actual}，不是评审过的 {reviewed}；重新 --list-hunks")
-        old, found = hunks_against(repo, expected, path, data)
-        mode = tree_entry_mode(repo, expected, path)
+        entry = blob_entry(in_head, expected, path)
+        if entry is None:
+            raise CommitError(f"{path} 不在 {expected} 里；新文件用 --file")
+        mode, old_blob = entry
         if mode not in REGULAR_FILE_MODES:
             raise CommitError(f"{path}：不支持 mode {mode}")
+        old, found = hunks_against(repo, expected, path, data, old_blob=old_blob)
         content = splice_hunks(old, found, keep, path)
         blob = git_text(repo, "hash-object", "-w", "--no-filters", "--stdin", data=content)
         entries.append((mode, blob, path))
@@ -787,8 +836,8 @@ def commit_exact(
             raise CommitError(f"{path} 不在 {expected} 里，无从删除")
         if os.path.lexists(repo / path):
             raise CommitError(f"{path} 仍在工作树里；--delete 只提交已经不在的文件")
-    git_dir = Path(git_text(repo, "rev-parse", "--absolute-git-dir"))
     index = git_dir / f"index.commit-exact-files.{uuid.uuid4().hex}"
+    sorted_paths = sorted(paths)
     try:
         git(repo, "read-tree", expected, index=index)
         # --index-info would take every entry in one process, but it implies --replace: it quietly turns a file into
@@ -801,8 +850,8 @@ def commit_exact(
         changed = path_list(
             git(repo, "diff", "--cached", "--name-only", "-z", "--no-renames", expected, index=index).stdout
         )
-        if changed != sorted(paths):
-            raise CommitError(f"私有 index 的改动是 {changed}，不是请求的 {sorted(paths)}（内容与 HEAD 相同的路径不能提交）")
+        if changed != sorted_paths:
+            raise CommitError(f"私有 index 的改动是 {changed}，不是请求的 {sorted_paths}（内容与 HEAD 相同的路径不能提交）")
         tree = git_text(repo, "write-tree", index=index)
         if snapshot_tree and tree != snapshot_tree:
             raise CommitError(f"重放得到的 tree {tree} 不等于快照提交的 tree {snapshot_tree}，没有提交")
@@ -815,13 +864,46 @@ def commit_exact(
         git(repo, "commit", "-q", "-F", "-", data=message, index=index)
     finally:
         index.unlink(missing_ok=True)
-    head = git_text(repo, "rev-parse", "--verify", "HEAD")
-    parent = git_text(repo, "rev-parse", "--verify", "HEAD^")
+    post = git_text(repo, "rev-parse", "HEAD", "HEAD^", "HEAD^{tree}").splitlines()
+    if len(post) != 3:
+        raise CommitError(f"提交后解析 HEAD 失败：{post}")
+    head, parent, head_tree = post
     if parent != expected:
         raise CommitError(f"新提交 {head} 的父提交是 {parent}，不是 {expected}；推送前人工核对")
-    if git_text(repo, "rev-parse", "--verify", "HEAD^{tree}") != tree:
+    if head_tree != tree:
         raise CommitError(f"新提交 {head} 的 tree 与私有 index 不一致（hook 改了暂存内容？）；推送前人工核对")
     refresh_shared_index(repo, git_dir, head, paths)
+    return head, sorted_paths
+
+
+def commit_exact(
+    *,
+    repo: Path,
+    expected_head: str,
+    message_file: Path | None,
+    files: list[tuple[str, Path | bytes, str]],
+    deletes: list[str],
+    hunks: list[tuple[str, str, list[int]]] = (),
+    executables: list[str] = (),
+    replay: tuple[Path, str] | None = None,
+    staged: list[tuple[str, str]] = (),
+) -> str:
+    """Commit ``files`` (path, content source, reviewed SHA-256), ``hunks`` (path, reviewed work-tree SHA-256, hunk numbers), ``staged`` (path, reviewed blob of its shared index entry) and ``deletes`` on ``expected_head``; ``executables`` names files to commit as 100755.
+
+    ``replay`` (snapshot repository, commit) commits that commit's changes instead, with its message unless
+    ``message_file`` is given.
+    """
+    head, _ = _commit_exact_with_paths(
+        repo=repo,
+        expected_head=expected_head,
+        message_file=message_file,
+        files=files,
+        deletes=deletes,
+        hunks=hunks,
+        executables=executables,
+        replay=replay,
+        staged=staged,
+    )
     return head
 
 
@@ -952,10 +1034,11 @@ def main(argv: list[str] | None = None) -> int:
     deletes = [Path(path).as_posix() for path in args.delete]
     replay = (Path(args.from_commit[0]).resolve(), args.from_commit[1]) if args.from_commit else None
     try:
+        resolved = None
         if args.transaction:
-            expected = git_text(repo, "rev-parse", "--verify", f"{args.expected_head}^{{commit}}")
-            files, deletes = transaction_changes(repo, expected, [evidence.resolve() for evidence in args.transaction])
-        head = commit_exact(
+            resolved = _resolve_expected_and_git_dir(repo, args.expected_head)
+            files, deletes = transaction_changes(repo, resolved[0], [evidence.resolve() for evidence in args.transaction])
+        head, committed = _commit_exact_with_paths(
             repo=repo,
             expected_head=args.expected_head,
             message_file=args.message_file,
@@ -965,6 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
             executables=[Path(path).as_posix() for path in args.executable],
             replay=replay,
             staged=[(Path(path).as_posix(), blob) for path, blob in args.from_index],
+            resolved=resolved,
         )
     except IndexNotRefreshed as exc:
         print(git_text(repo, "show", "--stat", "--format=%H%n%an <%ae> | %s", exc.head))
@@ -973,7 +1057,6 @@ def main(argv: list[str] | None = None) -> int:
     except (CommitError, OSError) as exc:
         print(f"commit_exact_files: {exc}", file=sys.stderr)
         return 1
-    committed = path_list(git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-commit-id", head).stdout)
     print(git_text(repo, "show", "--stat", "--format=%H%n%an <%ae> | %s", head))
     try:
         synced, held, left = sync_work_tree(

@@ -61,13 +61,10 @@ function New-FixtureFile {
 
 function Get-RemainingFiles {
     param([Parameter(Mandatory)][string]$LiteralPath)
-    if (-not (Test-Path -LiteralPath $LiteralPath -PathType Container)) {
+    if (-not [IO.Directory]::Exists($LiteralPath)) {
         return @()
     }
-    return @(
-        Get-ChildItem -LiteralPath $LiteralPath -Recurse -File |
-            ForEach-Object { $_.FullName }
-    )
+    return @([IO.Directory]::EnumerateFiles($LiteralPath, '*', [IO.SearchOption]::AllDirectories))
 }
 
 function Remove-EmptyDirectories {
@@ -292,15 +289,16 @@ $scaleJournal = Join-Path $fixtureRoot 'scale-10000-journal'
 [void][IO.Directory]::CreateDirectory($scaleJournal)
 $scaleFileCount = 10000
 $filesPerDir = 2500
+[byte[]]$scalePayload = [byte[]]@(0x78)
 for ($dirIndex = 0; $dirIndex -lt 4; $dirIndex++) {
     $dirPath = Join-Path $scaleTree ('dir-{0}' -f $dirIndex)
     [void][IO.Directory]::CreateDirectory($dirPath)
+    $dirPrefix = $dirPath + '\f-'
     for ($fileIndex = 0; $fileIndex -lt $filesPerDir; $fileIndex++) {
-        $name = 'f-{0:D4}.txt' -f $fileIndex
-        [IO.File]::WriteAllText((Join-Path $dirPath $name), 'x', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllBytes(($dirPrefix + $fileIndex.ToString('D4') + '.txt'), $scalePayload)
     }
 }
-$createdScale = @(Get-ChildItem -LiteralPath $scaleTree -Recurse -File).Count
+$createdScale = [Linq.Enumerable]::Count([IO.Directory]::EnumerateFiles($scaleTree, '*', [IO.SearchOption]::AllDirectories))
 Assert-True ($createdScale -eq $scaleFileCount) "10k 树必须写出 10000 个文件，实际为 $createdScale"
 
 $scaleCoordinator = [CodexSafeTreeDelete.ParallelPurgeCoordinator]::new(
@@ -329,13 +327,11 @@ Assert-True ($scaleResult.JournalFileCount -eq $scaleJournalFiles.Count) 'AC13: 
 $scalePending = 0
 $scaleCommit = 0
 foreach ($journalPath in $scaleJournalFiles) {
-    $lines = @(
-        (Read-JournalTextFromSecondHandle -LiteralPath $journalPath) -split "`n" |
-            Where-Object { $_.Length -gt 0 }
-    )
-    foreach ($line in $lines) {
-        if ($line.StartsWith('{"op":"pending"')) { $scalePending++ }
-        elseif ($line.StartsWith('{"op":"commit"')) { $scaleCommit++ }
+    $journalText = Read-JournalTextFromSecondHandle -LiteralPath $journalPath
+    foreach ($line in $journalText.Split([char]"`n")) {
+        if ($line.Length -eq 0) { continue }
+        if ($line.StartsWith('{"op":"pending"', [StringComparison]::Ordinal)) { $scalePending++ }
+        elseif ($line.StartsWith('{"op":"commit"', [StringComparison]::Ordinal)) { $scaleCommit++ }
     }
 }
 Assert-True ($scalePending -eq $scaleFileCount) "AC13: journal pending 必须是 10000，实际为 $scalePending"

@@ -108,6 +108,59 @@ function Get-GenerationTypeNames {
     }
 }
 
+function Start-ProbeChild {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [AllowNull()][string]$PlanWalkerEnv
+    )
+
+    $startInfo = [Diagnostics.ProcessStartInfo]::new($pwshPath)
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $startInfo.StandardOutputEncoding = $utf8
+    $startInfo.StandardErrorEncoding = $utf8
+    if ([string]::IsNullOrEmpty($PlanWalkerEnv)) {
+        [void]$startInfo.Environment.Remove('CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER')
+    } else {
+        $startInfo.Environment['CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER'] = $PlanWalkerEnv
+    }
+    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $ScriptPath) + $Arguments) {
+        [void]$startInfo.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    Assert-True $process.Start() "探针子进程启动失败：$ScriptPath"
+    return [pscustomobject]@{
+        Process = $process
+        StdoutTask = $process.StandardOutput.ReadToEndAsync()
+        StderrTask = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Wait-ProbeChild {
+    param([Parameter(Mandatory)][object]$Child)
+
+    try {
+        Assert-True ($Child.Process.WaitForExit(300000)) "探针子进程超时（PID=$($Child.Process.Id)）"
+        $Child.Process.WaitForExit()
+        $stdout = $Child.StdoutTask.GetAwaiter().GetResult()
+        $stderr = $Child.StderrTask.GetAwaiter().GetResult()
+        Assert-True ($Child.Process.ExitCode -eq 0) ("探针子进程失败（exit={0}）：{1}`n{2}" -f $Child.Process.ExitCode, $stdout, $stderr)
+        $jsonLines = @($stdout -split "`r?`n" | Where-Object { $_.StartsWith('{') })
+        Assert-True ($jsonLines.Count -ge 1) ("探针子进程没有输出 JSON：{0}" -f $stdout)
+        return ($jsonLines[-1] | ConvertFrom-Json -Depth 16)
+    } finally {
+        if (-not $Child.Process.HasExited) {
+            try { $Child.Process.Kill() } catch {}
+        }
+        $Child.Process.Dispose()
+    }
+}
+
 function Invoke-ProbeChild {
     param(
         [Parameter(Mandatory)][string]$ScriptPath,
@@ -115,23 +168,8 @@ function Invoke-ProbeChild {
         [AllowNull()][string]$PlanWalkerEnv
     )
 
-    $saved = [Environment]::GetEnvironmentVariable('CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER')
-    try {
-        if ([string]::IsNullOrEmpty($PlanWalkerEnv)) {
-            [Environment]::SetEnvironmentVariable('CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER', $null)
-        } else {
-            [Environment]::SetEnvironmentVariable('CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER', $PlanWalkerEnv)
-        }
-        $output = @(& $pwshPath -NoProfile -NonInteractive -File $ScriptPath @Arguments 2>&1)
-        $exitCode = $LASTEXITCODE
-    } finally {
-        [Environment]::SetEnvironmentVariable('CODEX_SAFE_TREE_DELETE_PLAN_CSHARP_WALKER', $saved)
-    }
-    $lines = @($output | ForEach-Object { [string]$_ })
-    Assert-True ($exitCode -eq 0) ("探针子进程失败（exit={0}）：{1}" -f $exitCode, ($lines -join "`n"))
-    $jsonLines = @($lines | Where-Object { $_.StartsWith('{') })
-    Assert-True ($jsonLines.Count -ge 1) ("探针子进程没有输出 JSON：{0}" -f ($lines -join "`n"))
-    return ($jsonLines[-1] | ConvertFrom-Json -Depth 16)
+    $child = Start-ProbeChild -ScriptPath $ScriptPath -Arguments $Arguments -PlanWalkerEnv $PlanWalkerEnv
+    return (Wait-ProbeChild -Child $child)
 }
 
 $libLoadProbe = @'
@@ -201,34 +239,8 @@ try {
         '-TypeNames', ($probeTypeNames -join ',')
     )
 
-    # 1. 默认（Plan C# walker 开启）：Status fast scan、Plan walker 与其余 native 类型出自
-    #    loader registry 登记的同一个内容寻址 generation；不再加载固定路径 StatusScan DLL。
-    $defaultLoad = Invoke-ProbeChild -ScriptPath $libLoadProbePath -Arguments $libLoadArguments -PlanWalkerEnv $null
-    Assert-True ([string]$defaultLoad.loadedVariant -ceq 'default') (
-        "默认加载必须登记 default variant，实际为 '$($defaultLoad.loadedVariant)'")
-    foreach ($name in $probeTypeNames) {
-        Assert-True ([bool]$defaultLoad.types.$name.fromRegistryAssembly) (
-            "默认加载时 $name 必须来自 loader registry 的内容寻址 generation")
-    }
-    Assert-True ([int]$defaultLoad.legacyStatusScanAssemblyCount -eq 0) (
-        '默认加载不得再从固定路径 CodexSafeTreeDeleteStatusScan.dll 加载 Status fast scan')
-
-    # 2. Plan walker kill switch（env=0 → base variant）：不含 PlanSnapshot，Status fast scan
-    #    仍从同一 base generation 可用。
-    $baseLoad = Invoke-ProbeChild -ScriptPath $libLoadProbePath -Arguments $libLoadArguments -PlanWalkerEnv '0'
-    Assert-True ([string]$baseLoad.loadedVariant -ceq 'base') (
-        "env=0 加载必须登记 base variant，实际为 '$($baseLoad.loadedVariant)'")
-    Assert-True (-not [bool]$baseLoad.types.$planWalkerTypeName.resolved) (
-        'env=0 不得加载 PlanSnapshot（Plan C# walker kill switch 失效）')
-    foreach ($name in @($statusScanTypeNames + @($sharedNativeTypeName))) {
-        Assert-True ([bool]$baseLoad.types.$name.fromRegistryAssembly) (
-            "env=0 加载时 $name 必须来自 loader registry 的 base generation")
-    }
-    Assert-True ([int]$baseLoad.legacyStatusScanAssemblyCount -eq 0) (
-        'env=0 加载不得再从固定路径 CodexSafeTreeDeleteStatusScan.dll 加载 Status fast scan')
-
-    # 3. 两棵树共用一个 native 根：另一棵树改了 StatusScan source，只会发布自己的新
-    #    generation，本树已发布的 generation 字节与时间戳不变。
+    # 提前准备 tree-b，使 1（default 加载）、2（base kill switch 加载）与 3a（treeA fixture 编译）
+    # 作为第 1 波并行执行，再运行 3b（treeB 漂移树编译）作为第 2 波，语义与断言不变。
     $treeBLibDirectory = Join-Path $scratchRoot 'tree-b\scripts\lib'
     [void][IO.Directory]::CreateDirectory($treeBLibDirectory)
     foreach ($source in @(@([IO.Directory]::GetFiles($libDirectory, '*.cs')) + @($loaderPath))) {
@@ -243,7 +255,43 @@ try {
     $treeBArguments = @('-LoaderPath', (Join-Path $treeBLibDirectory 'CodexHostSafetyNativeLoader.ps1'),
         '-TestParent', $scratchRoot, '-Nonce', $nonce)
 
-    $treeADefault = Invoke-ProbeChild -ScriptPath $fixtureCompileProbePath -Arguments ($treeAArguments + @('-Variant', 'default')) -PlanWalkerEnv $null
+    $activeChildren = [Collections.Generic.List[object]]::new()
+    $defaultChild = Start-ProbeChild -ScriptPath $libLoadProbePath -Arguments $libLoadArguments -PlanWalkerEnv $null
+    $activeChildren.Add($defaultChild)
+    $baseChild = Start-ProbeChild -ScriptPath $libLoadProbePath -Arguments $libLoadArguments -PlanWalkerEnv '0'
+    $activeChildren.Add($baseChild)
+    $treeAChild = Start-ProbeChild -ScriptPath $fixtureCompileProbePath -Arguments ($treeAArguments + @('-Variant', 'default')) -PlanWalkerEnv $null
+    $activeChildren.Add($treeAChild)
+
+    # 1. 默认（Plan C# walker 开启）：Status fast scan、Plan walker 与其余 native 类型出自
+    #    loader registry 登记的同一个内容寻址 generation；不再加载固定路径 StatusScan DLL。
+    $defaultLoad = Wait-ProbeChild -Child $defaultChild
+    Assert-True ([string]$defaultLoad.loadedVariant -ceq 'default') (
+        "默认加载必须登记 default variant，实际为 '$($defaultLoad.loadedVariant)'")
+    foreach ($name in $probeTypeNames) {
+        Assert-True ([bool]$defaultLoad.types.$name.fromRegistryAssembly) (
+            "默认加载时 $name 必须来自 loader registry 的内容寻址 generation")
+    }
+    Assert-True ([int]$defaultLoad.legacyStatusScanAssemblyCount -eq 0) (
+        '默认加载不得再从固定路径 CodexSafeTreeDeleteStatusScan.dll 加载 Status fast scan')
+
+    # 2. Plan walker kill switch（env=0 → base variant）：不含 PlanSnapshot，Status fast scan
+    #    仍从同一 base generation 可用。
+    $baseLoad = Wait-ProbeChild -Child $baseChild
+    Assert-True ([string]$baseLoad.loadedVariant -ceq 'base') (
+        "env=0 加载必须登记 base variant，实际为 '$($baseLoad.loadedVariant)'")
+    Assert-True (-not [bool]$baseLoad.types.$planWalkerTypeName.resolved) (
+        'env=0 不得加载 PlanSnapshot（Plan C# walker kill switch 失效）')
+    foreach ($name in @($statusScanTypeNames + @($sharedNativeTypeName))) {
+        Assert-True ([bool]$baseLoad.types.$name.fromRegistryAssembly) (
+            "env=0 加载时 $name 必须来自 loader registry 的 base generation")
+    }
+    Assert-True ([int]$baseLoad.legacyStatusScanAssemblyCount -eq 0) (
+        'env=0 加载不得再从固定路径 CodexSafeTreeDeleteStatusScan.dll 加载 Status fast scan')
+
+    # 3. 两棵树共用一个 native 根：另一棵树改了 StatusScan source，只会发布自己的新
+    #    generation，本树已发布的 generation 字节与时间戳不变。
+    $treeADefault = Wait-ProbeChild -Child $treeAChild
     $treeADefaultFingerprint = Get-GenerationFingerprint -GenerationDirectory $treeADefault.generationDirectory
     $treeADefaultTypes = Get-GenerationTypeNames -GenerationDirectory $treeADefault.generationDirectory
     foreach ($name in $probeTypeNames) {
@@ -270,5 +318,16 @@ try {
         slices = 4
     }
 } finally {
+    if (Test-Path Variable:activeChildren) {
+        foreach ($child in $activeChildren) {
+            try {
+                if (-not $child.Process.HasExited) {
+                    $child.Process.Kill($true)
+                    [void]$child.Process.WaitForExit(10000)
+                }
+            } catch {}
+            try { $child.Process.Dispose() } catch {}
+        }
+    }
     Remove-TestTree -Path $scratchRoot
 }

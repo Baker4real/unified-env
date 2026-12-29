@@ -33,7 +33,20 @@ function New-TestDocument { param($Context,$Evaluation)
     }
     return ($doc|ConvertTo-Json -Depth 100|ConvertFrom-Json -DateKind String)
 }
-function Copy-Document { param($Document) return ($Document|ConvertTo-Json -Depth 100|ConvertFrom-Json -DateKind String) }
+$script:cachedCopySource = $null
+$script:cachedCopyJson = $null
+function Copy-Document {
+    param($Document)
+    if ($null -ne $script:cachedCopySource -and [object]::ReferenceEquals($Document, $script:cachedCopySource)) {
+        return ($script:cachedCopyJson | ConvertFrom-Json -DateKind String)
+    }
+    $json = $Document | ConvertTo-Json -Depth 100 -Compress
+    if ($null -eq $script:cachedCopySource) {
+        $script:cachedCopySource = $Document
+        $script:cachedCopyJson = $json
+    }
+    return ($json | ConvertFrom-Json -DateKind String)
+}
 
 $projectRoot=Split-Path -Parent $PSScriptRoot
 $fixtureRoot=Join-Path $projectRoot ("reports\backup-retention-validation-test-{0}" -f ([guid]::NewGuid().ToString('N')))

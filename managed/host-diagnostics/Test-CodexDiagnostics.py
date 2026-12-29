@@ -1,5 +1,8 @@
 """Codex diagnostics contract: public CLI exits and native app-server protocol."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -197,11 +200,19 @@ for line in sys.stdin:
    emit({'method':'item/completed','params':{'threadId':'thread-fixture','turnId':'turn-fixture','item':{'type':'agentMessage','phase':'final_answer','text':'wrong final answer'}}})
   emit({'method':'turn/completed','params':{'threadId':'thread-fixture','turn':{'id':'turn-fixture','status':'completed'}}})
 ''', encoding='utf-8')
-        for mode in ('success', 'no-tool', 'bad-arg', 'rpc-error', 'timeout', 'eof', 'drift', 'wrong-final', 'other-turn', 'extra-tool', 'early-extra'):
+        modes = ('success', 'no-tool', 'bad-arg', 'rpc-error', 'timeout', 'eof', 'drift', 'wrong-final', 'other-turn', 'extra-tool', 'early-extra')
+
+        def run_mode(mode):
+            case_home = self.fixture_home()
+            expected = self.d.snapshot(case_home, self.inventory())
+            report = self.d.probe(case_home, [sys.executable, '-B', str(peer), mode, str(case_home / 'config.toml')], expected, timeout=0.6 if mode == 'timeout' else 4)
+            return mode, report
+
+        # Worker threads only collect probe results; all unittest/subTest assertions run on the main thread.
+        with ThreadPoolExecutor(max_workers=min(len(modes), max(4, os.cpu_count() or 4))) as pool:
+            results = list(pool.map(run_mode, modes))
+        for mode, report in results:
             with self.subTest(mode=mode):
-                home = self.fixture_home()
-                expected = self.d.snapshot(home, self.inventory())
-                report = self.d.probe(home, [sys.executable, str(peer), mode, str(home / 'config.toml')], expected, timeout=0.6 if mode == 'timeout' else 4)
                 self.assertEqual(report['ok'], mode == 'success', report)
                 self.assertNotIn('secret', json.dumps(report))
                 if mode == 'success':
@@ -210,20 +221,31 @@ for line in sys.stdin:
                 else:
                     self.assertTrue(report['failures'])
 
-    def accept(self, result):
+    def accept_subprocess(self, result):
         path = self.root / 'result.json'
         path.write_text(json.dumps(result), encoding='utf-8')
         proc = subprocess.run([sys.executable, '-B', str(SOURCE), 'accept', '--result', str(path)], capture_output=True, text=True, encoding='utf-8', timeout=10)
         self.assertTrue(proc.stdout.strip(), proc.stderr)
         return proc.returncode, json.loads(proc.stdout)
 
+    def accept(self, result):
+        path = self.root / 'result.json'
+        path.write_text(json.dumps(result), encoding='utf-8')
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = self.d.main(['accept', '--result', str(path)])
+        out, err = stdout.getvalue(), stderr.getvalue()
+        self.assertEqual(err, '', err)
+        self.assertTrue(out.strip(), err)
+        return code, json.loads(out)
+
     def test_cli_requires_real_tool_receipt(self):
         good = dict(terminal_status='completed', tool_calls=[dict(valid_argument=True, has_call_id=True)], attachment_token_used=True, final_receipt=True, errors=[], config_unchanged=True)
-        self.assertEqual(self.accept(good)[0], 0)
+        self.assertEqual(self.accept_subprocess(good)[0], 0)
         cases = [dict(tool_calls=[]), dict(attachment_token_used=False), dict(final_receipt=False), dict(terminal_status='failed'), dict(errors=['timeout']), dict(config_unchanged=False), dict(tool_calls=[dict(valid_argument=False, has_call_id=True)]), dict(tool_calls=[dict(valid_argument=True, has_call_id=False)])]
-        for change in cases:
+        for idx, change in enumerate(cases):
             with self.subTest(change=change):
-                code, report = self.accept(good | change)
+                code, report = (self.accept_subprocess if idx == 0 else self.accept)(good | change)
                 self.assertNotEqual(code, 0)
                 self.assertFalse(report['ok'])
                 self.assertTrue(report['failures'])

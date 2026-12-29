@@ -355,13 +355,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: Python and Node fixtures (skill staging)
+            checkout_mode: sparse
+            only: '^tests/Test-SkillCandidateStaging\.py$'
+            jobs: 1
           - name: Python and Node fixtures (heavy git)
             checkout_mode: sparse
-            only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
+            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-GitWorktreeInventory)\.py)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
             checkout_mode: full
-            skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
+            skip: '^(tests/(Test-SkillCandidateStaging|Test-CodexStatePolicy|Test-GitWorktreeInventory)\.py|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
             jobs: 4
     steps:
       - name: Prepare canonical project path and Node 24
@@ -498,8 +502,8 @@ jobs:
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
-  # The heavy host-safety shards and rest A-C / D-Q / ControlPlane / Status & Restore. Their suites read no docs/ file
-  # (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
+  # The heavy host-safety shards and rest A-C / D-L / M-Q / ControlPlane / Status & Restore. Their suites read no docs/
+  # file (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
   safe-delete-fixtures:
     name: ${{ matrix.name }}
     needs: changes
@@ -545,10 +549,16 @@ jobs:
             only: '^Test-CodexSafeTreeDeleteDeployment\.ps1$'
           - module: host-safety
             profile: fixture
-            name: host-safety fixtures (rest D-Q)
+            name: host-safety fixtures (rest D-L)
             checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDelete[D-Q]\w*\.ps1$'
-            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse|PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$'
+            only: '^Test-CodexSafeTreeDelete[D-L]\w*\.ps1$'
+            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$'
+          - module: host-safety
+            profile: fixture
+            name: host-safety fixtures (rest M-Q)
+            checkout_mode: sparse-reports
+            only: '^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$'
+            skip: '^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (Status & Restore)

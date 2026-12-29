@@ -10,6 +10,8 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $benchmark = Join-Path $projectRoot 'scripts/Measure-CodexSafeTreeDeleteHistory.ps1'
 $fixtureEntry = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteFixture.ps1'
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
+. (Join-Path $projectRoot 'scripts/lib/CodexHostSafety.ps1')
+. (Join-Path $projectRoot 'scripts/lib/CodexSafeTreeDelete.ps1')
 
 function Assert-RealHistory([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -25,7 +27,7 @@ function Get-TreeManifest([string]$Root) {
         if ($entry -is [IO.DirectoryInfo]) {
             $lines.Add(('d|{0}|{1}' -f $relative, $entry.LastWriteTimeUtc.Ticks))
         } else {
-            $hash = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($entry.FullName)))
             $lines.Add(('f|{0}|{1}|{2}|{3}' -f $relative, $entry.Length, $entry.LastWriteTimeUtc.Ticks, $hash))
         }
     }

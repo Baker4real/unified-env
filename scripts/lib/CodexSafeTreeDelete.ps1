@@ -1804,25 +1804,35 @@ function Get-CodexSafeTreeDeleteTrustedElapsedTimeSample {
     }
 
     if ([string]::IsNullOrWhiteSpace($BootSessionId)) {
-        try {
-            $operatingSystems = @(if ($null -eq $BootSessionSourceForTest) {
-                Get-CimInstance `
-                    -ClassName Win32_OperatingSystem `
-                    -Property LastBootUpTime `
-                    -ErrorAction Stop
-            } else {
-                & $BootSessionSourceForTest
-            })
-        } catch {
-            throw "safe-delete grace manual-review: boot session source unavailable: $($_.Exception.Message)"
-        }
-        if ($operatingSystems.Count -ne 1 -or $null -eq $operatingSystems[0].LastBootUpTime) {
-            throw 'safe-delete grace manual-review: boot session source was ambiguous.'
-        }
-        try {
-            $lastBootUtc = ([datetimeoffset]$operatingSystems[0].LastBootUpTime).ToUniversalTime()
-        } catch {
-            throw 'safe-delete grace manual-review: boot session source was invalid.'
+        $lastBootUtc = $null
+        if ($null -eq $BootSessionSourceForTest -and
+            (Test-Path Variable:Script:CodexSafeTreeDeleteCachedLastBootUtc) -and
+            $null -ne $script:CodexSafeTreeDeleteCachedLastBootUtc) {
+            $lastBootUtc = [datetimeoffset]$script:CodexSafeTreeDeleteCachedLastBootUtc
+        } else {
+            try {
+                $operatingSystems = @(if ($null -eq $BootSessionSourceForTest) {
+                    Get-CimInstance `
+                        -ClassName Win32_OperatingSystem `
+                        -Property LastBootUpTime `
+                        -ErrorAction Stop
+                } else {
+                    & $BootSessionSourceForTest
+                })
+            } catch {
+                throw "safe-delete grace manual-review: boot session source unavailable: $($_.Exception.Message)"
+            }
+            if ($operatingSystems.Count -ne 1 -or $null -eq $operatingSystems[0].LastBootUpTime) {
+                throw 'safe-delete grace manual-review: boot session source was ambiguous.'
+            }
+            try {
+                $lastBootUtc = ([datetimeoffset]$operatingSystems[0].LastBootUpTime).ToUniversalTime()
+            } catch {
+                throw 'safe-delete grace manual-review: boot session source was invalid.'
+            }
+            if ($null -eq $BootSessionSourceForTest) {
+                $script:CodexSafeTreeDeleteCachedLastBootUtc = $lastBootUtc
+            }
         }
         if ($lastBootUtc -gt $wallClockUtc) {
             throw 'safe-delete grace manual-review: boot session source was in the future.'

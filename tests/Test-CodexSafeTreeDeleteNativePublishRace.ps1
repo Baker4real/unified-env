@@ -149,25 +149,6 @@ function ConvertTo-ProbeResult {
     return ($jsonLines[-1] | ConvertFrom-Json -Depth 16)
 }
 
-function Invoke-FixtureCompileProbe {
-    param(
-        [Parameter(Mandatory)][string]$ScriptPath,
-        [Parameter(Mandatory)][string]$TestParent,
-        [Parameter(Mandatory)][string]$Nonce,
-        [Parameter(Mandatory)][ValidateSet('base', 'default')][string]$Variant,
-        [switch]$AllowFailure
-    )
-
-    $child = Start-ProbeChild -ScriptPath $ScriptPath -Arguments @(
-        '-LoaderPath', $loaderPath,
-        '-TestParent', $TestParent,
-        '-Nonce', $Nonce,
-        '-Variant', $Variant)
-    $outcome = Wait-ProbeChild -Child $child -TimeoutSeconds 600
-    if ($AllowFailure) { return $outcome }
-    return (ConvertTo-ProbeResult -Outcome $outcome -Label 'fixture compile')
-}
-
 $fixtureCompileProbe = @'
 param(
     [Parameter(Mandatory)][string]$LoaderPath,
@@ -201,6 +182,7 @@ $generation = Invoke-CodexHostSafetyNativeFixtureCompile -Capability $capability
 
 $scratchRoot = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'nativepublishrace'
 $raceChildren = @()
+$healChildren = @()
 try {
     [void][IO.Directory]::CreateDirectory($scratchRoot)
     $probePath = Join-Path $scratchRoot 'probe-fixture-compile.ps1'
@@ -235,43 +217,61 @@ try {
     $compiledHereCount = @($raceResults | Where-Object { [bool]$_.compiledHere }).Count
     Assert-True ($compiledHereCount -ge 1) '并发首发至少一个进程实际编译'
 
-    # 2. 已存在 DLL 与 manifest 不匹配（dllSha256 对不上）的 generation：自愈后成功发布，
-    #    不得复用破损产物，也不得每次重编译再失败。
+    # 复用切片 1 已验证的 default generation 种子，并行运行切片 2/3/4（4 波压缩为 2 波，语义不变）。
+    $seedGenerationName = [IO.Path]::GetFileName($raceGeneration)
+    $copySeedGeneration = {
+        param([string]$Nonce)
+        $destRoot = Join-Path $scratchRoot ('native-fixture-cache-{0}' -f $Nonce)
+        $destGen = Join-Path $destRoot ('default\{0}' -f $seedGenerationName)
+        [void][IO.Directory]::CreateDirectory($destGen)
+        foreach ($artifact in @('CodexHostSafetyNative.dll', 'generation-manifest.json')) {
+            [IO.File]::Copy((Join-Path $raceGeneration $artifact), (Join-Path $destGen $artifact), $true)
+        }
+        return $destGen
+    }
+
+    # 2. 已存在 DLL 与 manifest 不匹配（dllSha256 对不上）的 generation：自愈后成功发布。
     $mismatchNonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
-    $mismatchFirst = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $mismatchNonce -Variant 'default'
-    Assert-True ([bool]$mismatchFirst.compiledHere) '首次 fixture 编译必须实际编译'
-    $mismatchGeneration = [string]$mismatchFirst.generationDirectory
+    $mismatchGeneration = & $copySeedGeneration $mismatchNonce
     [IO.File]::WriteAllBytes((Join-Path $mismatchGeneration 'CodexHostSafetyNative.dll'), [byte[]](1..64))
-    $mismatchHealed = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $mismatchNonce -Variant 'default'
+
+    # 3. 已存在不完整 generation（只剩 DLL、manifest 缺失）：自愈后成功发布。
+    $incompleteNonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
+    $incompleteGeneration = & $copySeedGeneration $incompleteNonce
+    [IO.File]::Delete((Join-Path $incompleteGeneration 'generation-manifest.json'))
+
+    # 4. generation 目录混入非 loader 产物：失败闭锁并给出可操作错误，不替用户删文件。
+    $foreignNonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
+    $foreignGeneration = & $copySeedGeneration $foreignNonce
+    $corruptedBytes = [byte[]](1..64)
+    $foreignDllPath = Join-Path $foreignGeneration 'CodexHostSafetyNative.dll'
+    [IO.File]::WriteAllBytes($foreignDllPath, $corruptedBytes)
+    $foreignPath = Join-Path $foreignGeneration 'unexpected.txt'
+    [IO.File]::WriteAllText($foreignPath, 'not a loader artifact', [Text.UTF8Encoding]::new($false))
+
+    $mismatchChild = Start-ProbeChild -ScriptPath $probePath -Arguments @(
+        '-LoaderPath', $loaderPath, '-TestParent', $scratchRoot, '-Nonce', $mismatchNonce, '-Variant', 'default')
+    $incompleteChild = Start-ProbeChild -ScriptPath $probePath -Arguments @(
+        '-LoaderPath', $loaderPath, '-TestParent', $scratchRoot, '-Nonce', $incompleteNonce, '-Variant', 'default')
+    $foreignChild = Start-ProbeChild -ScriptPath $probePath -Arguments @(
+        '-LoaderPath', $loaderPath, '-TestParent', $scratchRoot, '-Nonce', $foreignNonce, '-Variant', 'default')
+    $healChildren = @($mismatchChild, $incompleteChild, $foreignChild)
+
+    $mismatchHealed = ConvertTo-ProbeResult -Outcome (Wait-ProbeChild -Child $mismatchChild -TimeoutSeconds 600) -Label 'mismatch heal'
     Assert-True ([bool]$mismatchHealed.compiledHere) '不匹配 generation 必须重新编译发布，不得复用破损产物'
     Assert-True ([string]$mismatchHealed.generationDirectory -ceq $mismatchGeneration) (
         '自愈必须发布回同一内容寻址 generation 路径')
     Assert-GenerationIntact -GenerationDirectory $mismatchGeneration -Variant 'default'
     Assert-VariantRootClean -GenerationDirectory $mismatchGeneration
 
-    # 3. 已存在不完整 generation（只剩 DLL、manifest 缺失；旧实现并发事故的典型残留）：
-    #    自愈后成功发布。
-    $incompleteNonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
-    $incompleteFirst = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $incompleteNonce -Variant 'default'
-    $incompleteGeneration = [string]$incompleteFirst.generationDirectory
-    [IO.File]::Delete((Join-Path $incompleteGeneration 'generation-manifest.json'))
-    $incompleteHealed = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $incompleteNonce -Variant 'default'
+    $incompleteHealed = ConvertTo-ProbeResult -Outcome (Wait-ProbeChild -Child $incompleteChild -TimeoutSeconds 600) -Label 'incomplete heal'
     Assert-True ([bool]$incompleteHealed.compiledHere) '不完整 generation 必须重新编译发布'
     Assert-True ([string]$incompleteHealed.generationDirectory -ceq $incompleteGeneration) (
         '自愈必须发布回同一内容寻址 generation 路径')
     Assert-GenerationIntact -GenerationDirectory $incompleteGeneration -Variant 'default'
     Assert-VariantRootClean -GenerationDirectory $incompleteGeneration
 
-    # 4. generation 目录混入非 loader 产物：失败闭锁并给出可操作错误，不替用户删文件。
-    $foreignNonce = [guid]::NewGuid().ToString('N').Substring(0, 16)
-    $foreignFirst = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $foreignNonce -Variant 'default'
-    $foreignGeneration = [string]$foreignFirst.generationDirectory
-    $corruptedBytes = [byte[]](1..64)
-    $foreignDllPath = Join-Path $foreignGeneration 'CodexHostSafetyNative.dll'
-    [IO.File]::WriteAllBytes($foreignDllPath, $corruptedBytes)
-    $foreignPath = Join-Path $foreignGeneration 'unexpected.txt'
-    [IO.File]::WriteAllText($foreignPath, 'not a loader artifact', [Text.UTF8Encoding]::new($false))
-    $refused = Invoke-FixtureCompileProbe -ScriptPath $probePath -TestParent $scratchRoot -Nonce $foreignNonce -Variant 'default' -AllowFailure
+    $refused = Wait-ProbeChild -Child $foreignChild -TimeoutSeconds 600
     Assert-True ($refused.ExitCode -ne 0) '混入非 loader 产物的破损 generation 必须失败闭锁，不得静默自愈'
     $refusedOutput = @($refused.Stdout, $refused.Stderr) -join "`n"
     Assert-True ($refusedOutput.Contains($foreignGeneration)) (
@@ -291,7 +291,7 @@ try {
         concurrentCompiledHere = $compiledHereCount
     }
 } finally {
-    foreach ($child in $raceChildren) {
+    foreach ($child in ($raceChildren + $healChildren)) {
         if (-not $child.Process.HasExited) {
             try { $child.Process.Kill() } catch {}
         }

@@ -43,32 +43,92 @@ def ledger_bytes(data: dict) -> bytes:
     return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def _default_committed_ledger(group_skills: tuple[str, ...] = ("skill-x", "skill-y")) -> dict:
+    return {
+        "updated_at": "2026-11-05",
+        "notes": [],
+        "sources": [
+            {
+                "id": "group-a",
+                "status": "tracked",
+                "skills": list(group_skills),
+                "local_changes": [{"skill": "skill-x", "date": "2026-11-01", "summary": "first"}],
+                "last_guarded_install": "2026-11-01T00:00:00Z",
+            },
+            {"id": "group-b", "skills": ["skill-z"], "local_changes": [], "last_guarded_install": "2026-11-01T00:00:00Z"},
+        ],
+        "unresolved": [],
+        "deleted": [],
+    }
+
+
+def _create_template_repos(root: Path) -> tuple[Path, str, Path, str]:
+    base_repo = root / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(base_repo)], check=True)
+    for key, value in (
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", "__HOOKS_PATH__"),
+    ):
+        subprocess.run(["git", "-C", str(base_repo), "config", key, value], capture_output=True, check=True)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (base_repo / name).write_bytes(f"{name[0]}1\n".encode())
+    subprocess.run(["git", "-C", str(base_repo), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(base_repo), "commit", "-q", "-m", "base"], capture_output=True, check=True)
+    base_head = subprocess.run(
+        ["git", "-C", str(base_repo), "rev-parse", "HEAD"], capture_output=True, check=True
+    ).stdout.decode("utf-8").strip()
+
+    skill_repo = root / "skill-repo"
+    shutil.copytree(base_repo, skill_repo)
+    skill = skill_repo / "skill-x"
+    skill.mkdir()
+    (skill / "SKILL.md").write_bytes(b"---\nname: skill-x\n---\nv1\n")
+    (skill / "SOURCE.md").write_bytes(b"# Source\n")
+    (skill_repo / LEDGER).write_bytes(ledger_bytes(_default_committed_ledger()))
+    subprocess.run(["git", "-C", str(skill_repo), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(skill_repo), "commit", "-q", "-m", "base skill-x"], capture_output=True, check=True)
+    skill_head = subprocess.run(
+        ["git", "-C", str(skill_repo), "rev-parse", "HEAD"], capture_output=True, check=True
+    ).stdout.decode("utf-8").strip()
+    return base_repo, base_head, skill_repo, skill_head
+
+
 class CommitExactFilesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        TEMP_PARENT.mkdir(parents=True, exist_ok=True)
-        cls._template_dir = tempfile.TemporaryDirectory(prefix="commit-exact-files-tpl-", dir=TEMP_PARENT)
-        cls._template_repo = Path(cls._template_dir.name) / "repo"
-        subprocess.run(["git", "init", "-q", "-b", "main", str(cls._template_repo)], check=True)
-        for key, value in (
-            ("user.name", "Test"),
-            ("user.email", "test@example.invalid"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("core.hooksPath", "__HOOKS_PATH__"),
-        ):
-            subprocess.run(["git", "-C", str(cls._template_repo), "config", key, value], capture_output=True, check=True)
-        for name in ("a.txt", "b.txt", "c.txt"):
-            (cls._template_repo / name).write_bytes(f"{name[0]}1\n".encode())
-        subprocess.run(["git", "-C", str(cls._template_repo), "add", "-A"], capture_output=True, check=True)
-        subprocess.run(["git", "-C", str(cls._template_repo), "commit", "-q", "-m", "base"], capture_output=True, check=True)
-        cls._template_base = subprocess.run(
-            ["git", "-C", str(cls._template_repo), "rev-parse", "HEAD"], capture_output=True, check=True
-        ).stdout.decode("utf-8").strip()
+        shared = os.environ.get("COMMIT_EXACT_FILES_TEMPLATE_DIR", "").strip()
+        if shared:
+            cls._template_dir = None
+            root = Path(shared)
+            meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
+            cls._template_repo = root / "repo"
+            cls._template_base = meta["base_head"]
+            cls._template_skill_repo = root / "skill-repo"
+            cls._template_skill_base = meta["skill_head"]
+        else:
+            TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+            cls._template_dir = tempfile.TemporaryDirectory(prefix="commit-exact-files-tpl-", dir=TEMP_PARENT)
+            (
+                cls._template_repo,
+                cls._template_base,
+                cls._template_skill_repo,
+                cls._template_skill_base,
+            ) = _create_template_repos(Path(cls._template_dir.name))
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls._template_dir.cleanup()
+        if cls._template_dir is not None:
+            cls._template_dir.cleanup()
+
+    def _clone_template(self, template: Path, head: str, *, name: str = "repo") -> None:
+        self.repo = self.temp / name
+        shutil.copytree(template, self.repo)
+        cfg = self.repo / ".git" / "config"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace("__HOOKS_PATH__", self.hooks.as_posix()), encoding="utf-8")
+        self.base = head
 
     def setUp(self) -> None:
         TEMP_PARENT.mkdir(parents=True, exist_ok=True)
@@ -78,10 +138,7 @@ class CommitExactFilesTests(unittest.TestCase):
         self.repo = self.temp / "repo"
         self.hooks = self.temp / "hooks"
         self.hooks.mkdir()
-        shutil.copytree(self._template_repo, self.repo)
-        cfg = self.repo / ".git" / "config"
-        cfg.write_text(cfg.read_text(encoding="utf-8").replace("__HOOKS_PATH__", self.hooks.as_posix()), encoding="utf-8")
-        self.base = self._template_base
+        self._clone_template(self._template_repo, self._template_base)
         self.message = self.temp / "message.txt"
         self.message.write_bytes(b"exact commit\n")
 
@@ -446,7 +503,7 @@ class CommitExactFilesTests(unittest.TestCase):
         self.write("a.txt", b"a2\n")
         lock = self.repo / ".git" / "index.lock"
         lock.write_bytes(b"")
-        with mock.patch.object(HELPER, "INDEX_LOCK_WAIT_SECONDS", 0.5):
+        with mock.patch.object(HELPER, "INDEX_LOCK_WAIT_SECONDS", 0.15), mock.patch.object(HELPER, "INDEX_LOCK_POLL_SECONDS", 0.05):
             code, error = self.run_helper("--file", "a.txt", sha256(b"a2\n"))
         created = self.head()
         self.assertEqual(code, 3, error)
@@ -469,14 +526,15 @@ class CommitExactFilesTests(unittest.TestCase):
         def release_once_taken() -> None:
             deadline = time.monotonic() + 30
             while not lock.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            time.sleep(0.5)
+                time.sleep(0.01)
+            time.sleep(0.15)
             lock.unlink(missing_ok=True)
             released.set()
 
         threading.Thread(target=release_once_taken, daemon=True).start()
         self.write("a.txt", b"a2\n")
-        code, error = self.run_helper("--file", "a.txt", sha256(b"a2\n"))
+        with mock.patch.object(HELPER, "INDEX_LOCK_POLL_SECONDS", 0.05):
+            code, error = self.run_helper("--file", "a.txt", sha256(b"a2\n"))
         self.assertTrue(released.wait(5), "post-commit hook never took the index lock")
         self.assertEqual(code, 0, error)
         self.assertEqual(self.show("HEAD:a.txt"), b"a2\n")
@@ -602,32 +660,21 @@ class CommitExactFilesTests(unittest.TestCase):
         session's transaction moved there, and ``our_skills`` replaces what this transaction leaves in the
         group.  ``resource_paths`` gives group-a that list as committed, before and after this transaction.
         """
-        committed = {
-            "updated_at": "2026-11-05",
-            "notes": [],
-            "sources": [
-                {
-                    "id": "group-a",
-                    "status": "tracked",
-                    "skills": list(group_skills),
-                    "local_changes": [{"skill": "skill-x", "date": "2026-11-01", "summary": "first"}],
-                    "last_guarded_install": "2026-11-01T00:00:00Z",
-                },
-                {"id": "group-b", "skills": ["skill-z"], "local_changes": [], "last_guarded_install": "2026-11-01T00:00:00Z"},
-            ],
-            "unresolved": [],
-            "deleted": [],
-        }
+        committed = _default_committed_ledger(group_skills)
         if resource_paths:
             committed["sources"][0]["resource_paths"] = resource_paths[0]
-        skill = self.repo / "skill-x"
-        skill.mkdir()
-        (skill / "SKILL.md").write_bytes(b"---\nname: skill-x\n---\nv1\n")
-        (skill / "SOURCE.md").write_bytes(b"# Source\n")
-        self.write(LEDGER, ledger_bytes(committed))
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "base skill-x")
-        self.base = self.head()
+        if group_skills == ("skill-x", "skill-y") and resource_paths is None:
+            self._clone_template(self._template_skill_repo, self._template_skill_base, name="repo-skill")
+            skill = self.repo / "skill-x"
+        else:
+            skill = self.repo / "skill-x"
+            skill.mkdir()
+            (skill / "SKILL.md").write_bytes(b"---\nname: skill-x\n---\nv1\n")
+            (skill / "SOURCE.md").write_bytes(b"# Source\n")
+            self.write(LEDGER, ledger_bytes(committed))
+            self.git("add", "-A")
+            self.git("commit", "-q", "-m", "base skill-x")
+            self.base = self.head()
 
         before = copy.deepcopy(committed)
         group_a, group_b = before["sources"]
@@ -973,6 +1020,81 @@ class CommitExactFilesTests(unittest.TestCase):
         self.assertEqual(processes[0], processes[1], f"git 进程数随文件数增长：{processes}")
 
 
+    def test_cli_subprocess_commits_exact_file(self) -> None:
+        self.write("a.txt", b"a2\n")
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(HELPER_PATH),
+                "--repo",
+                str(self.repo),
+                "--expected-head",
+                self.base,
+                "--message-file",
+                str(self.message),
+                "--file",
+                "a.txt",
+                sha256(b"a2\n"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("committed paths status: clean", completed.stdout)
+        self.assertEqual(self.show("HEAD:a.txt"), b"a2\n")
+
+    def test_cli_subprocess_list_hunks_and_refusal(self) -> None:
+        self.write("a.txt", b"a2\n")
+        listed = subprocess.run(
+            [sys.executable, "-B", str(HELPER_PATH), "--repo", str(self.repo), "--list-hunks", "a.txt"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn(f"a.txt sha256={sha256(b'a2\n')} hunks=1", listed.stdout)
+
+        refused = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(HELPER_PATH),
+                "--repo",
+                str(self.repo),
+                "--expected-head",
+                self.base,
+                "--message-file",
+                str(self.message),
+                "--file",
+                "a.txt",
+                sha256(b"different\n"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("不是评审过的", refused.stderr)
+        self.assertEqual(self.head(), self.base)
+
+
+_HEAVY_TEST_ORDER = (
+    "test_transaction_runs_as_many_git_processes_for_forty_files_as_for_four",
+    "test_from_commit_replays_snapshot_commit_and_its_message",
+    "test_commits_more_paths_than_one_windows_command_line_holds",
+    "test_from_commit_tells_copies_holding_the_change_from_copies_lacking_it",
+    "test_from_commit_replays_disjoint_paths_onto_a_moved_head",
+    "test_from_commit_leaves_a_copy_edited_after_the_batched_hash",
+    "test_from_commit_refuses_a_file_turned_directory_and_keeps_the_edited_copy",
+    "test_from_commit_refuses_a_path_committed_since_the_snapshot",
+    "test_transactions_stacked_on_one_skill_commit_together_oldest_first",
+    "test_stacked_transactions_ignore_bytecode_left_between_them",
+    "test_waits_out_an_index_lock_taken_right_after_the_commit",
+)
+
+
 def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:
     ids: list[str] = []
     for item in suite:
@@ -992,29 +1114,40 @@ def _run_parallel_unittest() -> None:
     import time
 
     test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    rank = {name: index for index, name in enumerate(_HEAVY_TEST_ORDER)}
+    test_ids.sort(key=lambda item: (rank.get(item.rsplit(".", 1)[-1], len(rank)), item))
     requested = os.environ.get("CODEX_UNITTEST_WORKERS", "").strip()
-    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(6, os.cpu_count() or 1)
     workers = max(1, min(max_workers, len(test_ids)))
     if workers <= 1 or len(test_ids) <= 1:
         unittest.main()
         return
-    shards = [test_ids[i::workers] for i in range(workers)]
-    env = dict(os.environ)
-    env["CODEX_TEST_PARALLEL_WORKER"] = "1"
+
     started = time.monotonic()
-
-    def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).resolve()), *shard],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="commit-exact-files-tpl-", dir=TEMP_PARENT) as tpl_name:
+        tpl_root = Path(tpl_name)
+        _, base_head, _, skill_head = _create_template_repos(tpl_root)
+        (tpl_root / "meta.json").write_text(
+            json.dumps({"base_head": base_head, "skill_head": skill_head}), encoding="utf-8"
         )
+        shards = [test_ids[i::workers] for i in range(workers)]
+        env = dict(os.environ)
+        env["CODEX_TEST_PARALLEL_WORKER"] = "1"
+        env["COMMIT_EXACT_FILES_TEMPLATE_DIR"] = str(tpl_root)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(run_shard, shards))
+        def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()), *shard],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_shard, shards))
 
     ran_total = 0
     failed = False

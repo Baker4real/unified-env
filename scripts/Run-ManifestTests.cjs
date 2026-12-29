@@ -2,6 +2,7 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -12,21 +13,30 @@ const TEST_KINDS = Object.freeze(['python', 'node']);
 const HEAVY_TEST_PRIORITY = Object.freeze([
   'tests/Test-SkillCandidateStaging.py',
   'modules/skill-supply-chain/tests/Test-CommitExactFiles.py',
+  'tests/Test-CodexStatePolicy.py',
+  'modules/skill-supply-chain/tests/Test-ExactSnapshot.py',
+  'tests/Test-ElevatedUpdateContract.py',
+  'tests/Test-RetiredProjectProcessRegistryPurger.py',
+  'tests/Test-DailyUpdateStep.py',
   'modules/skill-supply-chain/tests/Test-SkillInstallGuarded.py',
   'modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemRepair.py',
   'modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemOverlay.py',
   'modules/skill-supply-chain/tests/Test-SystemProvenanceRepairPrepare.py',
-  'tests/Test-CodexStatePolicy.py',
-  'managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs',
-  'tests/Test-RetroTranscriptAudit.py',
-  'tests/Test-DailyUpdateStep.py',
-  'modules/skill-supply-chain/tests/Test-ExactSnapshot.py',
+  'tests/Test-PackageMetadataGate.py',
+  'tests/Test-DailyStorageCleanup.py',
+  'modules/skill-supply-chain/tests/Test-SkillsRepoPreCommit.py',
   'tests/Test-DailyUpdateRuntime.py',
   'tests/Test-DailyUpdateFinalize.py',
+  'tests/Test-GitWorktreeInventory.py',
+  'managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs',
+  'tests/Test-RetroTranscriptAudit.py',
   'tests/Test-DailyUpdateEvidence.py',
-  'tests/Test-ElevatedUpdateContract.py',
   'tests/Test-CiFixtureShards.py',
   'tests/Test-DailyUpdateResume.py',
+  'tests/Test-RetiredProjectThreadStateSanitizer.py',
+  'tests/Test-RetiredProjectUsageEvidenceConfigPurger.py',
+  'tests/Test-RetiredSkillCleanupDeployment.cjs',
+  'tests/Test-GitHubDefaultBranchSkillOverlay.cjs',
 ]);
 // Fixture tests that build temporary fixtures but launch a host script kept outside this repository,
 // which CI runners do not have. They keep running locally; --exclude-host-bound reports each one with
@@ -175,6 +185,11 @@ function run(test, pythonExecutable) {
 
 function runParallel(tests, pythonExecutable, maxJobs) {
   if (tests.length === 0) return Promise.resolve([]);
+  const childEnv = { ...process.env, CODEX_TEST_RUNNER_PARALLEL_JOBS: String(maxJobs) };
+  if (tests.length > 1 && !childEnv.CODEX_UNITTEST_WORKERS) {
+    const cpuCount = (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length) || 4;
+    childEnv.CODEX_UNITTEST_WORKERS = String(Math.max(1, Math.floor(cpuCount / maxJobs)));
+  }
   return new Promise((resolve, reject) => {
     const failures = [];
     let nextIndex = 0;
@@ -190,6 +205,7 @@ function runParallel(tests, pythonExecutable, maxJobs) {
         const [executable, args] = getTestCommand(test, pythonExecutable);
         const child = spawn(executable, args, {
           cwd: PROJECT_ROOT,
+          env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });

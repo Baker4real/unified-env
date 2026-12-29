@@ -5,12 +5,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'scripts/daily-update'
@@ -28,10 +30,16 @@ def _load_script_module(module_name, file_name):
     return module
 
 
+def _run_step_main(argv):
+    with mock.patch.object(sys, 'argv', [str(SCRIPTS / 'daily-update-step.py'), *argv]):
+        return _FINALIZE_MOD.step.main()
+
+
 _FINALIZE_MOD = _load_script_module('daily_finalize_for_test', 'finalize-run.py')
 _IN_PROCESS_MAINS = {
     'finalize-run.py': _FINALIZE_MOD.main,
     'daily-update-resume.py': _FINALIZE_MOD.resume.main,
+    'daily-update-step.py': _run_step_main,
 }
 
 
@@ -658,5 +666,85 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(payload['status'], 'published')
 
 
+def _collect_test_ids(suite):
+    ids = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith('__main__.'):
+                test_id = test_id[len('__main__.'):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest():
+    import concurrent.futures
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    heavy = (
+        'test_concurrent_successes_consume_only_one_day_slot',
+        'test_storage_cleanup_proof_enforces_schema_all_fixed_drives_and_empty_bins',
+        'test_cli_subprocess_entrypoint_indexes_publishes_and_refuses',
+        'test_dsh_inventory_checks_both_versions_and_disabled_plugins',
+        'test_office_proof_must_cover_this_run_and_all_eligible_updates',
+        'test_shape_only_and_business_failed_step_receipts_are_refused',
+    )
+    rank = {name: index for index, name in enumerate(heavy)}
+    test_ids.sort(key=lambda item: (rank.get(item.rsplit('.', 1)[-1], len(rank)), item))
+    requested = os.environ.get('CODEX_UNITTEST_WORKERS', '').strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+
+    shards = [test_ids[i::workers] for i in range(workers)]
+    env = dict(os.environ)
+    env['CODEX_TEST_PARALLEL_WORKER'] = '1'
+    started = time.monotonic()
+
+    def run_shard(shard):
+        return subprocess.run(
+            [sys.executable, '-B', str(pathlib.Path(__file__).resolve()), *shard],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or '') + (completed.stderr or '')
+        match = re.search(r'^Ran (\d+) tests? in ', combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f'--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n')
+            sys.stderr.write(combined)
+            if not combined.endswith('\n'):
+                sys.stderr.write('\n')
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f'FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n')
+        raise SystemExit(1)
+    sys.stderr.write('.' * ran_total + '\n')
+    sys.stderr.write('-' * 70 + '\n')
+    sys.stderr.write(f'Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n')
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get('CODEX_TEST_PARALLEL_WORKER') != '1':
+        _run_parallel_unittest()
+    else:
+        unittest.main()

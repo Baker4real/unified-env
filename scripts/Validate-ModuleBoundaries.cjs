@@ -65,6 +65,47 @@ function workTree(projectRoot = PROJECT_ROOT) {
   };
 }
 
+function makeBlobTree(projectRoot, blobs, directories, label) {
+  const textCache = new Map();
+
+  function loadObjects(repositoryPaths) {
+    const missing = repositoryPaths.filter((repositoryPath) => !textCache.has(repositoryPath));
+    if (missing.length === 0) return;
+    const objects = missing.map((repositoryPath) => {
+      if (!blobs.has(repositoryPath)) throw new Error(`${repositoryPath} is not in ${label}`);
+      return blobs.get(repositoryPath);
+    });
+    const output = runGit(projectRoot, ['cat-file', '--batch'], { input: `${objects.join('\n')}\n` });
+    let offset = 0;
+    for (let index = 0; index < objects.length; index += 1) {
+      const object = objects[index];
+      const headerEnd = output.indexOf(0x0a, offset);
+      const [, type, size] = output.toString('utf8', offset, headerEnd).split(' ');
+      if (type !== 'blob') throw new Error(`git cat-file: ${object} is ${type}`);
+      const start = headerEnd + 1;
+      offset = start + Number(size) + 1;
+      textCache.set(missing[index], output.toString('utf8', start, start + Number(size)));
+    }
+  }
+
+  function prefetchTexts(repositoryPaths) {
+    const existing = repositoryPaths.filter((repositoryPath) => blobs.has(repositoryPath) && !textCache.has(repositoryPath));
+    if (existing.length > 0) loadObjects(existing);
+  }
+
+  function readTexts(repositoryPaths) {
+    loadObjects(repositoryPaths);
+    return repositoryPaths.map((repositoryPath) => textCache.get(repositoryPath));
+  }
+
+  return {
+    files: [...blobs.keys()].sort((left, right) => left.localeCompare(right)),
+    exists: (repositoryPath) => blobs.has(repositoryPath) || directories.has(repositoryPath),
+    prefetchTexts,
+    readTexts,
+  };
+}
+
 function revisionTree(projectRoot, revision) {
   const blobs = new Map();
   const directories = new Set();
@@ -77,30 +118,28 @@ function revisionTree(projectRoot, revision) {
       directories.add(repositoryPath.slice(0, slash));
     }
   }
+  return makeBlobTree(projectRoot, blobs, directories, revision);
+}
 
-  function readTexts(repositoryPaths) {
-    const objects = repositoryPaths.map((repositoryPath) => {
-      if (!blobs.has(repositoryPath)) throw new Error(`${repositoryPath} is not in ${revision}`);
-      return blobs.get(repositoryPath);
-    });
-    if (objects.length === 0) return [];
-    const output = runGit(projectRoot, ['cat-file', '--batch'], { input: `${objects.join('\n')}\n` });
-    let offset = 0;
-    return objects.map((object) => {
-      const headerEnd = output.indexOf(0x0a, offset);
-      const [, type, size] = output.toString('utf8', offset, headerEnd).split(' ');
-      if (type !== 'blob') throw new Error(`git cat-file: ${object} is ${type}`);
-      const start = headerEnd + 1;
-      offset = start + Number(size) + 1;
-      return output.toString('utf8', start, start + Number(size));
-    });
+function indexTree(projectRoot) {
+  const blobs = new Map();
+  const directories = new Set();
+  for (const entry of String(runGit(projectRoot, ['ls-files', '--stage', '-z'], { encoding: 'utf8' })).split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    const [, object, stage] = entry.slice(0, tab).split(' ');
+    if (stage !== '0') {
+      const tree = String(runGit(projectRoot, ['write-tree'], { encoding: 'utf8' })).trim();
+      return revisionTree(projectRoot, tree);
+    }
+    const repositoryPath = normalizeRepositoryPath(entry.slice(tab + 1), 'repository file');
+    blobs.set(repositoryPath, object);
+    for (let slash = repositoryPath.indexOf('/'); slash !== -1; slash = repositoryPath.indexOf('/', slash + 1)) {
+      directories.add(repositoryPath.slice(0, slash));
+    }
   }
-
-  return {
-    files: [...blobs.keys()].sort((left, right) => left.localeCompare(right)),
-    exists: (repositoryPath) => blobs.has(repositoryPath) || directories.has(repositoryPath),
-    readTexts,
-  };
+  if (!blobs.has('modules/manifest.json')) return null;
+  return makeBlobTree(projectRoot, blobs, directories, 'index');
 }
 
 function testPaths(owner) {
@@ -128,17 +167,67 @@ function prefixes(owner) {
   });
 }
 
-function ownersForPath(manifest, repositoryPath) {
-  const normalized = normalizeRepositoryPath(repositoryPath, 'repository file');
+function createOwnershipIndex(manifest) {
   const owners = [
     ...(Array.isArray(manifest.modules) ? manifest.modules : []),
     ...(manifest.shared ? [{ id: 'shared', ...manifest.shared }] : []),
   ];
+  const exactOwners = new Map();
+  const prefixOwners = new Map();
+  const ownerOrder = new Map();
 
-  return owners
-    .filter((owner) => exactPaths(owner).has(normalized)
-      || prefixes(owner).some((prefix) => normalized.startsWith(prefix)))
-    .map((owner) => owner.id);
+  for (let index = 0; index < owners.length; index += 1) {
+    const owner = owners[index];
+    ownerOrder.set(owner.id, index);
+    for (const entry of exactPaths(owner)) {
+      let list = exactOwners.get(entry);
+      if (!list) {
+        list = [];
+        exactOwners.set(entry, list);
+      }
+      list.push(owner.id);
+    }
+    for (const prefix of new Set(prefixes(owner))) {
+      let list = prefixOwners.get(prefix);
+      if (!list) {
+        list = [];
+        prefixOwners.set(prefix, list);
+      }
+      list.push(owner.id);
+    }
+  }
+
+  function matchNormalized(normalized) {
+    const exact = exactOwners.get(normalized);
+    let matched = exact ? (exact.length === 1 ? [exact[0]] : exact.slice()) : null;
+    for (let slash = normalized.indexOf('/'); slash !== -1; slash = normalized.indexOf('/', slash + 1)) {
+      const prefixHits = prefixOwners.get(normalized.slice(0, slash + 1));
+      if (!prefixHits) continue;
+      if (!matched) {
+        matched = prefixHits.length === 1 ? [prefixHits[0]] : prefixHits.slice();
+      } else {
+        for (const id of prefixHits) {
+          if (!matched.includes(id)) matched.push(id);
+        }
+      }
+    }
+    if (!matched) return [];
+    if (matched.length > 1) {
+      matched.sort((left, right) => ownerOrder.get(left) - ownerOrder.get(right));
+    }
+    return matched;
+  }
+
+  return {
+    ownersForNormalizedPath: matchNormalized,
+    ownersForPath(repositoryPath) {
+      return matchNormalized(normalizeRepositoryPath(repositoryPath, 'repository file'));
+    },
+  };
+}
+
+function ownersForPath(manifest, repositoryPath) {
+  return createOwnershipIndex(manifest).ownersForPath(repositoryPath);
 }
 
 // A path argument as a repository path, or null when it lies outside the repository.
@@ -154,10 +243,13 @@ function describeOwners(manifest, entries) {
     ...(Array.isArray(manifest.modules) ? manifest.modules : []).map((module) => [module.id, module]),
     ['shared', { id: 'shared', ...manifest.shared }],
   ]);
+  const ownershipIndex = entries.some((entry) => entry.repositoryPath !== null)
+    ? createOwnershipIndex(manifest)
+    : null;
   return entries.map(({ argument, repositoryPath }) => ({
     argument,
     path: repositoryPath,
-    owners: repositoryPath === null ? [] : ownersForPath(manifest, repositoryPath).map((id) => ({
+    owners: repositoryPath === null ? [] : ownershipIndex.ownersForPath(repositoryPath).map((id) => ({
       id,
       profiles: Object.keys(ownersById.get(id).tests || {}),
     })),
@@ -181,11 +273,12 @@ function commitSubject(message) {
 
 // A conventional-commit scope that names a module or shared must own one of the staged files. A scope that is
 // not a module id, a subject without a scope and a commit with nothing staged pass.
-function checkCommitScope(manifest, message, stagedFiles) {
+function checkCommitScope(manifest, message, stagedFiles, ownershipIndex = null) {
   const match = COMMIT_SCOPE_PATTERN.exec(commitSubject(message));
   if (!match || stagedFiles.length === 0) return [];
   const moduleIds = new Set([...manifest.modules.map((module) => module.id), 'shared']);
-  const stagedOwners = [...new Set(stagedFiles.flatMap((file) => ownersForPath(manifest, file)))].sort();
+  const index = ownershipIndex || createOwnershipIndex(manifest);
+  const stagedOwners = [...new Set(stagedFiles.flatMap((file) => index.ownersForPath(file)))].sort();
   return match[1].split(',')
     .map((scope) => scope.trim())
     .filter((scope) => moduleIds.has(scope) && !stagedOwners.includes(scope))
@@ -196,24 +289,25 @@ function checkCommitScope(manifest, message, stagedFiles) {
 // The commit-msg hook checks the index being committed, which a tool may have pointed elsewhere with
 // GIT_INDEX_FILE: its whole tree, as --rev checks a commit, and the subject's scope against the staged files.
 // A repository whose index has no manifest (a test fixture that borrows these hooks) has no modules to check.
-function checkCommitMessageFile(messagePath) {
-  const message = fs.readFileSync(path.resolve(messagePath), 'utf8');
-  const repositoryRoot = String(runGit(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })).trim();
-  if (String(runGit(repositoryRoot, ['ls-files', '-z', '--', 'modules/manifest.json'], { encoding: 'utf8' })) === '') return [];
-  const tree = String(runGit(repositoryRoot, ['write-tree'], { encoding: 'utf8' })).trim();
-  const { errors } = validateRepository(repositoryRoot, { revision: tree });
+function checkCommitMessageFile(messagePath, { cwd = process.cwd() } = {}) {
+  const message = fs.readFileSync(path.resolve(cwd, messagePath), 'utf8');
+  const repositoryRoot = String(runGit(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' })).trim();
+  const tree = indexTree(repositoryRoot);
+  if (tree === null) return [];
+  const { errors, manifest, ownershipIndex } = validateRepositoryDetailed(repositoryRoot, { tree });
   if (!COMMIT_SCOPE_PATTERN.test(commitSubject(message))) return errors;
-  const manifest = JSON.parse(String(runGit(repositoryRoot, ['show', ':modules/manifest.json'], { encoding: 'utf8' })));
   const stagedFiles = String(runGit(repositoryRoot, ['diff', '--cached', '--name-only', '--no-renames', '-z'], { encoding: 'utf8' }))
     .split('\0')
     .filter(Boolean);
-  return [...errors, ...checkCommitScope(manifest, message, stagedFiles)];
+  return [...errors, ...checkCommitScope(manifest, message, stagedFiles, ownershipIndex)];
 }
 
-function validateOwnership(manifest, repositoryFiles) {
+function validateOwnership(manifest, repositoryFiles, ownershipIndex = null) {
   const errors = [];
+  if (repositoryFiles.length === 0) return errors;
+  const index = ownershipIndex || createOwnershipIndex(manifest);
   for (const repositoryPath of repositoryFiles) {
-    const owners = ownersForPath(manifest, repositoryPath);
+    const owners = index.ownersForPath(repositoryPath);
     if (owners.length === 0) {
       errors.push(`${repositoryPath}: no owner`);
     } else if (owners.length > 1) {
@@ -223,44 +317,71 @@ function validateOwnership(manifest, repositoryFiles) {
   return errors;
 }
 
-function validateCrossModuleCodeReferences(manifest, repositoryFiles, tree) {
+function validateCrossModuleCodeReferences(manifest, repositoryFiles, tree, ownershipIndex = null) {
   const errors = [];
   const modules = new Map(manifest.modules.map((module) => [module.id, module]));
+  const index = repositoryFiles.length > 0 ? (ownershipIndex || createOwnershipIndex(manifest)) : null;
   const codeFiles = repositoryFiles
     .filter((repositoryPath) => CODE_FILE_PATTERN.test(repositoryPath))
     .map((repositoryPath) => ({
       repositoryPath,
-      owners: ownersForPath(manifest, repositoryPath),
+      owners: index.ownersForPath(repositoryPath),
     }))
     .filter(({ owners }) => owners.length === 1 && modules.has(owners[0]));
   const targetsByBasename = new Map();
 
   for (const target of codeFiles) {
     const basename = path.posix.basename(target.repositoryPath).toLowerCase();
-    if (!targetsByBasename.has(basename)) targetsByBasename.set(basename, []);
-    targetsByBasename.get(basename).push(target);
+    let ownerIds = targetsByBasename.get(basename);
+    if (!ownerIds) {
+      ownerIds = new Set();
+      targetsByBasename.set(basename, ownerIds);
+    }
+    ownerIds.add(target.owners[0]);
+  }
+
+  const dependsOnByModule = new Map();
+  const interfaceBasenamesByModule = new Map();
+  for (const module of manifest.modules) {
+    dependsOnByModule.set(module.id, new Set(module.dependsOn));
+    interfaceBasenamesByModule.set(
+      module.id,
+      new Set(module.interfaces.map((interfacePath) => path.posix.basename(interfacePath).toLowerCase())),
+    );
+  }
+
+  const targetsByExtension = new Map();
+  for (const [basename, ownerIds] of targetsByBasename) {
+    const extension = path.posix.extname(basename);
+    let bucket = targetsByExtension.get(extension);
+    if (!bucket) {
+      bucket = [];
+      targetsByExtension.set(extension, bucket);
+    }
+    bucket.push({ basename, ownerIds: [...ownerIds] });
   }
 
   const sources = codeFiles.filter(({ repositoryPath }) => /^(?:managed|modules|scripts)\//.test(repositoryPath));
   const sourceTexts = tree.readTexts(sources.map(({ repositoryPath }) => repositoryPath));
-  for (const [index, source] of sources.entries()) {
-    const consumer = modules.get(source.owners[0]);
-    const sourceText = sourceTexts[index].toLowerCase();
+  for (let i = 0; i < sources.length; i += 1) {
+    const source = sources[i];
+    const consumerId = source.owners[0];
+    const consumerDependsOn = dependsOnByModule.get(consumerId);
+    const sourceText = sourceTexts[i].toLowerCase();
 
-    for (const [basename, targets] of targetsByBasename) {
-      if (!sourceText.includes(basename)) continue;
-      const providerIds = new Set(
-        targets
-          .map((target) => target.owners[0])
-          .filter((providerId) => providerId !== consumer.id),
-      );
-      for (const providerId of providerIds) {
-        const provider = modules.get(providerId);
-        if (!consumer.dependsOn.includes(providerId)) {
-          errors.push(`${source.repositoryPath} references ${basename} without dependency ${consumer.id} -> ${providerId}`);
-        }
-        if (!provider.interfaces.some((interfacePath) => path.posix.basename(interfacePath).toLowerCase() === basename)) {
-          errors.push(`${source.repositoryPath} references undeclared ${providerId} interface: ${basename}`);
+    for (const [extension, bucket] of targetsByExtension) {
+      if (!sourceText.includes(extension)) continue;
+      for (const { basename, ownerIds } of bucket) {
+        if (ownerIds.length === 1 && ownerIds[0] === consumerId) continue;
+        if (!sourceText.includes(basename)) continue;
+        for (const providerId of ownerIds) {
+          if (providerId === consumerId) continue;
+          if (!consumerDependsOn.has(providerId)) {
+            errors.push(`${source.repositoryPath} references ${basename} without dependency ${consumerId} -> ${providerId}`);
+          }
+          if (!interfaceBasenamesByModule.get(providerId).has(basename)) {
+            errors.push(`${source.repositoryPath} references undeclared ${providerId} interface: ${basename}`);
+          }
         }
       }
     }
@@ -408,22 +529,38 @@ function validateManifest(manifest, tree) {
 }
 
 // The manifest comes from the checked tree unless --manifest names a file.
-function validateRepository(projectRoot, { revision, manifestPath } = {}) {
-  const tree = revision ? revisionTree(projectRoot, revision) : workTree(projectRoot);
+function validateRepositoryDetailed(projectRoot, { revision, manifestPath, tree: providedTree } = {}) {
+  const tree = providedTree || (revision ? revisionTree(projectRoot, revision) : workTree(projectRoot));
+  if (tree.prefetchTexts) {
+    const toPrefetch = tree.files.filter(
+      (repositoryPath) => CODE_FILE_PATTERN.test(repositoryPath) && /^(?:managed|modules|scripts)\//.test(repositoryPath),
+    );
+    if (!manifestPath) toPrefetch.unshift('modules/manifest.json');
+    tree.prefetchTexts(toPrefetch);
+  }
   const manifest = JSON.parse(manifestPath
     ? fs.readFileSync(manifestPath, 'utf8')
     : tree.readTexts(['modules/manifest.json'])[0]);
+  const manifestErrors = validateManifest(manifest, tree);
+  const ownershipIndex = manifestErrors.length === 0 ? createOwnershipIndex(manifest) : null;
   const errors = [
-    ...validateManifest(manifest, tree),
-    ...validateOwnership(manifest, tree.files),
-    ...validateCrossModuleCodeReferences(manifest, tree.files, tree),
+    ...manifestErrors,
+    ...validateOwnership(manifest, tree.files, ownershipIndex),
+    ...validateCrossModuleCodeReferences(manifest, tree.files, tree, ownershipIndex),
   ];
   return {
     ok: errors.length === 0,
     files: tree.files.length,
     modules: manifest.modules.length,
     errors,
+    manifest,
+    ownershipIndex,
   };
+}
+
+function validateRepository(projectRoot, options = {}) {
+  const { ok, files, modules, errors } = validateRepositoryDetailed(projectRoot, options);
+  return { ok, files, modules, errors };
 }
 
 function parseArguments(args) {
@@ -497,9 +634,15 @@ function main(args) {
 }
 
 module.exports = {
+  checkCommitMessageFile,
   checkCommitScope,
+  createOwnershipIndex,
   describeOwners,
+  formatOwners,
+  main,
   ownersForPath,
+  parseArguments,
+  toRepositoryPath,
   validateCrossModuleCodeReferences,
   validateManifest,
   validateOwnedTestsInProfiles,

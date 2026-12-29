@@ -65,6 +65,20 @@ def config_value(repo: Path, key: str) -> str | None:
     return result.stdout.decode("utf-8").strip() if result.returncode == 0 else None
 
 
+def config_values(repo: Path, keys: tuple[str, ...]) -> dict[str, str]:
+    wanted = {key.lower(): key for key in keys}
+    found: dict[str, str] = {}
+    output = git(repo, "config", "--list", "-z").stdout
+    for entry in output.split(b"\0"):
+        if not entry:
+            continue
+        raw_key, sep, raw_val = entry.partition(b"\n")
+        canonical = wanted.get(raw_key.decode("utf-8", errors="replace").lower())
+        if canonical is not None:
+            found[canonical] = raw_val.decode("utf-8", errors="replace").strip() if sep else ""
+    return found
+
+
 def resolve(repo: Path, revision: str) -> str:
     return git_text(repo, "rev-parse", "--verify", f"{revision}^{{commit}}")
 
@@ -74,17 +88,20 @@ def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
 
 
 def rebase_in_progress(dest: Path) -> bool:
-    return any(
-        Path(git_text(dest, "rev-parse", "--path-format=absolute", "--git-path", name)).exists()
-        for name in ("rebase-merge", "rebase-apply")
-    )
+    paths = git_text(dest, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge", "--git-path", "rebase-apply").splitlines()
+    return any(Path(item).exists() for item in paths if item)
 
 
-def report(dest: Path) -> dict[str, object]:
-    base = config_value(dest, "snapshot.base")
+def report(dest: Path, *, source: str | None = None, base: str | None = None) -> dict[str, object]:
+    if source is None or base is None:
+        cfg = config_values(dest, ("snapshot.source", "snapshot.base"))
+        if source is None:
+            source = cfg.get("snapshot.source")
+        if base is None:
+            base = cfg.get("snapshot.base")
     return {
         "snapshot": str(dest),
-        "source": config_value(dest, "snapshot.source"),
+        "source": source,
         "base": base,
         "head": resolve(dest, BRANCH),
         "commits": git_text(dest, "rev-list", "--reverse", f"{base}..{BRANCH}").split(),
@@ -96,19 +113,25 @@ def create(source: Path, dest: Path, revision: str) -> dict[str, object]:
         raise SnapshotError(f"{dest} 已存在且不是空目录")
     source = Path(git_text(source, "rev-parse", "--show-toplevel"))
     commit = resolve(source, revision)
+    copied = config_values(source, COPIED_KEYS)
     options = ["-c", "core.longpaths=true"]
     for key in COPIED_KEYS:
-        value = config_value(source, key)
+        value = copied.get(key)
         if value is not None:
             options += ["-c", f"{key}={value}"]
+    options += ["-c", f"snapshot.source={source}", "-c", f"snapshot.base={commit}"]
     git(source, "clone", "-q", "--shared", "--no-checkout", *options, str(source), str(dest))
     git(dest, "switch", "-q", "-c", BRANCH, commit)
-    git(dest, "config", "snapshot.source", str(source))
-    git(dest, "config", "snapshot.base", commit)
     dirty = git(dest, "status", "--porcelain=v1").stdout.decode("utf-8").splitlines()
     if dirty:
         raise SnapshotError(f"快照工作树检出后与 {commit} 不一致（前 10 项）：{dirty[:10]}")
-    return report(dest)
+    return {
+        "snapshot": str(dest),
+        "source": str(source),
+        "base": commit,
+        "head": commit,
+        "commits": [],
+    }
 
 
 def onto(dest: Path, revision: str) -> dict[str, object]:
@@ -116,7 +139,8 @@ def onto(dest: Path, revision: str) -> dict[str, object]:
         raise SnapshotError(
             f"{dest} 里的 rebase 还没完成：解决冲突、git add 后运行 git -c core.editor=true rebase --continue，再重跑 onto"
         )
-    source, base = config_value(dest, "snapshot.source"), config_value(dest, "snapshot.base")
+    cfg = config_values(dest, ("snapshot.source", "snapshot.base"))
+    source, base = cfg.get("snapshot.source"), cfg.get("snapshot.base")
     if not (source and base):
         raise SnapshotError(f"{dest} 缺 snapshot.source 或 snapshot.base，不是 exact_snapshot.py create 建的快照")
     target = resolve(Path(source), revision)
@@ -133,8 +157,9 @@ def onto(dest: Path, revision: str) -> dict[str, object]:
                 f"rebase 到 {target} 在冲突处停下：{conflicts}。在 {dest} 里解决这些文件、git add 后运行 "
                 "git -c core.editor=true rebase --continue，再重跑 onto"
             )
-    git(dest, "config", "snapshot.base", target)
-    return report(dest)
+    if target != base:
+        git(dest, "config", "snapshot.base", target)
+    return report(dest, source=source, base=target)
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

@@ -364,13 +364,21 @@ def probe(home, command, expected, timeout=90):
         result['errors'].append('invalid-runtime-response')
     finally:
         if proc is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.15)
+                except subprocess.TimeoutExpired:
+                    pass
             if proc.poll() is None:
                 if os.name == 'nt':
                     subprocess.run(['taskkill.exe', '/PID', str(proc.pid), '/T', '/F'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
                 else:
                     proc.kill()
             proc.wait(timeout=10)
-            proc.stdin.close()
             proc.stdout.close()
         result['config_unchanged'] = config_hash(home) == expected['config_sha256']
     result['seconds'] = round(time.monotonic() - started, 3)

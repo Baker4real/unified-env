@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -163,8 +164,21 @@ def test_large_replacement_uses_stdin_transport() -> None:
         cleanup(home)
 
 
+def _run_fail_closed_case(label: str, records: list[dict]) -> None:
+    home = fixture_home()
+    try:
+        write_registry(home, records)
+        before = read_registry(home)
+        result = run_purger(home, "--mode", "Apply", "--cold-maintenance", "--confirm-retired-project", RETIRED_ID, expected_status=1)
+        assert_true(result["ok"] is False and "process registry" in result["error"], f"{label} 未失败关闭")
+        assert_true(read_registry(home) == before, f"{label} 拒绝路径改写了 registry")
+        assert_no_payload_backup(home)
+    finally:
+        cleanup(home)
+
+
 def test_fail_closed() -> None:
-    for label, records in [
+    cases = [
         (
             "active",
             [record(identifier="active", cwd=retired_cwd(), command="codex", os_pid=42, process_id=None)],
@@ -177,17 +191,9 @@ def test_fail_closed() -> None:
             "command-only",
             [record(identifier="command", cwd=r"\\?\D:\agents\projects\统一环境", command=f"codex --project {RETIRED_ID}", os_pid=None, process_id=None)],
         ),
-    ]:
-        home = fixture_home()
-        try:
-            write_registry(home, records)
-            before = read_registry(home)
-            result = run_purger(home, "--mode", "Apply", "--cold-maintenance", "--confirm-retired-project", RETIRED_ID, expected_status=1)
-            assert_true(result["ok"] is False and "process registry" in result["error"], f"{label} 未失败关闭")
-            assert_true(read_registry(home) == before, f"{label} 拒绝路径改写了 registry")
-            assert_no_payload_backup(home)
-        finally:
-            cleanup(home)
+    ]
+    for label, records in cases:
+        _run_fail_closed_case(label, records)
 
 
 def test_hardlink_refusal() -> None:
@@ -210,10 +216,24 @@ def test_hardlink_refusal() -> None:
 
 def main() -> int:
     assert_true(SCRIPT_PATH.is_file(), "缺少 process registry purger")
-    test_happy_path()
-    test_large_replacement_uses_stdin_transport()
-    test_fail_closed()
-    test_hardlink_refusal()
+    fail_closed_cases = [
+        ("active", [record(identifier="active", cwd=retired_cwd(), command="codex", os_pid=42, process_id=None)]),
+        ("user-title", [record(identifier="title", cwd=r"\\?\D:\Codex", command="codex", os_pid=None, process_id=None, title=f"user text {RETIRED_ID}")]),
+        ("command-only", [record(identifier="command", cwd=r"\\?\D:\agents\projects\统一环境", command=f"codex --project {RETIRED_ID}", os_pid=None, process_id=None)]),
+    ]
+    tasks = [
+        (test_happy_path, ()),
+        (test_large_replacement_uses_stdin_transport, ()),
+        *((_run_fail_closed_case, case) for case in fail_closed_cases),
+        (test_hardlink_refusal, ()),
+    ]
+    requested = os.environ.get("CODEX_UNITTEST_WORKERS", "").strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(tasks)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(fn, *args) for fn, args in tasks]
+        for future in futures:
+            future.result()
     print("Retired project process registry purger: PASS (stale-only deletion, confirmation/cold gate, large stdin replacement, user-text and hardlink refusal)")
     return 0
 

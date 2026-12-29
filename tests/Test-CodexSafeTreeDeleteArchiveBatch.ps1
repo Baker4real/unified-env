@@ -54,7 +54,7 @@ function Remove-TestTree {
 
 function Get-FileSha256 {
     param([Parameter(Mandatory)][string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path))).ToLowerInvariant()
 }
 
 function New-ArchiveRecord {
@@ -138,7 +138,7 @@ function Invoke-ArchiveBatch {
         -FixtureEvidenceRoot $evidenceRoot
 }
 
-function Invoke-FixtureEntryProcess {
+function Start-FixtureEntryProcess {
     param([Parameter(Mandatory)][string[]]$Arguments)
 
     # 宿主 gate shim 链以 pwsh -File 传参，每个参数都是单个字符串。stdout 按 Latin1 逐字节
@@ -155,14 +155,23 @@ function Invoke-FixtureEntryProcess {
         [void]$start.ArgumentList.Add($argument)
     }
     $process = [Diagnostics.Process]::Start($start)
+    return [pscustomobject]@{
+        Process = $process
+        StdoutTask = $process.StandardOutput.ReadToEndAsync()
+        StderrTask = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+function Wait-FixtureEntryProcess {
+    param([Parameter(Mandatory)][object]$Handle)
+
+    $process = $Handle.Process
     try {
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
         Assert-True ($process.WaitForExit(120000)) 'fixture 入口子进程必须在 120 秒内退出'
         return [pscustomobject][ordered]@{
             exitCode = $process.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+            stdout = $Handle.StdoutTask.GetAwaiter().GetResult()
+            stderr = $Handle.StderrTask.GetAwaiter().GetResult()
         }
     } finally {
         if (-not $process.HasExited) {
@@ -171,6 +180,13 @@ function Invoke-FixtureEntryProcess {
         }
         $process.Dispose()
     }
+}
+
+function Invoke-FixtureEntryProcess {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+
+    $handle = Start-FixtureEntryProcess -Arguments $Arguments
+    return (Wait-FixtureEntryProcess -Handle $handle)
 }
 
 function Get-MarkerShape {
@@ -539,27 +555,37 @@ try {
         $varied.failedCount -eq 2) `
         "混合失败批次的汇总计数必须与逐组结果一致：$($varied | Select-Object -Property * -ExcludeProperty results | ConvertTo-Json -Compress)"
 
-    # 有失败组的多组调用仍以结构化结果返回：JSON 模式 exit 0，由 completed / failedCount 表达。
+    # 有失败组的多组调用与单组 JSON 边界用例作用于互不相交的 operation run：并行起 3 个真实子进程。
     $childValid = New-ArchiveRecord -Name 'child-valid'
     $childStale = New-ArchiveRecord -Name 'child-stale'
-    $childProcess = Invoke-FixtureEntryProcess -Arguments @(
+    $singleJsonRecord = New-ArchiveRecord -Name 'single-json'
+    $singleStaleRecord = New-ArchiveRecord -Name 'single-stale'
+    $singleStaleBefore = Get-RunState -RunDirectory $singleStaleRecord.runDirectory
+
+    $activeChildHandles = [Collections.Generic.List[object]]::new()
+    $childHandle = Start-FixtureEntryProcess -Arguments @(
         '-Mode', 'Archive',
         '-TransactionPaths', "$($childStale.transactionPath)::$($childValid.transactionPath)",
         '-ApprovedTransactionSha256s', "$($childStale.applySha256)::$($childValid.approvedSha256)",
         '-ConfirmArchive',
         '-Json')
-    Assert-True ($childProcess.exitCode -eq 0) "含失败组的多组 JSON 调用必须 exit 0，实际 $($childProcess.exitCode)：$($childProcess.stderr)"
-    $childBatch = $childProcess.stdout | ConvertFrom-Json -Depth 32 -DateKind String -ErrorAction Stop
-    Assert-True ($childBatch.completed -eq $false -and
-        $childBatch.failedCount -eq 1 -and
-        $childBatch.archivedCount -eq 1 -and
-        [string]$childBatch.results[0].refusalReason -ceq 'archive-operation-failed' -and
-        $childBatch.results[1].archived -eq $true -and
-        -not [IO.File]::Exists($childStale.markerPath) -and
-        [IO.File]::Exists($childValid.markerPath)) `
-        "含失败组的多组 JSON 调用必须逐组返回结果：$($childProcess.stdout)"
+    $activeChildHandles.Add($childHandle)
+    $singleJsonHandle = Start-FixtureEntryProcess -Arguments @(
+        '-Mode', 'Archive',
+        '-TransactionPath', $singleJsonRecord.transactionPath,
+        '-ApprovedTransactionSha256', $singleJsonRecord.approvedSha256,
+        '-ConfirmArchive',
+        '-Json')
+    $activeChildHandles.Add($singleJsonHandle)
+    $singleStaleHandle = Start-FixtureEntryProcess -Arguments @(
+        '-Mode', 'Archive',
+        '-TransactionPath', $singleStaleRecord.transactionPath,
+        '-ApprovedTransactionSha256', $singleStaleRecord.applySha256,
+        '-ConfirmArchive',
+        '-Json')
+    $activeChildHandles.Add($singleStaleHandle)
 
-    # 5. 单组调用不变：结构化拒绝的字段、JSON 输出形状与退出码都与改动前（c22e7e0）一致。
+    # 5a. 在子进程运行期间完成进程内单组结构化拒绝校验。
     $singleRefusal = & $entryPath `
         -Mode Archive `
         -TransactionPath $quarantined.transactionPath `
@@ -571,13 +597,20 @@ try {
         [string]$singleRefusal.refusalReason -ceq 'transaction-status-not-purged' -and
         -not [IO.File]::Exists($quarantined.markerPath)) `
         "单组结构化拒绝必须保持改动前的字段与原因：$(@($singleRefusal.PSObject.Properties.Name) -join '|')"
-    $singleJsonRecord = New-ArchiveRecord -Name 'single-json'
-    $singleJson = Invoke-FixtureEntryProcess -Arguments @(
-        '-Mode', 'Archive',
-        '-TransactionPath', $singleJsonRecord.transactionPath,
-        '-ApprovedTransactionSha256', $singleJsonRecord.approvedSha256,
-        '-ConfirmArchive',
-        '-Json')
+
+    $childProcess = Wait-FixtureEntryProcess -Handle $childHandle
+    Assert-True ($childProcess.exitCode -eq 0) "含失败组的多组 JSON 调用必须 exit 0，实际 $($childProcess.exitCode)：$($childProcess.stderr)"
+    $childBatch = $childProcess.stdout | ConvertFrom-Json -Depth 32 -DateKind String -ErrorAction Stop
+    Assert-True ($childBatch.completed -eq $false -and
+        $childBatch.failedCount -eq 1 -and
+        $childBatch.archivedCount -eq 1 -and
+        [string]$childBatch.results[0].refusalReason -ceq 'archive-operation-failed' -and
+        $childBatch.results[1].archived -eq $true -and
+        -not [IO.File]::Exists($childStale.markerPath) -and
+        [IO.File]::Exists($childValid.markerPath)) `
+        "含失败组的多组 JSON 调用必须逐组返回结果：$($childProcess.stdout)"
+
+    $singleJson = Wait-FixtureEntryProcess -Handle $singleJsonHandle
     Assert-True ($singleJson.exitCode -eq 0) "单组成功的 JSON 调用必须 exit 0，实际 $($singleJson.exitCode)：$($singleJson.stderr)"
     $singleJsonResult = $singleJson.stdout | ConvertFrom-Json -Depth 32 -DateKind String -ErrorAction Stop
     Assert-True ((@($singleJsonResult.PSObject.Properties.Name) -join '|') -ceq $singleArchivedFields -and
@@ -585,14 +618,8 @@ try {
         $singleJsonResult.alreadyArchived -eq $false -and
         [string]$singleJsonResult.archiveSha256 -ceq (Get-FileSha256 -Path $singleJsonRecord.markerPath)) `
         "单组成功的 JSON 输出必须保持改动前的单组形状：$($singleJson.stdout)"
-    $singleStaleRecord = New-ArchiveRecord -Name 'single-stale'
-    $singleStaleBefore = Get-RunState -RunDirectory $singleStaleRecord.runDirectory
-    $singleStale = Invoke-FixtureEntryProcess -Arguments @(
-        '-Mode', 'Archive',
-        '-TransactionPath', $singleStaleRecord.transactionPath,
-        '-ApprovedTransactionSha256', $singleStaleRecord.applySha256,
-        '-ConfirmArchive',
-        '-Json')
+
+    $singleStale = Wait-FixtureEntryProcess -Handle $singleStaleHandle
     Assert-True ($singleStale.exitCode -eq 1 -and [string]::IsNullOrWhiteSpace($singleStale.stdout)) `
         "单组 SHA 不匹配的 JSON 调用必须照旧 exit 1 且没有 stdout，实际 $($singleStale.exitCode)：$($singleStale.stdout)"
     Assert-True (-not [IO.File]::Exists($singleStaleRecord.markerPath) -and
@@ -604,5 +631,16 @@ try {
         suite = 'CodexSafeTreeDeleteArchiveBatch'
     }
 } finally {
+    if (Test-Path Variable:activeChildHandles) {
+        foreach ($handle in $activeChildHandles) {
+            try {
+                if (-not $handle.Process.HasExited) {
+                    $handle.Process.Kill($true)
+                    [void]$handle.Process.WaitForExit(10000)
+                }
+            } catch {}
+            try { $handle.Process.Dispose() } catch {}
+        }
+    }
     Remove-TestTree -Path $fixtureRoot
 }

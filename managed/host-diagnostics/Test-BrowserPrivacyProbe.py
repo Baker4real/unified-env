@@ -1,4 +1,6 @@
 """Public CLI/HTTP tests; synthetic payloads never access the user's browser."""
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
 import io
 import json
 import os
@@ -12,6 +14,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 
 ENTRY = Path(__file__).with_name('BrowserPrivacyProbe.py')
+_SPEC = importlib.util.spec_from_file_location('browser_privacy_probe_module', ENTRY)
+PROBE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(PROBE)
 BASE = Path(os.environ.get('BROWSER_PROBE_TEST_ROOT', 'D:/agents/run-evidence/browser-probe-tests'))
 BASE.mkdir(parents=True, exist_ok=True)
 HTTP = build_opener(ProxyHandler({}))
@@ -37,15 +42,25 @@ class BrowserProbeTests(unittest.TestCase):
         self.routing = self.root / 'routing.json'
         self.started = False
 
-    def cli(self, action, *args, expected=0):
+    def cli_subprocess(self, action, *args, expected=0):
         result = subprocess.run([sys.executable, '-B', str(ENTRY), action,
                                  '--run-dir', str(self.run_dir), '--routing-file', str(self.routing), *args],
                                 capture_output=True, text=True, encoding='utf-8', timeout=25)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
+    def cli(self, action, *args, expected=0):
+        argv = [action, '--run-dir', str(self.run_dir), '--routing-file', str(self.routing), *args]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = PROBE.main(argv)
+        out, err = stdout.getvalue(), stderr.getvalue()
+        self.assertEqual(err, '', err)
+        self.assertEqual(code, expected, out + err)
+        return json.loads(out)
+
     def start(self, *args):
-        result = self.cli('start', *args)
+        result = self.cli_subprocess('start', *args)
         self.started = True
         self.url = result['url']
         return result
@@ -98,10 +113,10 @@ class BrowserProbeTests(unittest.TestCase):
         self.assertTrue((self.run_dir / ('result-' + second['attemptId'] + '.json')).exists())
 
     def test_failure_route_is_sticky_and_does_not_launch_automation(self):
-        recorded = self.cli('record-failure', '--reason', 'navigation-timeout')
+        recorded = self.cli_subprocess('record-failure', '--reason', 'navigation-timeout')
         self.assertFalse(recorded['automationAllowed'])
         self.assertFalse(self.cli('route')['automationAllowed'])
-        blocked = self.cli('start', '--transport', 'automation', expected=5)
+        blocked = self.cli_subprocess('start', '--transport', 'automation', expected=5)
         self.assertEqual(blocked['status'], 'manual-required')
         self.assertFalse(self.run_dir.exists())
         self.start()
@@ -114,7 +129,7 @@ class BrowserProbeTests(unittest.TestCase):
         self.assertEqual(duplicate['status'], 'already-running')
         self.post(payload(first), expected=403, origin='https://example.invalid')
         self.assertEqual(self.cli('status', expected=3)['status'], 'waiting')
-        self.cli('stop')
+        self.cli_subprocess('stop')
         self.started = False
         ended = self.cli('start', expected=2)
         self.assertEqual(ended['status'], 'error')

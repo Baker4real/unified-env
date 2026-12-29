@@ -156,6 +156,16 @@ class FixtureShardTests(unittest.TestCase):
         self.assertEqual(overlap, [], f'Overlapping diagnostics.python suites run twice: {overlap}')
         self.assertEqual(missing, [], f'Uncovered diagnostics.python suites: {missing}')
 
+    def test_total_jobs_within_github_free_concurrency_cap(self):
+        # GitHub-hosted free concurrency limit is 20 concurrent jobs; keeping the total job expansion <= 20
+        # prevents queueing delays when all shards fan out together.
+        total_jobs = 0
+        for job_def in self.jobs.values():
+            matrix = job_def.get('strategy', {}).get('matrix', {})
+            include = matrix.get('include')
+            total_jobs += len(include) if isinstance(include, list) else 1
+        self.assertLessEqual(total_jobs, 20, f'CI expands to {total_jobs} jobs (> 20 concurrency cap)')
+
 
 if __name__ == '__main__':
     unittest.main()

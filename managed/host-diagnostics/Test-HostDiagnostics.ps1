@@ -43,20 +43,21 @@ $files = @(
     'Get-DisplayTopologySnapshot.ps1','Test-DisplayTopologySnapshot.ps1',
     'Test-HostDiagnostics.ps1'
 )
+function Get-Sha256Hex([string]$Path) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path)))
+}
 $python =(Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $existingPyPaths = @(
     foreach ($file in $files) {
         if ([IO.Path]::GetExtension($file) -eq '.py') {
             $candidatePath = Join-Path $PSScriptRoot $file
-            if (Test-Path -LiteralPath $candidatePath -PathType Leaf) { $candidatePath }
+            if ([IO.File]::Exists($candidatePath)) { $candidatePath }
         }
     }
 )
 $pySyntaxOk = @{}
 if ($existingPyPaths.Count -gt 0) {
-    $pyCheckScript = 'import ast, json, pathlib, sys; out = {}; ' +
-        '[out.__setitem__(p, (ast.parse(pathlib.Path(p).read_text(encoding="utf-8")) or True)) for p in sys.argv[1:] if False]; '
     $pyBatchJson = & $python -B -c "import ast, json, pathlib, sys`nout = {}`nfor p in sys.argv[1:]:`n    try:`n        ast.parse(pathlib.Path(p).read_text(encoding='utf-8'))`n        out[p] = True`n    except Exception:`n        out[p] = False`nprint(json.dumps(out))" @existingPyPaths 2>$null
     if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($pyBatchJson)) {
         $pySyntaxOk = $pyBatchJson | ConvertFrom-Json -AsHashtable
@@ -65,7 +66,7 @@ if ($existingPyPaths.Count -gt 0) {
 $syntax = foreach ($file in $files) {
     $path = Join-Path $PSScriptRoot $file
     $tokens = $null; $parseErrors = $null
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    if (-not [IO.File]::Exists($path)) {
         [pscustomobject]@{file=$file;status='missing';errors=@();sha256=$null}; continue
     }
     if ([IO.Path]::GetExtension($file) -eq '.py') {
@@ -81,7 +82,7 @@ $syntax = foreach ($file in $files) {
         file=$file
         status=$(if ($parseErrors.Count -eq 0) { 'passed' } else { 'failed' })
         errors=@($parseErrors | ForEach-Object { @{id=$_.ErrorId;line=$_.Extent.StartLineNumber} })
-        sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        sha256=(Get-Sha256Hex $path)
     }
 }
 $suiteDefinitions = @(
@@ -125,6 +126,7 @@ function Start-DiagnosticSuiteProcess {
     }
     $child = [Diagnostics.Process]::Start($psi)
     return [pscustomobject]@{
+        Kind = 'process'
         Index = $Index
         Suite = $Suite
         Process = $child
@@ -132,26 +134,68 @@ function Start-DiagnosticSuiteProcess {
         StderrTask = $child.StandardError.ReadToEndAsync()
     }
 }
-function Complete-DiagnosticSuiteProcess {
-    param([Parameter(Mandatory)]$Running)
-    $suite = $Running.Suite
-    $Running.Process.WaitForExit()
-    $output = $Running.StdoutTask.GetAwaiter().GetResult()
-    $stderr = $Running.StderrTask.GetAwaiter().GetResult()
-    $exitCode = $Running.Process.ExitCode
-    $Running.Process.Dispose()
-    $reportPath = Join-Path $runRoot ($suite.name + '-result.json')
+function Start-DiagnosticSuiteRunspace {
+    param(
+        [Parameter(Mandatory)][int]$Index,
+        [Parameter(Mandatory)][hashtable]$Suite,
+        [Parameter(Mandatory)][System.Management.Automation.Runspaces.RunspacePool]$Pool
+    )
+    $scriptPath = Join-Path $PSScriptRoot $Suite.file
+    $ps = [powershell]::Create()
+    $ps.RunspacePool = $Pool
+    $null = $ps.AddScript({
+        param([string]$TargetScript, [string[]]$ScriptArgs)
+        $ErrorActionPreference = 'Stop'
+        $global:LASTEXITCODE = 0
+        $splat = @{}
+        $i = 0
+        while ($i -lt $ScriptArgs.Count) {
+            $key = $ScriptArgs[$i].TrimStart('-')
+            if ($i + 1 -lt $ScriptArgs.Count -and -not $ScriptArgs[$i + 1].StartsWith('-')) {
+                $splat[$key] = $ScriptArgs[$i + 1]
+                $i += 2
+            } else {
+                $splat[$key] = $true
+                $i += 1
+            }
+        }
+        $lines = @(& $TargetScript @splat)
+        $code = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $global:LASTEXITCODE = 0
+        [pscustomobject]@{
+            ExitCode = $code
+            Output = ($lines -join "`n")
+        }
+    }).AddArgument($scriptPath).AddArgument([string[]]@($Suite.args))
+    return [pscustomobject]@{
+        Kind = 'runspace'
+        Index = $Index
+        Suite = $Suite
+        PowerShell = $ps
+        AsyncResult = $ps.BeginInvoke()
+    }
+}
+function Complete-DiagnosticSuiteResult {
+    param(
+        [Parameter(Mandatory)][hashtable]$Suite,
+        [AllowEmptyString()][string]$Output,
+        [AllowEmptyString()][string]$Stderr,
+        [int]$ExitCode
+    )
+    $stdoutText = if ($null -ne $Output) { $Output } else { '' }
+    $stderrText = if ($null -ne $Stderr) { $Stderr } else { '' }
+    $reportPath = Join-Path $runRoot ($Suite.name + '-result.json')
     $parsed = $null; $jsonValid = $false
     try {
-        if ([Text.Encoding]::UTF8.GetByteCount($output) -gt 65536) { throw 'suite-output-too-large' }
-        $parsed = $output | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ([Text.Encoding]::UTF8.GetByteCount($stdoutText) -gt 65536) { throw 'suite-output-too-large' }
+        $parsed = $stdoutText | ConvertFrom-Json -AsHashtable -ErrorAction Stop
         $jsonValid = ($parsed -is [Collections.IDictionary])
     } catch { $jsonValid = $false }
     if ($jsonValid) { [IO.File]::WriteAllText($reportPath,($parsed | ConvertTo-Json -Depth 20),$utf8) }
     $contractPassed = $false
     $passedChecks = 0; $skippedChecks = 0
     if ($jsonValid) {
-        switch ($suite.name) {
+        switch ($Suite.name) {
             'projection' {
                 $passedChecks = @($parsed.checks | Where-Object status -EQ 'pass').Count
                 $contractPassed = $parsed.status -eq 'pass' -and $parsed.sourcesUnchanged -eq $true -and
@@ -210,22 +254,86 @@ function Complete-DiagnosticSuiteProcess {
             }
         }
     }
-    $passed = $exitCode -eq 0 -and $jsonValid -and $contractPassed -and [string]::IsNullOrWhiteSpace($stderr)
+    $passed = $ExitCode -eq 0 -and $jsonValid -and $contractPassed -and [string]::IsNullOrWhiteSpace($stderrText)
     return [pscustomobject]@{
-        name=$suite.name;status=$(if (-not $passed) { 'failed' } elseif ($skippedChecks -gt 0) { 'passed-with-skips' } else { 'passed' });exitCode=$exitCode
+        name=$Suite.name;status=$(if (-not $passed) { 'failed' } elseif ($skippedChecks -gt 0) { 'passed-with-skips' } else { 'passed' });exitCode=$ExitCode
         passedChecks=$passedChecks;skippedChecks=$skippedChecks
-        validJson=$jsonValid;contractPassed=$contractPassed;stderrBytes=[Text.Encoding]::UTF8.GetByteCount($stderr)
+        validJson=$jsonValid;contractPassed=$contractPassed;stderrBytes=[Text.Encoding]::UTF8.GetByteCount($stderrText)
         evidence=$(if ($jsonValid) { $reportPath } else { $null })
     }
+}
+function Complete-DiagnosticSuiteProcess {
+    param([Parameter(Mandatory)]$Running)
+    $Running.Process.WaitForExit()
+    $output = $Running.StdoutTask.GetAwaiter().GetResult()
+    $stderr = $Running.StderrTask.GetAwaiter().GetResult()
+    $exitCode = $Running.Process.ExitCode
+    $Running.Process.Dispose()
+    Complete-DiagnosticSuiteResult -Suite $Running.Suite -Output $output -Stderr $stderr -ExitCode $exitCode
+}
+function Complete-DiagnosticSuiteRunspace {
+    param([Parameter(Mandatory)]$Running)
+    $ps = $Running.PowerShell
+    $output = ''
+    $stderr = ''
+    $exitCode = 1
+    try {
+        $items = @($ps.EndInvoke($Running.AsyncResult))
+        $errMessages = [Collections.Generic.List[string]]::new()
+        foreach ($errRecord in $ps.Streams.Error) {
+            $errMessages.Add($errRecord.ToString())
+        }
+        $stderr = $errMessages -join "`n"
+        if ($ps.Streams.Error.Count -eq 0 -and -not $ps.HadErrors -and $items.Count -gt 0) {
+            $last = $items[$items.Count - 1]
+            $exitCode = [int]$last.ExitCode
+            $output = [string]$last.Output
+        } elseif ([string]::IsNullOrWhiteSpace($stderr)) {
+            $stderr = 'runspace-suite-failed'
+        }
+    } catch {
+        $stderr = $_.Exception.Message
+        $exitCode = 1
+    } finally {
+        $ps.Dispose()
+    }
+    Complete-DiagnosticSuiteResult -Suite $Running.Suite -Output $output -Stderr $stderr -ExitCode $exitCode
 }
 if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
     $orderedResults = [object[]]::new($suiteDefinitions.Count)
     # In live-desktop mode keep host-touching suites serial; under -SkipLiveSnapshot every suite is isolated.
     $serialNames = if ($SkipLiveSnapshot) { @() } else { @('explorer', 'recycle', 'console') }
-    $priorityOrder = @('powershell', 'recycle', 'explorer')
+    # Only pure read-only/strongly-isolated lightweight PowerShell suites without env/COM/Console stream/mutex mutation use RunspacePool.
+    $pooledNames = @('projection', 'session-document', 'screenshot-geometry', 'sensitive-log')
+    $priorityOrder = @(
+        'powershell',
+        'display-topology',
+        'recycle',
+        'local-perf',
+        'explorer',
+        'wsl-launch',
+        'wsl-state',
+        'console',
+        'power-crash',
+        'vcpkg',
+        'github-target',
+        'nvidia',
+        'browser',
+        'codex-diagnostics',
+        'benchmark-reset'
+    )
     $parallelIndices = [Collections.Generic.Queue[int]]::new()
+    $pooledIndices = [Collections.Generic.Queue[int]]::new()
     $serialIndices = [Collections.Generic.List[int]]::new()
     $queued = [Collections.Generic.HashSet[int]]::new()
+    foreach ($poolName in $pooledNames) {
+        if ($poolName -in $serialNames) { continue }
+        for ($idx = 0; $idx -lt $suiteDefinitions.Count; $idx++) {
+            if ($suiteDefinitions[$idx].name -eq $poolName -and $queued.Add($idx)) {
+                $pooledIndices.Enqueue($idx)
+            }
+        }
+    }
     foreach ($heavyName in $priorityOrder) {
         if ($heavyName -in $serialNames) { continue }
         for ($idx = 0; $idx -lt $suiteDefinitions.Count; $idx++) {
@@ -241,25 +349,64 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
             $parallelIndices.Enqueue($idx)
         }
     }
-    $maxParallel = [Math]::Max(1, [Math]::Min(4, [Environment]::ProcessorCount))
+    $maxParallel = [Math]::Max(1, [Math]::Min(5, [Environment]::ProcessorCount))
+    $runspacePool = $null
+    if ($pooledIndices.Count -gt 0) {
+        $runspacePool = [runspacefactory]::CreateRunspacePool(1, 1)
+        $runspacePool.Open()
+    }
     $activeRuns = [Collections.Generic.List[object]]::new()
-    while ($parallelIndices.Count -gt 0 -or $activeRuns.Count -gt 0) {
-        while ($parallelIndices.Count -gt 0 -and $activeRuns.Count -lt $maxParallel) {
-            $nextIdx = $parallelIndices.Dequeue()
-            $activeRuns.Add((Start-DiagnosticSuiteProcess -Index $nextIdx -Suite $suiteDefinitions[$nextIdx]))
-        }
-        $completedAny = $false
-        for ($activeIdx = $activeRuns.Count - 1; $activeIdx -ge 0; $activeIdx--) {
-            if ($activeRuns[$activeIdx].Process.HasExited) {
-                $doneRun = $activeRuns[$activeIdx]
-                $activeRuns.RemoveAt($activeIdx)
-                $orderedResults[$doneRun.Index] = Complete-DiagnosticSuiteProcess -Running $doneRun
+    $activePoolRun = $null
+    try {
+        while ($parallelIndices.Count -gt 0 -or $pooledIndices.Count -gt 0 -or $activeRuns.Count -gt 0 -or $null -ne $activePoolRun) {
+            if ($activeRuns.Count -eq 0 -and $parallelIndices.Count -gt 0 -and ($activeRuns.Count + $(if ($null -ne $activePoolRun) { 1 } else { 0 })) -lt $maxParallel) {
+                $nextIdx = $parallelIndices.Dequeue()
+                $activeRuns.Add((Start-DiagnosticSuiteProcess -Index $nextIdx -Suite $suiteDefinitions[$nextIdx]))
+            }
+            if ($null -eq $activePoolRun -and $pooledIndices.Count -gt 0 -and ($activeRuns.Count + 1) -le $maxParallel) {
+                $nextPoolIdx = $pooledIndices.Dequeue()
+                $activePoolRun = Start-DiagnosticSuiteRunspace -Index $nextPoolIdx -Suite $suiteDefinitions[$nextPoolIdx] -Pool $runspacePool
+            }
+            while ($parallelIndices.Count -gt 0 -and ($activeRuns.Count + $(if ($null -ne $activePoolRun) { 1 } else { 0 })) -lt $maxParallel) {
+                $nextIdx = $parallelIndices.Dequeue()
+                $activeRuns.Add((Start-DiagnosticSuiteProcess -Index $nextIdx -Suite $suiteDefinitions[$nextIdx]))
+            }
+            $completedAny = $false
+            if ($null -ne $activePoolRun -and $activePoolRun.AsyncResult.IsCompleted) {
+                $donePool = $activePoolRun
+                $activePoolRun = $null
+                $orderedResults[$donePool.Index] = Complete-DiagnosticSuiteRunspace -Running $donePool
                 $completedAny = $true
             }
+            for ($activeIdx = $activeRuns.Count - 1; $activeIdx -ge 0; $activeIdx--) {
+                if ($activeRuns[$activeIdx].Process.HasExited) {
+                    $doneRun = $activeRuns[$activeIdx]
+                    $activeRuns.RemoveAt($activeIdx)
+                    $orderedResults[$doneRun.Index] = Complete-DiagnosticSuiteProcess -Running $doneRun
+                    $completedAny = $true
+                }
+            }
+            if (-not $completedAny) {
+                if ($activeRuns.Count -gt 0) {
+                    [void]$activeRuns[0].Process.WaitForExit(15)
+                } elseif ($null -ne $activePoolRun) {
+                    [void]$activePoolRun.AsyncResult.AsyncWaitHandle.WaitOne(15)
+                }
+            }
         }
-        if (-not $completedAny -and $activeRuns.Count -gt 0) {
-            [void]$activeRuns[0].Process.WaitForExit(25)
+    } finally {
+        if ($null -ne $activePoolRun) {
+            try { $activePoolRun.PowerShell.Stop(); $activePoolRun.PowerShell.Dispose() } catch {}
         }
+        foreach ($run in $activeRuns) {
+            try { if (-not $run.Process.HasExited) { $run.Process.Kill($true) } } catch {}
+            try { $run.Process.Dispose() } catch {}
+        }
+        if ($null -ne $runspacePool) {
+            $runspacePool.Close()
+            $runspacePool.Dispose()
+        }
+        [Console]::OutputEncoding = $utf8
     }
     foreach ($serialIdx in $serialIndices) {
         $serialRun = Start-DiagnosticSuiteProcess -Index $serialIdx -Suite $suiteDefinitions[$serialIdx]
@@ -271,7 +418,7 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
 }
 $sourceStability = foreach ($item in $syntax) {
     $path = Join-Path $PSScriptRoot $item.file
-    [pscustomobject]@{file=$item.file;unchanged=((Test-Path -LiteralPath $path -PathType Leaf) -and $item.sha256 -eq (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)}
+    [pscustomobject]@{file=$item.file;unchanged=([IO.File]::Exists($path) -and $item.sha256 -eq (Get-Sha256Hex $path))}
 }
 $passed = @($syntax | Where-Object status -NE 'passed').Count -eq 0 -and
     @($sourceStability | Where-Object unchanged -NE $true).Count -eq 0 -and

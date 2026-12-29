@@ -50,12 +50,18 @@ function Get-BackupRetentionPathChainState {
     $current = $fullPath
     while (-not [string]::IsNullOrWhiteSpace($current)) {
         try {
-            $exists = Test-Path -LiteralPath $current -ErrorAction Stop
-            if ($current -ieq $fullPath) { $leafExists = [bool]$exists }
+            $attrs = $null
+            try {
+                $attrs = [IO.File]::GetAttributes($current)
+            } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+                $attrs = $null
+            }
+            $exists = $null -ne $attrs
+            if ($current -ieq $fullPath) { $leafExists = $exists }
             if ($exists) {
-                $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
-                $isReparse = ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+                $isReparse = ($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0
                 if ($isReparse) {
+                    $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
                     $target = $null
                     if ($item.PSObject.Properties.Name -contains 'Target') {
                         $targetValue = $item.Target

@@ -16,7 +16,8 @@ param(
     [string]$EvidenceRoot = 'D:/agents/run-evidence/managed-recycle-tests',
     [switch]$SkipLiveRecycle,
     [ValidateSet('All', 'Git1', 'Git2', 'Git3')]
-    [string]$GitSlice = 'All'
+    [string]$GitSlice = 'All',
+    [string]$GitTemplateRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,15 +96,16 @@ function Invoke-EntrySubprocess {
 
 function Invoke-Entry {
     param([string[]]$EntryArguments, [switch]$UseOnlyEntryArguments)
-    if ($UseOnlyEntryArguments) {
-        return Invoke-EntrySubprocess -EntryArguments $EntryArguments -UseOnlyEntryArguments
+    $fullArgs = if ($UseOnlyEntryArguments) {
+        @($EntryArguments)
+    } else {
+        @($EntryArguments) + @('-EvidenceRoot', $entryEvidence, '-KnowledgeBaseRoot', $knowledgeBase)
     }
-    $fullArgs = @($EntryArguments) + @('-EvidenceRoot', $entryEvidence, '-KnowledgeBaseRoot', $knowledgeBase)
     $splat = @{}
     for ($idx = 0; $idx -lt $fullArgs.Count; $idx++) {
         $tok = [string]$fullArgs[$idx]
         if (-not $tok.StartsWith('-')) {
-            return Invoke-EntrySubprocess -EntryArguments $EntryArguments
+            return Invoke-EntrySubprocess -EntryArguments $EntryArguments -UseOnlyEntryArguments:$UseOnlyEntryArguments
         }
         $paramName = $tok.Substring(1)
         if ($script:EntrySwitchParams.Contains($paramName)) {
@@ -112,16 +114,22 @@ function Invoke-Entry {
             $idx++
             $splat[$paramName] = [string]$fullArgs[$idx]
         } else {
-            return Invoke-EntrySubprocess -EntryArguments $EntryArguments
+            return Invoke-EntrySubprocess -EntryArguments $EntryArguments -UseOnlyEntryArguments:$UseOnlyEntryArguments
         }
     }
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
     $global:LASTEXITCODE = 0
     $errLines = [Collections.Generic.List[string]]::new()
     $outLines = [Collections.Generic.List[string]]::new()
     $exitCode = 0
     try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
         $captured = & $entry @splat 2>&1
-        $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
         foreach ($item in @($captured)) {
             if ($item -is [Management.Automation.ErrorRecord]) {
                 $errLines.Add($item.ToString())
@@ -133,10 +141,13 @@ function Invoke-Entry {
         $exitCode = 1
         $errLines.Add($_.Exception.Message)
     } finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
         $global:LASTEXITCODE = 0
     }
-    $out = ($outLines -join "`n")
-    $err = ($errLines -join "`n")
+    $out = $outWriter.ToString() + ($outLines -join "`n")
+    $err = $errWriter.ToString() + ($errLines -join "`n")
     $json = try { $out | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch { $null }
     [pscustomobject]@{ exitCode = $exitCode; json = $json; stdout = $out; stderr = $err }
 }
@@ -172,13 +183,81 @@ function New-Tree([string]$Name) {
     $root
 }
 
+function Get-Sha256Hex([string]$Path) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path)))
+}
+
+function Copy-DirectoryTree([string]$Source, [string]$Destination) {
+    [void][IO.Directory]::CreateDirectory($Destination)
+    foreach ($dir in [IO.Directory]::EnumerateDirectories($Source, '*', [IO.SearchOption]::AllDirectories)) {
+        $rel = [IO.Path]::GetRelativePath($Source, $dir)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($Destination, $rel))
+    }
+    foreach ($file in [IO.Directory]::EnumerateFiles($Source, '*', [IO.SearchOption]::AllDirectories)) {
+        $rel = [IO.Path]::GetRelativePath($Source, $file)
+        [IO.File]::Copy($file, [IO.Path]::Combine($Destination, $rel), $true)
+    }
+}
+
+function Initialize-GitTemplates([string]$TemplateRoot) {
+    $bare = Join-Path $TemplateRoot 'bare.git'
+    $initWork = Join-Path $TemplateRoot 'init-work'
+    $initGit = Join-Path $initWork '.git'
+    $pushedBare = Join-Path $TemplateRoot 'pushed-bare.git'
+    $pushedWork = Join-Path $TemplateRoot 'pushed-work'
+    if (-not [IO.Directory]::Exists($pushedWork)) {
+        [void][IO.Directory]::CreateDirectory($TemplateRoot)
+        Invoke-FixtureGit $TemplateRoot @('init', '-q', '--bare', '-b', 'main', $bare)
+        [void][IO.Directory]::CreateDirectory($initWork)
+        Invoke-FixtureGit $initWork @('init', '-q', '-b', 'main')
+        Copy-DirectoryTree $bare $pushedBare
+        [void][IO.Directory]::CreateDirectory((Join-Path $pushedWork 'sub'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $pushedWork 'empty'))
+        [IO.File]::WriteAllText((Join-Path $pushedWork 'a.txt'), 'hello', $utf8)
+        [IO.File]::WriteAllBytes((Join-Path $pushedWork 'sub\b.bin'), [byte[]]::new(1024))
+        Copy-DirectoryTree $initGit (Join-Path $pushedWork '.git')
+        Invoke-FixtureGit $pushedWork @('add', '-A')
+        Invoke-FixtureGit $pushedWork @('commit', '-q', '-m', 'fixture')
+        Invoke-FixtureGit $pushedWork @('remote', 'add', 'origin', ([Uri]$pushedBare).AbsoluteUri)
+        Invoke-FixtureGit $pushedWork @('push', '-q', 'origin', 'main')
+    }
+    [pscustomobject]@{
+        root = $TemplateRoot
+        bare = $bare
+        initGit = $initGit
+        pushedBare = $pushedBare
+        pushedWork = $pushedWork
+        pushedBareUri = ([Uri]$pushedBare).AbsoluteUri
+    }
+}
+
+function New-BareFixtureRepo([string]$Path, [string]$ExtraConfig = '') {
+    Copy-DirectoryTree $script:gitTemplates.bare $Path
+    if ($ExtraConfig) {
+        [IO.File]::AppendAllText((Join-Path $Path 'config'), "`n$ExtraConfig", $utf8)
+    }
+}
+
+function Initialize-FixtureRepo([string]$WorkTree) {
+    Copy-DirectoryTree $script:gitTemplates.initGit (Join-Path $WorkTree '.git')
+}
+
+function New-PushedTreePair([string]$RemotePath, [string]$RepoName) {
+    Copy-DirectoryTree $script:gitTemplates.pushedBare $RemotePath
+    $repo = Join-Path $fixtures $RepoName
+    Copy-DirectoryTree $script:gitTemplates.pushedWork $repo
+    $cfgPath = Join-Path $repo '.git\config'
+    $cfgText = [IO.File]::ReadAllText($cfgPath, $utf8).Replace($script:gitTemplates.pushedBareUri, ([Uri]$RemotePath).AbsoluteUri)
+    [IO.File]::WriteAllText($cfgPath, $cfgText, $utf8)
+    $repo
+}
+
 function Invoke-FixtureGit([string]$WorkTree, [string[]]$Arguments) {
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & git -C $WorkTree -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.autocrlf=false -c core.longpaths=true @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') exited $LASTEXITCODE`: $($output -join ' ')" }
     if ($Arguments.Count -ge 2 -and $Arguments[0] -ceq 'init' -and ($Arguments -contains '--bare')) {
-        $bareOut = & git -C $Arguments[-1] config core.longpaths true 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "git config core.longpaths exited $LASTEXITCODE`: $($bareOut -join ' ')" }
+        [IO.File]::AppendAllText((Join-Path $Arguments[-1] 'config'), "`n[core]`n`tlongpaths = true`n", $utf8)
     }
 }
 
@@ -215,6 +294,12 @@ $realTarget = Join-Path $fixtures 'junction-target'
 $longTree = Join-Path $fixtures 'tree-long'
 $longFile = $null
 
+$script:gitTemplates = if (-not [string]::IsNullOrWhiteSpace($GitTemplateRoot)) {
+    Initialize-GitTemplates $GitTemplateRoot
+} else {
+    Initialize-GitTemplates (Join-Path $runRoot 'git-templates')
+}
+
 try {
     if ($GitSlice -eq 'All') {
     # Launch the 3 independent git-heavy case groups in parallel child processes while running the fast non-git cases.
@@ -228,7 +313,7 @@ try {
         $psi.RedirectStandardError = $true
         $psi.StandardOutputEncoding = $utf8
         $psi.StandardErrorEncoding = $utf8
-        foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-EvidenceRoot', $EvidenceRoot, '-SkipLiveRecycle', '-GitSlice', $sliceName)) {
+        foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath, '-EvidenceRoot', $EvidenceRoot, '-SkipLiveRecycle', '-GitSlice', $sliceName, '-GitTemplateRoot', $script:gitTemplates.root)) {
             $psi.ArgumentList.Add($arg)
         }
         $proc = [Diagnostics.Process]::Start($psi)
@@ -422,8 +507,8 @@ try {
     Assert-Case 'check and plan refuse git work the recycle would lose, and apply rechecks with the authorization the plan recorded' {
         $remote = Join-Path $fixtures 'git-remote.git'
         $repo = New-Tree 'tree-git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
-        Invoke-FixtureGit $repo @('init', '-q', '-b', 'main')
+        New-BareFixtureRepo $remote
+        Initialize-FixtureRepo $repo
         [IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "ignored/`n", $utf8)
         Invoke-FixtureGit $repo @('add', '-A')
         Invoke-FixtureGit $repo @('commit', '-q', '-m', 'fixture')
@@ -475,13 +560,7 @@ try {
 
     Assert-Case 'check counts commits that only a tag or a detached HEAD holds, bare repositories, a target inside a git directory, and remotes inside the target' {
         $remote = Join-Path $fixtures 'git-remote-refs.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
-        $repo = New-Tree 'tree-git-refs'
-        Invoke-FixtureGit $repo @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $repo @('add', '-A')
-        Invoke-FixtureGit $repo @('commit', '-q', '-m', 'fixture')
-        Invoke-FixtureGit $repo @('remote', 'add', 'origin', ([Uri]$remote).AbsoluteUri)
-        Invoke-FixtureGit $repo @('push', '-q', 'origin', 'main')
+        $repo = New-PushedTreePair $remote 'tree-git-refs'
         # No branch holds either commit: one is only on a tag, the other only on the detached HEAD.
         Invoke-FixtureGit $repo @('checkout', '-q', '--detach')
         [IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'tagged', $utf8)
@@ -504,7 +583,7 @@ try {
         $holder = Join-Path $fixtures 'tree-git-bare'
         [void][IO.Directory]::CreateDirectory($holder)
         $central = Join-Path $holder 'central.git'
-        Invoke-FixtureGit $holder @('init', '-q', '--bare', '-b', 'main', $central)
+        New-BareFixtureRepo $central
         Invoke-FixtureGit $holder @('clone', '-q', ([Uri]$central).AbsoluteUri, 'clone')
         $clone = Join-Path $holder 'clone'
         [IO.File]::WriteAllText((Join-Path $clone 'shared.txt'), 'shared', $utf8)
@@ -519,44 +598,23 @@ try {
             throw "The bare repository and the clone that pushed to it were not both counted: $($bare.stdout)"
         }
     }
-
-    Assert-Case 'check fails closed on a nested repository git cannot read instead of reading the outer one' {
-        $outer = New-Tree 'tree-git-broken'
-        [IO.File]::WriteAllText((Join-Path $outer '.gitignore'), "vendor/`n", $utf8)
-        Invoke-FixtureGit $outer @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $outer @('add', '-A')
-        Invoke-FixtureGit $outer @('commit', '-q', '-m', 'outer')
-        $inner = Join-Path $outer 'vendor\inner'
-        [void][IO.Directory]::CreateDirectory($inner)
-        Invoke-FixtureGit $inner @('init', '-q', '-b', 'main')
-        [IO.File]::WriteAllText((Join-Path $inner 'work.txt'), 'only here', $utf8)
-        Invoke-FixtureGit $inner @('add', '-A')
-        Invoke-FixtureGit $inner @('commit', '-q', '-m', 'inner')
-        [IO.File]::WriteAllText((Join-Path $inner '.git\HEAD'), '', $utf8)
-        $broken = Invoke-Entry @('-Mode', 'Check', '-TargetPath', (Join-Path $outer 'vendor'))
-        Assert-Refused $broken 'git-unsaved-work'
-        $errors = @($broken.json.gitUnsavedWork | Where-Object { $_.Contains('error') })
-        if ($errors.Count -eq 0 -or @($errors | Where-Object { -not "$($_['workTree'])$($_['gitDir'])".StartsWith($inner) }).Count) {
-            throw "The unreadable nested repository was not reported as an error: $($broken.stdout)"
-        }
-    }
     } # end Git1
 
     if ($GitSlice -eq 'Git2') {
     Assert-Case 'check reads a target typed in another letter case and a nested repository whose name has a space' {
         $remote = Join-Path $fixtures 'git-remote-space.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
+        New-BareFixtureRepo $remote
         $repo = New-Tree 'tree-git-case'
         $mixed = Join-Path $repo 'Mixed'
         [void][IO.Directory]::CreateDirectory($mixed)
         [IO.File]::WriteAllText((Join-Path $mixed 'c.txt'), 'tracked', $utf8)
-        Invoke-FixtureGit $repo @('init', '-q', '-b', 'main')
+        Initialize-FixtureRepo $repo
         Invoke-FixtureGit $repo @('add', '-A')
         Invoke-FixtureGit $repo @('commit', '-q', '-m', 'outer')
         $nested = Join-Path $mixed 'vendor lib'
         [void][IO.Directory]::CreateDirectory($nested)
         [IO.File]::WriteAllText((Join-Path $nested 'lib.txt'), 'lib', $utf8)
-        Invoke-FixtureGit $nested @('init', '-q', '-b', 'main')
+        Initialize-FixtureRepo $nested
         Invoke-FixtureGit $nested @('add', '-A')
         Invoke-FixtureGit $nested @('commit', '-q', '-m', 'lib')
         Invoke-FixtureGit $nested @('remote', 'add', 'origin', ([Uri]$remote).AbsoluteUri)
@@ -572,51 +630,14 @@ try {
         }
     }
 
-    Assert-Case 'check runs nothing the repository config names and counts edits that git status is told to skip' {
-        $repo = New-Tree 'tree-git-config'
-        [IO.File]::WriteAllText((Join-Path $repo '.gitattributes'), "*.dat filter=probe`n", $utf8)
-        [IO.File]::WriteAllText((Join-Path $repo 'x.dat'), 'one', $utf8)
-        Invoke-FixtureGit $repo @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $repo @('add', '-A')
-        Invoke-FixtureGit $repo @('commit', '-q', '-m', 'fixture')
-        # a.txt is edited after being marked assume-unchanged, so git status does not report it; x.dat is edited, so
-        # status would run the clean filter to compare it.
-        Invoke-FixtureGit $repo @('update-index', '--assume-unchanged', 'a.txt')
-        [IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'edited', $utf8)
-        [IO.File]::WriteAllText((Join-Path $repo 'x.dat'), 'two', $utf8)
-        # Set last, so no fixture git call runs them: an fsmonitor hook and a clean filter that each leave a marker.
-        $marker = (Join-Path $runRoot 'git-config-marker.txt').Replace('\', '/')
-        $hook = Join-Path $runRoot 'git-fsmonitor-hook.sh'
-        [IO.File]::WriteAllText($hook, "#!/bin/sh`necho fsmonitor >> $marker`nexit 1`n", $utf8)
-        Invoke-FixtureGit $repo @('config', 'core.fsmonitor', $hook.Replace('\', '/'))
-        Invoke-FixtureGit $repo @('config', 'filter.probe.clean', "sh -c 'echo filter >> $marker; cat'")
-        $response = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $repo)
-        if ([IO.File]::Exists($marker)) { throw "Check ran a command from the repository config: $([IO.File]::ReadAllText($marker).Trim())" }
-        Assert-Refused $response 'git-unsaved-work'
-        $tree = @($response.json.gitUnsavedWork | Where-Object { $_['workTree'] -eq $repo })
-        if ($tree.Count -ne 1 -or $tree[0].hiddenFromStatus -ne 1 -or (@($tree[0].hiddenFromStatusPaths) -join '|') -ne 'a.txt' -or
-            (@($tree[0].uncommittedPaths) -join '|') -ne 'x.dat') { throw "Edits hidden from git status were not counted: $($response.stdout)" }
-    }
-
     Assert-Case 'check reads submodules whose gitfile is relative and counts files in a submodule folder that is not checked out' {
         $libRemote = Join-Path $fixtures 'git-remote-sublib.git'
         $superRemote = Join-Path $fixtures 'git-remote-super.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $libRemote)
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $superRemote)
-        $lib = New-Tree 'git-sublib-source'
-        Invoke-FixtureGit $lib @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $lib @('add', '-A')
-        Invoke-FixtureGit $lib @('commit', '-q', '-m', 'lib')
-        Invoke-FixtureGit $lib @('remote', 'add', 'origin', ([Uri]$libRemote).AbsoluteUri)
-        Invoke-FixtureGit $lib @('push', '-q', 'origin', 'main')
-        $super = New-Tree 'tree-git-super'
-        Invoke-FixtureGit $super @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $super @('add', '-A')
-        Invoke-FixtureGit $super @('commit', '-q', '-m', 'super')
+        $lib = New-PushedTreePair $libRemote 'git-sublib-source'
+        $super = New-PushedTreePair $superRemote 'tree-git-super'
         # git submodule add writes lib\.git as "gitdir: ../.git/modules/lib", relative to that file.
         Invoke-FixtureGit $super @('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', ([Uri]$libRemote).AbsoluteUri, 'lib')
         Invoke-FixtureGit $super @('commit', '-q', '-m', 'add lib')
-        Invoke-FixtureGit $super @('remote', 'add', 'origin', ([Uri]$superRemote).AbsoluteUri)
         Invoke-FixtureGit $super @('push', '-q', 'origin', 'main')
         $clean = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $super)
         if ($clean.exitCode -ne 0 -or $clean.json.status -ne 'checked' -or $clean.stderr) { throw "Check refused a clean, pushed superproject with a submodule: $($clean.stdout)" }
@@ -645,7 +666,7 @@ try {
         [void][IO.Directory]::CreateDirectory($docs)
         [IO.File]::WriteAllText((Join-Path $docs 'x.txt'), 'x', $utf8)
         [IO.File]::WriteAllText((Join-Path $docs 'y.txt'), 'y', $utf8)
-        Invoke-FixtureGit $repo @('init', '-q', '-b', 'main')
+        Initialize-FixtureRepo $repo
         Invoke-FixtureGit $repo @('add', 'a.txt', 'sub', 'Docs/x.txt')
         # A commit made on a case-sensitive system can hold docs/y.txt beside Docs/x.txt; this disk keeps one Docs folder.
         $blob = "$(& git -C $repo hash-object -w -- Docs/y.txt)".Trim()
@@ -667,13 +688,11 @@ try {
 
     Assert-Case 'check reads a blobless partial clone without fetching from its remote' {
         $remote = Join-Path $fixtures 'git-remote-partial.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
-        Invoke-FixtureGit $remote @('config', 'uploadpack.allowFilter', 'true')
-        Invoke-FixtureGit $remote @('config', 'uploadpack.allowAnySHA1InWant', 'true')
+        New-BareFixtureRepo $remote "[uploadpack]`n`tallowFilter = true`n`tallowAnySHA1InWant = true`n"
         $seed = New-Tree 'git-partial-seed'
         $text = (1..40 | ForEach-Object { "line $_ of a file renamed later" }) -join "`n"
         [IO.File]::WriteAllText((Join-Path $seed 'a.txt'), "$text`n", $utf8)
-        Invoke-FixtureGit $seed @('init', '-q', '-b', 'main')
+        Initialize-FixtureRepo $seed
         Invoke-FixtureGit $seed @('add', '-A')
         Invoke-FixtureGit $seed @('commit', '-q', '-m', 'seed')
         Invoke-FixtureGit $seed @('remote', 'add', 'origin', ([Uri]$remote).AbsoluteUri)
@@ -691,7 +710,7 @@ try {
         $marker = (Join-Path $runRoot 'git-upload-pack-marker.txt').Replace('\', '/')
         $uploadPack = Join-Path $runRoot 'git-upload-pack-marker.sh'
         [IO.File]::WriteAllText($uploadPack, "#!/bin/sh`necho upload-pack >> $marker`nexec git-upload-pack ""`$@""`n", $utf8)
-        Invoke-FixtureGit $clone @('config', 'remote.origin.uploadpack', $uploadPack.Replace('\', '/'))
+        [IO.File]::AppendAllText((Join-Path $clone '.git\config'), "`n[remote `"origin`"]`n`tuploadpack = $($uploadPack.Replace('\', '/'))`n", $utf8)
         $packDirectory = Join-Path $clone '.git\objects\pack'
         $packs = @([IO.Directory]::GetFiles($packDirectory, '*.pack')).Count
         $response = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $clone)
@@ -707,7 +726,7 @@ try {
 
     Assert-Case 'check reads work trees whose git directory lives elsewhere: one that core.worktree names and a linked worktree' {
         $remote = Join-Path $fixtures 'git-remote-worktrees.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $remote)
+        New-BareFixtureRepo $remote
         # A git directory and the work tree its core.worktree names, side by side in the target.
         $holder = Join-Path $fixtures 'tree-git-coreworktree'
         $store = Join-Path $holder 'store'
@@ -731,13 +750,7 @@ try {
         # A linked worktree keeps its HEAD in the main repository, which stays; once the worktree folder is gone, git
         # worktree prune drops that HEAD and with it a commit nothing else holds.
         $mainRemote = Join-Path $fixtures 'git-remote-linked.git'
-        Invoke-FixtureGit $fixtures @('init', '-q', '--bare', '-b', 'main', $mainRemote)
-        $main = New-Tree 'git-linked-main'
-        Invoke-FixtureGit $main @('init', '-q', '-b', 'main')
-        Invoke-FixtureGit $main @('add', '-A')
-        Invoke-FixtureGit $main @('commit', '-q', '-m', 'fixture')
-        Invoke-FixtureGit $main @('remote', 'add', 'origin', ([Uri]$mainRemote).AbsoluteUri)
-        Invoke-FixtureGit $main @('push', '-q', 'origin', 'main')
+        $main = New-PushedTreePair $mainRemote 'git-linked-main'
         $linked = Join-Path $fixtures 'tree-git-linked'
         Invoke-FixtureGit $main @('worktree', 'add', '-q', '--detach', $linked)
         $linkedClean = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $linked)
@@ -754,61 +767,9 @@ try {
     } # end Git3
 
     if ($GitSlice -eq 'All') {
-    # Collect the 3 parallel git slice results in deterministic order before continuing.
-    try {
-        foreach ($handle in $gitSliceHandles) {
-            if (-not $handle.Process.WaitForExit(120000)) {
-                $handle.Process.Kill($true)
-                throw "ManagedRecycle git slice $($handle.Slice) timed out."
-            }
-            $sliceOut = $handle.Stdout.GetAwaiter().GetResult()
-            $sliceErr = $handle.Stderr.GetAwaiter().GetResult()
-            $sliceExit = $handle.Process.ExitCode
-            $handle.Process.Dispose()
-            $parsedSlice = try { $sliceOut | ConvertFrom-Json -ErrorAction Stop } catch { $null }
-            if ($null -eq $parsedSlice -or $null -eq $parsedSlice.results) {
-                $cases.Add([pscustomobject]@{ name = "git-slice-$($handle.Slice)"; status = 'failed'; reason = "Invalid slice output (exit $sliceExit): $sliceErr" })
-            } else {
-                foreach ($row in @($parsedSlice.results)) { $cases.Add($row) }
-            }
-        }
-        $gitSliceHandles.Clear()
-    } finally {
-        foreach ($handle in $gitSliceHandles) {
-            try { if (-not $handle.Process.HasExited) { $handle.Process.Kill($true) } } catch {}
-            try { $handle.Process.Dispose() } catch {}
-        }
-    }
-
-    Assert-Case 'check writes no evidence and returns the plan manifest hash until the tree changes' {
-        $tree = New-Tree 'tree-check'
-        $before = @(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count
-        if ($resetBinSettings -and (Test-BinSettings)) {
-            $settings = Get-ItemProperty -LiteralPath $binSettingsKey
-            $binSettingsCheck.removed = [ordered]@{ MaxCapacity = $settings.MaxCapacity; NukeOnDelete = $settings.NukeOnDelete }
-            Remove-Item -LiteralPath $binSettingsKey -Recurse
-            $binSettingsCheck.reset = $true
-        }
-        $binSettingsCheck.beforeCheck = Test-BinSettings
-        # shell32.dll caches BitBucket volume initialization per process; after deleting the key on CI,
-        # invoke Check in a fresh subprocess so SHQueryRecycleBinW recreates the registry settings.
-        $response = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
-        $binSettingsCheck.afterCheck = Test-BinSettings
-        if ($response.exitCode -ne 0 -or $response.json.status -ne 'checked' -or $response.stderr) { throw "Check failed: $($response.stdout)" }
-        if ($response.json.fileCount -ne 2 -or $response.json.directoryCount -ne 2 -or $response.json.totalBytes -ne 1029) { throw 'Check totals changed.' }
-        if (@($response.json.topLevel).Count -ne 3 -or $response.json.ContainsKey('planPath') -or $response.json.ContainsKey('planSha256')) { throw 'Check did not report the top level, or reported a plan.' }
-        if (@(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count -ne $before) { throw 'Check wrote evidence.' }
-        $hash = $response.json.manifestSha256
-        if ($hash -cnotmatch '^[0-9A-F]{64}$') { throw 'Check did not return a valid manifestSha256.' }
-        $planned = Invoke-Plan $tree
-        if ($planned.exitCode -ne 0 -or $planned.json.manifestSha256 -cne $hash) { throw 'Check and Plan returned different manifest hashes for the same tree.' }
-
-        [IO.File]::AppendAllText((Join-Path $tree 'a.txt'), '!', $utf8)
-        $changed = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
-        if ($changed.exitCode -ne 0 -or $changed.json.manifestSha256 -cnotmatch '^[0-9A-F]{64}$' -or $changed.json.manifestSha256 -ceq $hash) {
-            throw 'Check did not return a new manifest hash after a file size changed.'
-        }
-    }
+    # Overlap non-git post-cases with the 3 parallel git slices, then collect git slices before the
+    # BitBucket reset check (which deletes HKCU BitBucket settings on disposable CI runners) and live cases.
+    $gitInsertIndex = $cases.Count
 
     Assert-Case 'plan writes the exact manifest pinned by the plan hash' {
         $tree = New-Tree 'tree-plan'
@@ -816,7 +777,7 @@ try {
         if ($response.exitCode -ne 0 -or $response.json.status -ne 'planned' -or $response.stderr) { throw "Plan failed: $($response.stdout)" }
         $planPath = $response.json.planPath
         if ((Split-Path -Parent (Split-Path -Parent $planPath)) -ne $entryEvidence) { throw 'plan.json is not directly under a run directory.' }
-        if ((Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash -ne $response.json.planSha256) { throw 'planSha256 is not the plan file hash.' }
+        if ((Get-Sha256Hex $planPath) -ne $response.json.planSha256) { throw 'planSha256 is not the plan file hash.' }
         $plan = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json -AsHashtable
         if ([string]::Join('|', $plan.manifest) -cne [string]::Join('|', $expectedManifest)) { throw 'The manifest is not exact.' }
         if ($plan.target -ne $tree -or $plan.fileCount -ne 2 -or $plan.directoryCount -ne 2 -or $plan.totalBytes -ne 1029) { throw 'Plan totals changed.' }
@@ -906,6 +867,141 @@ try {
             throw "EmptyCheck on D: failed: $($checked.stdout)"
         }
     }
+
+    Assert-Case 'public subprocess CLI checks and refuses via fresh pwsh process' {
+        $tree = New-Tree 'tree-subprocess-boundary'
+        $ok = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
+        if ($ok.exitCode -ne 0 -or $ok.json.status -ne 'checked' -or $ok.stderr) {
+            throw "Subprocess Check failed: exit=$($ok.exitCode) out=$($ok.stdout) err=$($ok.stderr)"
+        }
+        Assert-Refused (Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', (Join-Path $fixtures 'missing-subprocess'))) 'target-missing'
+    }
+
+    # Run two fast read-only git cases in-process on the main thread while Git1/Git2/Git3 finish (no extra child pwsh),
+    # then assemble all git cases in their exact deterministic order.
+    $mainGitStart = $cases.Count
+    Assert-Case 'check fails closed on a nested repository git cannot read instead of reading the outer one' {
+        $outer = New-Tree 'tree-git-broken'
+        [IO.File]::WriteAllText((Join-Path $outer '.gitignore'), "vendor/`n", $utf8)
+        Initialize-FixtureRepo $outer
+        Invoke-FixtureGit $outer @('add', '-A')
+        Invoke-FixtureGit $outer @('commit', '-q', '-m', 'outer')
+        $inner = Join-Path $outer 'vendor\inner'
+        [void][IO.Directory]::CreateDirectory($inner)
+        Initialize-FixtureRepo $inner
+        [IO.File]::WriteAllText((Join-Path $inner 'work.txt'), 'only here', $utf8)
+        Invoke-FixtureGit $inner @('add', '-A')
+        Invoke-FixtureGit $inner @('commit', '-q', '-m', 'inner')
+        [IO.File]::WriteAllText((Join-Path $inner '.git\HEAD'), '', $utf8)
+        $broken = Invoke-Entry @('-Mode', 'Check', '-TargetPath', (Join-Path $outer 'vendor'))
+        Assert-Refused $broken 'git-unsaved-work'
+        $errors = @($broken.json.gitUnsavedWork | Where-Object { $_.Contains('error') })
+        if ($errors.Count -eq 0 -or @($errors | Where-Object { -not "$($_['workTree'])$($_['gitDir'])".StartsWith($inner) }).Count) {
+            throw "The unreadable nested repository was not reported as an error: $($broken.stdout)"
+        }
+    }
+    Assert-Case 'check runs nothing the repository config names and counts edits that git status is told to skip' {
+        $repo = New-Tree 'tree-git-config'
+        [IO.File]::WriteAllText((Join-Path $repo '.gitattributes'), "*.dat filter=probe`n", $utf8)
+        [IO.File]::WriteAllText((Join-Path $repo 'x.dat'), 'one', $utf8)
+        Initialize-FixtureRepo $repo
+        Invoke-FixtureGit $repo @('add', '-A')
+        Invoke-FixtureGit $repo @('commit', '-q', '-m', 'fixture')
+        # a.txt is edited after being marked assume-unchanged, so git status does not report it; x.dat is edited, so
+        # status would run the clean filter to compare it.
+        Invoke-FixtureGit $repo @('update-index', '--assume-unchanged', 'a.txt')
+        [IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'edited', $utf8)
+        [IO.File]::WriteAllText((Join-Path $repo 'x.dat'), 'two', $utf8)
+        # Set last, so no fixture git call runs them: an fsmonitor hook and a clean filter that each leave a marker.
+        $marker = (Join-Path $runRoot 'git-config-marker.txt').Replace('\', '/')
+        $hook = Join-Path $runRoot 'git-fsmonitor-hook.sh'
+        [IO.File]::WriteAllText($hook, "#!/bin/sh`necho fsmonitor >> $marker`nexit 1`n", $utf8)
+        $fsmonitorPath = $hook.Replace('\', '/')
+        [IO.File]::AppendAllText((Join-Path $repo '.git\config'), "`n[core]`n`tfsmonitor = $fsmonitorPath`n[filter `"probe`"]`n`tclean = sh -c 'echo filter >> $marker; cat'`n", $utf8)
+        $response = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $repo)
+        if ([IO.File]::Exists($marker)) { throw "Check ran a command from the repository config: $([IO.File]::ReadAllText($marker).Trim())" }
+        Assert-Refused $response 'git-unsaved-work'
+        $tree = @($response.json.gitUnsavedWork | Where-Object { $_['workTree'] -eq $repo })
+        if ($tree.Count -ne 1 -or $tree[0].hiddenFromStatus -ne 1 -or (@($tree[0].hiddenFromStatusPaths) -join '|') -ne 'a.txt' -or
+            (@($tree[0].uncommittedPaths) -join '|') -ne 'x.dat') { throw "Edits hidden from git status were not counted: $($response.stdout)" }
+    }
+    $mainGitBrokenCase = $cases[$mainGitStart]
+    $mainGitConfigCase = $cases[$mainGitStart + 1]
+    $cases.RemoveRange($mainGitStart, 2)
+
+    # Collect the 3 parallel git slice results in deterministic order before running the BitBucket reset check.
+    $gitCollected = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($handle in $gitSliceHandles) {
+            if (-not $handle.Process.WaitForExit(120000)) {
+                $handle.Process.Kill($true)
+                throw "ManagedRecycle git slice $($handle.Slice) timed out."
+            }
+            $sliceOut = $handle.Stdout.GetAwaiter().GetResult()
+            $sliceErr = $handle.Stderr.GetAwaiter().GetResult()
+            $sliceExit = $handle.Process.ExitCode
+            $handle.Process.Dispose()
+            $parsedSlice = try { $sliceOut | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($null -eq $parsedSlice -or $null -eq $parsedSlice.results) {
+                $gitCollected.Add([pscustomobject]@{ name = "git-slice-$($handle.Slice)"; status = 'failed'; reason = "Invalid slice output (exit $sliceExit): $sliceErr" })
+            } else {
+                $sliceRows = @($parsedSlice.results)
+                if ($handle.Slice -eq 'Git1') {
+                    foreach ($row in $sliceRows) { $gitCollected.Add($row) }
+                    $gitCollected.Add($mainGitBrokenCase)
+                } elseif ($handle.Slice -eq 'Git2') {
+                    if ($sliceRows.Count -ge 1) { $gitCollected.Add($sliceRows[0]) }
+                    $gitCollected.Add($mainGitConfigCase)
+                    for ($ri = 1; $ri -lt $sliceRows.Count; $ri++) { $gitCollected.Add($sliceRows[$ri]) }
+                } else {
+                    foreach ($row in $sliceRows) { $gitCollected.Add($row) }
+                }
+            }
+        }
+        $gitSliceHandles.Clear()
+    } finally {
+        foreach ($handle in $gitSliceHandles) {
+            try { if (-not $handle.Process.HasExited) { $handle.Process.Kill($true) } } catch {}
+            try { $handle.Process.Dispose() } catch {}
+        }
+    }
+
+    $beforeCheckCaseCount = $cases.Count
+    Assert-Case 'check writes no evidence and returns the plan manifest hash until the tree changes' {
+        $tree = New-Tree 'tree-check'
+        $before = @(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count
+        if ($resetBinSettings -and (Test-BinSettings)) {
+            $settings = Get-ItemProperty -LiteralPath $binSettingsKey
+            $binSettingsCheck.removed = [ordered]@{ MaxCapacity = $settings.MaxCapacity; NukeOnDelete = $settings.NukeOnDelete }
+            Remove-Item -LiteralPath $binSettingsKey -Recurse
+            $binSettingsCheck.reset = $true
+        }
+        $binSettingsCheck.beforeCheck = Test-BinSettings
+        # shell32.dll caches BitBucket volume initialization per process; after deleting the key on CI,
+        # invoke Check in a fresh subprocess so SHQueryRecycleBinW recreates the registry settings.
+        $response = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
+        $binSettingsCheck.afterCheck = Test-BinSettings
+        if ($response.exitCode -ne 0 -or $response.json.status -ne 'checked' -or $response.stderr) { throw "Check failed: $($response.stdout)" }
+        if ($response.json.fileCount -ne 2 -or $response.json.directoryCount -ne 2 -or $response.json.totalBytes -ne 1029) { throw 'Check totals changed.' }
+        if (@($response.json.topLevel).Count -ne 3 -or $response.json.ContainsKey('planPath') -or $response.json.ContainsKey('planSha256')) { throw 'Check did not report the top level, or reported a plan.' }
+        if (@(Get-ChildItem -LiteralPath $entryEvidence -Recurse).Count -ne $before) { throw 'Check wrote evidence.' }
+        $hash = $response.json.manifestSha256
+        if ($hash -cnotmatch '^[0-9A-F]{64}$') { throw 'Check did not return a valid manifestSha256.' }
+        $planned = Invoke-Plan $tree
+        if ($planned.exitCode -ne 0 -or $planned.json.manifestSha256 -cne $hash) { throw 'Check and Plan returned different manifest hashes for the same tree.' }
+
+        [IO.File]::AppendAllText((Join-Path $tree 'a.txt'), '!', $utf8)
+        $changed = Invoke-Entry @('-Mode', 'Check', '-TargetPath', $tree)
+        if ($changed.exitCode -ne 0 -or $changed.json.manifestSha256 -cnotmatch '^[0-9A-F]{64}$' -or $changed.json.manifestSha256 -ceq $hash) {
+            throw 'Check did not return a new manifest hash after a file size changed.'
+        }
+    }
+    $checkCase = $cases[$beforeCheckCaseCount]
+    $cases.RemoveAt($beforeCheckCaseCount)
+    $gitCollected.Add($checkCase)
+    $cases.InsertRange($gitInsertIndex, $gitCollected)
+    $subprocessBoundaryCase = $cases[$cases.Count - 1]
+    $cases.RemoveAt($cases.Count - 1)
 
     if ($SkipLiveRecycle) { $cases.Add([pscustomobject]@{ name = $liveCase; status = 'skipped'; reason = 'SkipLiveRecycle' }) }
     else {
@@ -1030,17 +1126,16 @@ try {
             }
         }
     }
-    Assert-Case 'public subprocess CLI checks and refuses via fresh pwsh process' {
-        $tree = New-Tree 'tree-subprocess-boundary'
-        $ok = Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', $tree)
-        if ($ok.exitCode -ne 0 -or $ok.json.status -ne 'checked' -or $ok.stderr) {
-            throw "Subprocess Check failed: exit=$($ok.exitCode) out=$($ok.stdout) err=$($ok.stderr)"
-        }
-        Assert-Refused (Invoke-EntrySubprocess @('-Mode', 'Check', '-TargetPath', (Join-Path $fixtures 'missing-subprocess'))) 'target-missing'
-    }
+    $cases.Add($subprocessBoundaryCase)
     } # end non-git post-cases when GitSlice -eq 'All'
 }
 finally {
+    if (Test-Path Variable:gitSliceHandles) {
+        foreach ($handle in $gitSliceHandles) {
+            try { if (-not $handle.Process.HasExited) { $handle.Process.Kill($true) } } catch {}
+            try { $handle.Process.Dispose() } catch {}
+        }
+    }
     # Leave fixtures as evidence, minus the two shapes later tools trip on: junction links and a path over MAX_PATH.
     foreach ($link in $junctions) { if ([IO.Directory]::Exists($link)) { [IO.Directory]::Delete($link) } }
     if ($longFile -and [IO.File]::Exists($longFile)) { [IO.File]::Move($longFile, (Join-Path $longTree 'long-name-renamed.txt')) }
@@ -1057,8 +1152,8 @@ $report = [ordered]@{
     binSettingsAtStart = $binSettingsAtStart
     binSettingsCheck = $binSettingsCheck
     runtime = $PSVersionTable.PSVersion.ToString()
-    entrySha256 = (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash
-    testSha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+    entrySha256 = Get-Sha256Hex $entry
+    testSha256 = Get-Sha256Hex $PSCommandPath
     results = $cases.ToArray()
 }
 $json = $report | ConvertTo-Json -Depth 6

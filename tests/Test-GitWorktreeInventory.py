@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,22 +12,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import git_worktree_inventory as inventory
 
 
+def _create_template_repo(root: Path) -> Path:
+    repo = root / 'repo'
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    subprocess.check_output(['git', 'init', '-q', '-b', 'main'], cwd=repo, env=env)
+    (repo / 'a file.txt').write_bytes(b'one')
+    subprocess.check_output(['git', 'add', '--', 'a file.txt'], cwd=repo, env=env)
+    subprocess.check_output(
+        ['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'initial'],
+        cwd=repo,
+        env=env,
+    )
+    return repo
+
+
 class InventoryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        shared = os.environ.get('GIT_WORKTREE_INVENTORY_TEMPLATE_REPO', '').strip()
+        if shared:
+            cls._template_dir = None
+            cls._template_repo = Path(shared)
+        else:
+            cls._template_dir = tempfile.TemporaryDirectory(prefix='git-wt-inv-tpl-')
+            cls._template_repo = _create_template_repo(Path(cls._template_dir.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._template_dir is not None:
+            cls._template_dir.cleanup()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
         self.repo = self.base / '项目 A'
-        self.repo.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
         self.enterContext(patch.dict(os.environ, env, clear=True))
-        self.git('init', '-q', '-b', 'main')
+        shutil.copytree(self._template_repo, self.repo)
         self.source = self.repo / 'a file.txt'
-        self.source.write_bytes(b'one')
-        self.git('add', '--', self.source.name)
-        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                 'commit', '-qm', 'initial')
 
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.repo)
@@ -132,5 +159,78 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(str(self.repo), raw.decode())
 
 
+def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:
+    ids: list[str] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith('__main__.'):
+                test_id = test_id[len('__main__.'):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest() -> None:
+    import concurrent.futures
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    requested = os.environ.get('CODEX_UNITTEST_WORKERS', '').strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix='git-wt-inv-tpl-') as tpl_name:
+        template_repo = _create_template_repo(Path(tpl_name))
+        shards = [test_ids[i::workers] for i in range(workers)]
+        env = dict(os.environ)
+        env['CODEX_TEST_PARALLEL_WORKER'] = '1'
+        env['GIT_WORKTREE_INVENTORY_TEMPLATE_REPO'] = str(template_repo)
+
+        def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, '-B', str(Path(__file__).resolve()), *shard],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or '') + (completed.stderr or '')
+        match = re.search(r'^Ran (\d+) tests? in ', combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f'--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n')
+            sys.stderr.write(combined)
+            if not combined.endswith('\n'):
+                sys.stderr.write('\n')
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f'FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n')
+        raise SystemExit(1)
+    sys.stderr.write('.' * ran_total + '\n')
+    sys.stderr.write('-' * 70 + '\n')
+    sys.stderr.write(f'Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n')
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get('CODEX_TEST_PARALLEL_WORKER') != '1':
+        _run_parallel_unittest()
+    else:
+        unittest.main()

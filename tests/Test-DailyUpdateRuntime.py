@@ -1,5 +1,8 @@
 """Behavior checks for the updater's pre-mutation runtime probes."""
+import concurrent.futures
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -185,16 +188,24 @@ cp.spawn = (exe, args, options) => {
 };
 '''
 
+    @classmethod
+    def setUpClass(cls):
+        cls._preload_dir = tempfile.TemporaryDirectory(prefix='mcp-query-preload-')
+        cls._preload = pathlib.Path(cls._preload_dir.name) / 'fixture.cjs'
+        cls._preload.write_text(cls.PRELOAD, encoding='utf-8')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._preload_dir.cleanup()
+
     def probe(self, mode):
         with tempfile.TemporaryDirectory() as tmp:
             directory = pathlib.Path(tmp)
-            preload = directory / 'fixture.cjs'
-            preload.write_text(self.PRELOAD, encoding='utf-8')
             cmd = [sys.executable, '-B', SPEC.origin, 'mcp', '--out-dir', str(directory / 'out')]
             if mode != 'legacy':
                 cmd.append('--query')
             child = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=15,
-                                   env=dict(os.environ, NODE_OPTIONS=f'--require="{preload.as_posix()}"',
+                                   env=dict(os.environ, NODE_OPTIONS=f'--require="{self._preload.as_posix()}"',
                                             MCP_FIXTURE=mode))
             self.assertEqual(child.stderr, '')
             result = json.loads(child.stdout)
@@ -205,19 +216,34 @@ cp.spawn = (exe, args, options) => {
                 self.assertNotIn(private, raw + child.stdout)
             return child.returncode, result
 
+    @staticmethod
+    def _inner_pool_workers(default_cap):
+        requested = os.environ.get('CODEX_UNITTEST_WORKERS', '').strip()
+        if requested.isdigit() and int(requested) > 0:
+            return max(1, min(default_cap, int(requested)))
+        if os.environ.get('CODEX_TEST_PARALLEL_WORKER') == '1':
+            return max(1, min(default_cap, 3))
+        return max(1, min(default_cap, os.cpu_count() or 1))
+
     def test_optional_queries_run_through_the_managed_cli(self):
-        code, result = self.probe('query')
-        self.assertEqual((code, result['ok'], result['query_ok']), (0, True, True))
-        self.assertEqual([r['query'] for r in result['protocol']['servers']], ['find_file', 'codegraph_explore'])
-        code, result = self.probe('legacy')
-        self.assertEqual((code, result['ok']), (0, True))
-        self.assertNotIn('query_ok', result)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._inner_pool_workers(2)) as pool:
+            f_query = pool.submit(self.probe, 'query')
+            f_legacy = pool.submit(self.probe, 'legacy')
+            code_q, result_q = f_query.result()
+            code_l, result_l = f_legacy.result()
+        self.assertEqual((code_q, result_q['ok'], result_q['query_ok']), (0, True, True))
+        self.assertEqual([r['query'] for r in result_q['protocol']['servers']], ['find_file', 'codegraph_explore'])
+        self.assertEqual((code_l, result_l['ok']), (0, True))
+        self.assertNotIn('query_ok', result_l)
 
     def test_query_rejects_errors_unrelated_hits_and_missing_replies(self):
-        for mode in ('echo', 'wrong-path', 'wrong-project', 'early-close', 'wrong-id', 'timeout',
-                     'rpc-error', 'tool-error', 'sdk-fields', 'invalid-flag', 'null-flag'):
+        modes = ('echo', 'wrong-path', 'wrong-project', 'early-close', 'wrong-id', 'timeout',
+                 'rpc-error', 'tool-error', 'sdk-fields', 'invalid-flag', 'null-flag')
+        workers = self._inner_pool_workers(4)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(self.probe, modes))
+        for mode, (code, result) in zip(modes, outcomes):
             with self.subTest(mode=mode):
-                code, result = self.probe(mode)
                 self.assertEqual((code, result['ok'], result['query_ok']), (1, False, False))
                 self.assertNotEqual(result['exit_code'], 0)
 
@@ -263,6 +289,17 @@ class MagpieHealthTests(unittest.TestCase):
         self.assertEqual(child.stderr, '')
         return child.returncode, json.loads(child.stdout)
 
+    def cli_in_process(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'evidence.json'
+            path.write_text(raw, encoding='utf-8')
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, 'argv', [SPEC.origin, 'magpie', '--evidence', str(path)]), \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = runtime.main()
+        self.assertEqual(stderr.getvalue(), '')
+        return code, json.loads(stdout.getvalue())
+
     def test_daily_already_current_uses_that_checks_target(self):
         code, result = self.cli(json.dumps(self.evidence))
         self.assertEqual((code, result['ok'], result['status']), (0, True, 'up-to-date'))
@@ -272,10 +309,11 @@ class MagpieHealthTests(unittest.TestCase):
 
     def test_invalid_or_ambiguous_documents_fail_without_echoing_input(self):
         valid = json.dumps(self.evidence)
-        for raw in ('private-note', '{"update_exit":9,' + valid[1:], '{"x":NaN,' + valid[1:],
-                    ' ' * 65536 + valid, '[' * 2000 + ']' * 2000):
+        cases = ('private-note', '{"update_exit":9,' + valid[1:], '{"x":NaN,' + valid[1:],
+                 ' ' * 65536 + valid, '[' * 2000 + ']' * 2000)
+        for index, raw in enumerate(cases):
             with self.subTest(length=len(raw)):
-                code, result = self.cli(raw)
+                code, result = self.cli(raw) if index == 0 else self.cli_in_process(raw)
                 self.assertEqual((code, result['ok'], result['status']), (2, False, 'invalid-input'))
                 self.assertNotIn('private-note', json.dumps(result))
 
@@ -453,5 +491,83 @@ class DailyUpdateLedgerExportTests(unittest.TestCase):
             )
 
 
+def _collect_test_ids(suite):
+    ids = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith('__main__.'):
+                test_id = test_id[len('__main__.'):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest():
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    heavy = (
+        'test_sweep_tagpin_reports_default_head_ahead_and_matching_tag',
+        'test_query_rejects_errors_unrelated_hits_and_missing_replies',
+        'test_sweep_preserves_status_when_last_checked_commit_is_empty',
+        'test_old_sweep_input_with_retired_rows_makes_no_git_request',
+        'test_optional_queries_run_through_the_managed_cli',
+    )
+    rank = {name: index for index, name in enumerate(heavy)}
+    test_ids.sort(key=lambda item: (rank.get(item.rsplit('.', 1)[-1], len(rank)), item))
+    requested = os.environ.get('CODEX_UNITTEST_WORKERS', '').strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+
+    shards = [test_ids[i::workers] for i in range(workers)]
+    env = dict(os.environ)
+    env['CODEX_TEST_PARALLEL_WORKER'] = '1'
+    started = time.monotonic()
+
+    def run_shard(shard):
+        return subprocess.run(
+            [sys.executable, '-B', str(pathlib.Path(__file__).resolve()), *shard],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or '') + (completed.stderr or '')
+        match = re.search(r'^Ran (\d+) tests? in ', combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f'--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n')
+            sys.stderr.write(combined)
+            if not combined.endswith('\n'):
+                sys.stderr.write('\n')
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f'FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n')
+        raise SystemExit(1)
+    sys.stderr.write('.' * ran_total + '\n')
+    sys.stderr.write('-' * 70 + '\n')
+    sys.stderr.write(f'Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n')
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get('CODEX_TEST_PARALLEL_WORKER') != '1':
+        _run_parallel_unittest()
+    else:
+        unittest.main()

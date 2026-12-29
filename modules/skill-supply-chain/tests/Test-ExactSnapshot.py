@@ -7,7 +7,9 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,7 +34,51 @@ SNAPSHOT = load("exact_snapshot")
 COMMIT = load("commit_exact_files")
 
 
+def _create_template_repo(root: Path) -> tuple[Path, str]:
+    repo = root / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    for key, value in (
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", "__HOOKS_PATH__"),
+    ):
+        subprocess.run(["git", "-C", str(repo), "config", key, value], capture_output=True, check=True)
+    (repo / ".gitignore").write_bytes(b"ignored.txt\n")
+    (repo / "ignored.txt").write_bytes(b"kept\n")
+    (repo / "tool.sh").write_bytes(b"#!/bin/sh\n")
+    (repo / "a.txt").write_bytes(b"a1\n")
+    (repo / "b.txt").write_bytes(b"b1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "ignored.txt"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "update-index", "--chmod=+x", "tool.sh"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], capture_output=True, check=True)
+    base_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, check=True
+    ).stdout.decode("utf-8").strip()
+    return repo, base_head
+
+
 class ExactSnapshotTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        shared = os.environ.get("EXACT_SNAPSHOT_TEMPLATE_DIR", "").strip()
+        if shared:
+            cls._template_dir = None
+            root = Path(shared)
+            cls._template_repo = root / "repo"
+            cls._template_base = (root / "base.txt").read_text(encoding="utf-8").strip()
+        else:
+            TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+            cls._template_dir = tempfile.TemporaryDirectory(prefix="exact-snapshot-tpl-", dir=TEMP_PARENT)
+            cls._template_repo, cls._template_base = _create_template_repo(Path(cls._template_dir.name))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._template_dir is not None:
+            cls._template_dir.cleanup()
+
     def setUp(self) -> None:
         TEMP_PARENT.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(prefix="exact-snapshot-test-", dir=TEMP_PARENT)
@@ -42,23 +88,10 @@ class ExactSnapshotTests(unittest.TestCase):
         self.dest = self.temp / "snapshot"
         self.hooks = self.temp / "hooks"
         self.hooks.mkdir()
-        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
-        for key, value in (
-            ("user.name", "Test"),
-            ("user.email", "test@example.invalid"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("core.hooksPath", self.hooks.as_posix()),
-        ):
-            self.git(self.repo, "config", key, value)
-        (self.repo / ".gitignore").write_bytes(b"ignored.txt\n")
-        (self.repo / "ignored.txt").write_bytes(b"kept\n")
-        (self.repo / "tool.sh").write_bytes(b"#!/bin/sh\n")
-        self.commit(self.repo, {"a.txt": b"a1\n", "b.txt": b"b1\n"}, "base")
-        self.git(self.repo, "add", "-f", "ignored.txt")
-        self.git(self.repo, "update-index", "--chmod=+x", "tool.sh")
-        self.git(self.repo, "commit", "-q", "--amend", "-m", "base")
-        self.base = self.head(self.repo)
+        shutil.copytree(self._template_repo, self.repo)
+        cfg = self.repo / ".git" / "config"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace("__HOOKS_PATH__", self.hooks.as_posix()), encoding="utf-8")
+        self.base = self._template_base
 
     def git(self, repo: Path, *args: str) -> str:
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR")}
@@ -179,5 +212,111 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "status", "--porcelain=v1"), "")
 
 
+    def test_cli_subprocess_entrypoint_creates_and_refuses_non_empty(self) -> None:
+        script = IMPLEMENTATION / "exact_snapshot.py"
+        created = subprocess.run(
+            [sys.executable, "-B", str(script), "create", "--repo", str(self.repo), "--dest", str(self.dest)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertEqual(created.stderr, "")
+        payload = json.loads(created.stdout)
+        self.assertEqual((payload["base"], payload["head"], payload["commits"]), (self.base, self.base, []))
+
+        refused = subprocess.run(
+            [sys.executable, "-B", str(script), "create", "--repo", str(self.repo), "--dest", str(self.dest)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("不是空目录", refused.stderr)
+
+
+def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:
+    ids: list[str] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith("__main__."):
+                test_id = test_id[len("__main__."):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest() -> None:
+    import concurrent.futures
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    heavy = (
+        "test_snapshot_commits_replay_into_the_moved_source_with_their_trees",
+        "test_onto_stops_on_a_conflict_and_resumes_after_continue",
+        "test_onto_rebases_snapshot_commits_onto_new_source_commits",
+    )
+    rank = {name: i for i, name in enumerate(heavy)}
+    test_ids.sort(key=lambda item: (rank.get(item.rsplit(".", 1)[-1], len(rank)), item))
+    requested = os.environ.get("CODEX_UNITTEST_WORKERS", "").strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+
+    started = time.monotonic()
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="exact-snapshot-tpl-", dir=TEMP_PARENT) as tpl_name:
+        tpl_root = Path(tpl_name)
+        _, base_head = _create_template_repo(tpl_root)
+        (tpl_root / "base.txt").write_text(base_head, encoding="utf-8")
+        shards = [test_ids[i::workers] for i in range(workers)]
+        env = dict(os.environ)
+        env["CODEX_TEST_PARALLEL_WORKER"] = "1"
+        env["EXACT_SNAPSHOT_TEMPLATE_DIR"] = str(tpl_root)
+
+        def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()), *shard],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or "") + (completed.stderr or "")
+        match = re.search(r"^Ran (\d+) tests? in ", combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f"--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n")
+            sys.stderr.write(combined)
+            if not combined.endswith("\n"):
+                sys.stderr.write("\n")
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f"FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n")
+        raise SystemExit(1)
+    sys.stderr.write("." * ran_total + "\n")
+    sys.stderr.write("-" * 70 + "\n")
+    sys.stderr.write(f"Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get("CODEX_TEST_PARALLEL_WORKER") != "1":
+        _run_parallel_unittest()
+    else:
+        unittest.main()

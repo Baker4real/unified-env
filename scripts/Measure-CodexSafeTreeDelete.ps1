@@ -18,6 +18,7 @@ $liveWrapperPath = 'D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1'
 $workRoot = Join-Path $projectRoot (".scratch\safe-tree-delete-tests-benchmark-work-{0}" -f [guid]::NewGuid().ToString('N'))
 
 . $hostSafetyLibraryPath
+. $sourceLibraryPath
 
 $outputFullPath = Assert-CodexHookDPath -Value $OutputPath -Name 'safe-delete benchmark output'
 $outputParent = Split-Path -Parent $outputFullPath
@@ -30,7 +31,7 @@ $retainedEvidencePath = Join-Path $retainedEvidenceRoot 'benchmark-evidence.json
 
 function Get-LowerSha256 {
     param([Parameter(Mandatory)][string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path))).ToLowerInvariant()
 }
 
 function Remove-BenchmarkTree {

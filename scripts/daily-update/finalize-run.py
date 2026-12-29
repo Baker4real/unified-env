@@ -181,10 +181,21 @@ def validate_shared_skill_delivery(json_evidence, checked_paths, processed):
         require(identities.keys() == completed, 'shared-skill-delivery-incomplete')
 
 
+_CODEX_STORE_PLUGINS = None
+
+
+def _load_codex_store_plugins():
+    global _CODEX_STORE_PLUGINS
+    if _CODEX_STORE_PLUGINS is None:
+        spec = importlib.util.spec_from_file_location('codex_store_plugins', BASE / 'codex-store-plugins.py')
+        plugins = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugins)
+        _CODEX_STORE_PLUGINS = plugins
+    return _CODEX_STORE_PLUGINS
+
+
 def validate_codex_plugin_adoption(json_evidence, checked_paths):
-    spec = importlib.util.spec_from_file_location('codex_store_plugins', BASE / 'codex-store-plugins.py')
-    plugins = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(plugins)
+    plugins = _load_codex_store_plugins()
     values = [json_evidence[path] for path in checked_paths if isinstance(json_evidence[path], dict)]
     closeout_checks = {'menu', 'closure', 'catalog', 'system_provenance'}
     closeout_ok = any(value.get('ok') is True and value.get('status') == 'healthy'

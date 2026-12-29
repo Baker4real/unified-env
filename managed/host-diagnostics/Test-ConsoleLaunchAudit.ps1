@@ -30,7 +30,7 @@ function Write-Fixture([string]$Path, [string]$Text) {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path))
     [IO.File]::WriteAllText($Path, $Text, $utf8)
 }
-function Invoke-Audit([string[]]$Arguments) {
+function Invoke-AuditSubprocess([string[]]$Arguments) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -43,6 +43,48 @@ function Invoke-Audit([string[]]$Arguments) {
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
     $exit = $child.ExitCode; $child.Dispose()
+    Assert ([string]::IsNullOrWhiteSpace($stderr)) ('audit-stderr: ' + $stderr)
+    Assert (-not $stdout.Contains($secret)) 'arguments-echoed'
+    [pscustomobject]@{exitCode=$exit;report=($stdout | ConvertFrom-Json -ErrorAction Stop)}
+}
+function Invoke-Audit([string[]]$Arguments, [switch]$Subprocess) {
+    if ($Subprocess) { return Invoke-AuditSubprocess $Arguments }
+    $splat = @{}
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $tok = [string]$Arguments[$i]
+        if ($tok -ieq '-EntriesPathForTest' -and ($i + 1) -lt $Arguments.Count) {
+            $i++
+            $splat['EntriesPathForTest'] = [string]$Arguments[$i]
+        } else {
+            return Invoke-AuditSubprocess $Arguments
+        }
+    }
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exit = 0
+    $outLines = [Collections.Generic.List[string]]::new()
+    $errLines = [Collections.Generic.List[string]]::new()
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        $raw = @(& $entry @splat 2>&1)
+        $exit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        foreach ($item in $raw) {
+            if ($item -is [Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+    }
+    finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
+    $stdout = $outWriter.ToString() + ($outLines -join "`n")
+    $stderr = $errWriter.ToString() + ($errLines -join "`n")
     Assert ([string]::IsNullOrWhiteSpace($stderr)) ('audit-stderr: ' + $stderr)
     Assert (-not $stdout.Contains($secret)) 'arguments-echoed'
     [pscustomobject]@{exitCode=$exit;report=($stdout | ConvertFrom-Json -ErrorAction Stop)}
@@ -139,7 +181,7 @@ Check 'live-audit-reads-registered-interactive-tasks' {
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskPath '\' -TaskName $probe -Action (New-ScheduledTaskAction -Execute $pwshImage -Argument $scriptArguments) -Principal $principal | Out-Null
     try {
-        $live = Invoke-Audit @()
+        $live = Invoke-Audit @() -Subprocess
         $item = Find-Entry $live.report ('\' + $probe)
         Assert ($null -ne $item -and $item.classification -eq 'visible-console' -and $item.image -eq $pwshImage) 'registered-task-not-audited'
         Assert ($live.exitCode -eq 1 -and $live.report.status -eq 'findings') 'live-finding-not-signalled'

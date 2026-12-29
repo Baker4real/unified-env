@@ -8,7 +8,9 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +39,51 @@ def canonical(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def _create_template_repo(tpl_root: Path) -> tuple[Path, str]:
+    gitconfig = tpl_root / "gitconfig"
+    gitconfig.write_bytes(b"")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")}
+    env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    repo = tpl_root / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], env=env, check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", GUARD.AUTHOR_NAME], env=env, capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", GUARD.AUTHOR_EMAIL], env=env, capture_output=True, check=True)
+    (repo / "legacy.txt").write_bytes(b"form\x0cfeed predates the guard\n")
+    (repo / GUARD.LEDGER).write_bytes(canonical({"sources": []}))
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], env=env, capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], env=env, capture_output=True, check=True)
+    base_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], env=env, capture_output=True, check=True
+    ).stdout.decode("utf-8").strip()
+    stderr = io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+        code = GUARD.main(["install", "--repo", str(repo)])
+    if code != 0:  # pragma: no cover
+        raise RuntimeError(f"模板仓库安装 pre-commit guard 失败：{stderr.getvalue()}")
+    return repo, base_head
+
+
 class SkillsRepoPreCommitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        shared = os.environ.get("SKILLS_PRE_COMMIT_TEMPLATE_DIR", "").strip()
+        if shared:
+            cls._template_dir = None
+            root = Path(shared)
+            cls._template_repo = root / "repo"
+            cls._template_base = (root / "base.txt").read_text(encoding="utf-8").strip()
+        else:
+            TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+            cls._template_dir = tempfile.TemporaryDirectory(prefix="skills-pre-commit-tpl-", dir=TEMP_PARENT)
+            cls._template_repo, cls._template_base = _create_template_repo(Path(cls._template_dir.name))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._template_dir is not None:
+            cls._template_dir.cleanup()
+
     def setUp(self) -> None:
         TEMP_PARENT.mkdir(parents=True, exist_ok=True)
         temp = tempfile.TemporaryDirectory(prefix="skills-pre-commit-test-", dir=TEMP_PARENT)
@@ -54,15 +100,8 @@ class SkillsRepoPreCommitTests(unittest.TestCase):
         for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
             os.environ.pop(key, None)
         self.repo = self.temp / "repo"
-        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], check=True)
-        self.set_identity(GUARD.AUTHOR_NAME, GUARD.AUTHOR_EMAIL)
-        self.write("legacy.txt", b"form\x0cfeed predates the guard\n")
-        self.write(GUARD.LEDGER, canonical({"sources": []}))
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "base")
-        self.base = self.head()
-        code, error = self.run_guard("install", "--repo", str(self.repo))
-        self.assertEqual(code, 0, error)
+        shutil.copytree(self._template_repo, self.repo)
+        self.base = self._template_base
 
     def git(self, *args: str) -> str:
         result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, check=True)
@@ -169,5 +208,84 @@ class SkillsRepoPreCommitTests(unittest.TestCase):
         self.assertIn("core.hooksPath", error)
 
 
+def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:
+    ids: list[str] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            ids.extend(_collect_test_ids(item))
+        else:
+            test_id = item.id()
+            if test_id.startswith("__main__."):
+                test_id = test_id[len("__main__."):]
+            ids.append(test_id)
+    return ids
+
+
+def _run_parallel_unittest() -> None:
+    import concurrent.futures
+    import re
+    import time
+
+    test_ids = _collect_test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    heavy = ("test_checks_the_exact_commit_helpers_private_index",)
+    rank = {name: i for i, name in enumerate(heavy)}
+    test_ids.sort(key=lambda item: (rank.get(item.rsplit(".", 1)[-1], len(rank)), item))
+    requested = os.environ.get("CODEX_UNITTEST_WORKERS", "").strip()
+    max_workers = int(requested) if requested.isdigit() and int(requested) > 0 else min(4, os.cpu_count() or 1)
+    workers = max(1, min(max_workers, len(test_ids)))
+    if workers <= 1 or len(test_ids) <= 1:
+        unittest.main()
+        return
+
+    started = time.monotonic()
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="skills-pre-commit-tpl-", dir=TEMP_PARENT) as tpl_name:
+        tpl_root = Path(tpl_name)
+        _, base_head = _create_template_repo(tpl_root)
+        (tpl_root / "base.txt").write_text(base_head, encoding="utf-8")
+        shards = [test_ids[i::workers] for i in range(workers)]
+        env = dict(os.environ)
+        env["CODEX_TEST_PARALLEL_WORKER"] = "1"
+        env["SKILLS_PRE_COMMIT_TEMPLATE_DIR"] = str(tpl_root)
+
+        def run_shard(shard: list[str]) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()), *shard],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_shard, shards))
+
+    ran_total = 0
+    failed = False
+    for shard, completed in zip(shards, results):
+        combined = (completed.stdout or "") + (completed.stderr or "")
+        match = re.search(r"^Ran (\d+) tests? in ", combined, re.MULTILINE)
+        ran_shard = int(match.group(1)) if match else 0
+        ran_total += ran_shard
+        if completed.returncode != 0 or ran_shard != len(shard):
+            failed = True
+            sys.stderr.write(f"--- worker failed (exit={completed.returncode}, ran={ran_shard}/{len(shard)}) ---\n")
+            sys.stderr.write(combined)
+            if not combined.endswith("\n"):
+                sys.stderr.write("\n")
+
+    elapsed = time.monotonic() - started
+    if failed or ran_total != len(test_ids):
+        sys.stderr.write(f"FAILED (ran {ran_total}/{len(test_ids)} tests in {elapsed:.3f}s)\n")
+        raise SystemExit(1)
+    sys.stderr.write("." * ran_total + "\n")
+    sys.stderr.write("-" * 70 + "\n")
+    sys.stderr.write(f"Ran {ran_total} tests in {elapsed:.3f}s\n\nOK\n")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 1 and os.environ.get("CODEX_TEST_PARALLEL_WORKER") != "1":
+        _run_parallel_unittest()
+    else:
+        unittest.main()

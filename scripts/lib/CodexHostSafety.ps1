@@ -71,6 +71,17 @@ function Assert-CodexHookExactProperties {
         throw "$Scope 必须是 JSON object。"
     }
 
+    $orderedIndex = 0
+    $orderedMatch = $true
+    foreach ($prop in $Value.PSObject.Properties) {
+        if ($orderedIndex -ge $Names.Count -or -not [string]::Equals($prop.Name, $Names[$orderedIndex], [StringComparison]::Ordinal)) {
+            $orderedMatch = $false
+            break
+        }
+        $orderedIndex++
+    }
+    if ($orderedMatch -and $orderedIndex -eq $Names.Count) { return }
+
     $actual = @($Value.PSObject.Properties.Name)
     if ($actual.Count -ne $Names.Count) {
         throw "$Scope 属性集合不精确：expected=$($Names -join ','), actual=$($actual -join ',')"
@@ -114,7 +125,7 @@ function Assert-CodexHookDPath {
     if (-not [IO.Path]::IsPathFullyQualified($Value)) {
         throw "$Name 必须是 D 盘绝对路径：$Value"
     }
-    if ($Value.Length -gt 2 -and ($Value.Substring(2) -match '[:*?<>"|]' -or $Value.Substring(2) -match '[\x00-\x1f]')) {
+    if ($Value.Length -gt 2 -and $Value.Substring(2) -match '[:*?<>"|\x00-\x1f]') {
         throw "$Name 包含 ADS、通配符或非法字符：$Value"
     }
 
@@ -123,7 +134,7 @@ function Assert-CodexHookDPath {
         throw "$Name 必须位于 D:\：$fullPath"
     }
 
-    foreach ($segment in @($fullPath.Substring(3) -split '[\\/]' | Where-Object { $_ -ne '' })) {
+    foreach ($segment in $fullPath.Substring(3).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
         if (
             $segment.EndsWith('.', [StringComparison]::Ordinal) -or
             $segment.EndsWith(' ', [StringComparison]::Ordinal) -or
@@ -201,8 +212,8 @@ function Get-CodexHookSafeFileProbe {
         -AllowedRoots $AllowedRoots
 
     $root = [IO.Path]::GetPathRoot($fullPath)
-    $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop
-    if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    $rootAttrs = [IO.File]::GetAttributes($root)
+    if (($rootAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         return [pscustomobject][ordered]@{
             path = $fullPath
             exists = $null
@@ -212,14 +223,15 @@ function Get-CodexHookSafeFileProbe {
             blockedAtSha256 = Get-CodexHookTextSha256 -Text $root
         }
     }
-    $segments = @($fullPath.Substring($root.Length) -split '[\\/]' | Where-Object { $_ -ne '' })
+    $segments = $fullPath.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)
     $currentPath = $root
-    $lastItem = $null
-    for ($segmentIndex = 0; $segmentIndex -lt $segments.Count; $segmentIndex++) {
-        $currentPath = Join-Path $currentPath $segments[$segmentIndex]
+    $hasLast = $false
+    $lastIsDir = $false
+    for ($segmentIndex = 0; $segmentIndex -lt $segments.Length; $segmentIndex++) {
+        $currentPath = if ($currentPath.EndsWith('\')) { $currentPath + $segments[$segmentIndex] } else { $currentPath + '\' + $segments[$segmentIndex] }
         try {
-            $lastItem = Get-Item -LiteralPath $currentPath -Force -ErrorAction Stop
-        } catch [System.Management.Automation.ItemNotFoundException] {
+            $attrs = [IO.File]::GetAttributes($currentPath)
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
             return [pscustomobject][ordered]@{
                 path = $fullPath
                 exists = $false
@@ -229,8 +241,9 @@ function Get-CodexHookSafeFileProbe {
                 blockedAtSha256 = $null
             }
         }
+        $hasLast = $true
 
-        if (($lastItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             return [pscustomobject][ordered]@{
                 path = $fullPath
                 exists = $null
@@ -241,8 +254,9 @@ function Get-CodexHookSafeFileProbe {
             }
         }
 
-        $isFinalSegment = $segmentIndex -eq ($segments.Count - 1)
-        if (-not $isFinalSegment -and -not $lastItem.PSIsContainer) {
+        $lastIsDir = ($attrs -band [IO.FileAttributes]::Directory) -ne 0
+        $isFinalSegment = $segmentIndex -eq ($segments.Length - 1)
+        if (-not $isFinalSegment -and -not $lastIsDir) {
             return [pscustomobject][ordered]@{
                 path = $fullPath
                 exists = $false
@@ -254,12 +268,25 @@ function Get-CodexHookSafeFileProbe {
         }
     }
 
-    if ($null -eq $lastItem -or $lastItem.PSIsContainer -or $lastItem -isnot [IO.FileInfo]) {
+    if (-not $hasLast -or $lastIsDir) {
         return [pscustomobject][ordered]@{
             path = $fullPath
-            exists = $null -ne $lastItem
+            exists = $hasLast
             safeToRead = $false
             state = 'not-regular-file'
+            byteLength = $null
+            blockedAtSha256 = $null
+        }
+    }
+
+    try {
+        $byteLength = [int64]([IO.FileInfo]::new($fullPath)).Length
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        return [pscustomobject][ordered]@{
+            path = $fullPath
+            exists = $false
+            safeToRead = $false
+            state = 'missing'
             byteLength = $null
             blockedAtSha256 = $null
         }
@@ -270,7 +297,7 @@ function Get-CodexHookSafeFileProbe {
         exists = $true
         safeToRead = $true
         state = 'regular-file'
-        byteLength = [int64]$lastItem.Length
+        byteLength = $byteLength
         blockedAtSha256 = $null
     }
 }
@@ -438,12 +465,7 @@ function Read-CodexHookSafeUtf8FileSnapshot {
 function Get-CodexHookTextSha256 {
     param([Parameter(Mandatory)][string]$Text)
 
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
 }
 
 function Get-CodexHookBytesSha256 {
@@ -460,17 +482,24 @@ function Assert-CodexHookNoReparseAncestor {
 
     $fullPath = Assert-CodexHookDPath -Value $Path -Name $Name
     $root = [IO.Path]::GetPathRoot($fullPath)
-    $currentPath = $root
-    $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction Stop
-    if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    $rootAttrs = [IO.File]::GetAttributes($root)
+    if (($rootAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "$Name 祖先包含 reparse point。"
     }
-    foreach ($segment in @($fullPath.Substring($root.Length) -split '[\\/]' | Where-Object { $_ -ne '' })) {
-        $currentPath = Join-Path $currentPath $segment
-        if (-not (Test-Path -LiteralPath $currentPath -ErrorAction Stop)) { break }
-        $item = Get-Item -LiteralPath $currentPath -Force -ErrorAction Stop
-        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    $currentPath = $root
+    $segments = $fullPath.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)
+    for ($segmentIndex = 0; $segmentIndex -lt $segments.Length; $segmentIndex++) {
+        $currentPath = if ($currentPath.EndsWith('\')) { $currentPath + $segments[$segmentIndex] } else { $currentPath + '\' + $segments[$segmentIndex] }
+        try {
+            $attrs = [IO.File]::GetAttributes($currentPath)
+        } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+            break
+        }
+        if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "$Name 祖先或 final path 包含 reparse point。"
+        }
+        if (($attrs -band [IO.FileAttributes]::Directory) -eq 0 -and $segmentIndex -lt ($segments.Length - 1)) {
+            break
         }
     }
 }
@@ -658,8 +687,8 @@ function Set-CodexHookAtomicFileBytesWithCapability {
             -AllowedExactPaths $AllowedExactPaths `
             -Name "$Scope prewrite"
         Assert-CodexHookSnapshotExpectedState -Snapshot $before -ExpectedExists $ExpectedExists -ExpectedSha256 $ExpectedSha256 -ExpectedIdentity $ExpectedIdentity -Scope $Scope
-        $parentItem = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
-        if (-not $parentItem.PSIsContainer -or ($parentItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $parentAttrs = [IO.File]::GetAttributes($parent)
+        if (($parentAttrs -band [IO.FileAttributes]::Directory) -eq 0 -or ($parentAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "$Scope target parent 非安全普通目录。"
         }
         $tempPath = Join-Path $parent ".codex-hook-$([guid]::NewGuid().ToString('N')).tmp"
@@ -873,8 +902,8 @@ function Get-CodexHookCapabilityDirectoryTreeSnapshot {
                 [Parameter(Mandatory)][object]$DirectoryGuard
             )
 
-            $item = Get-Item -LiteralPath $DirectoryPath -Force -ErrorAction Stop
-            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $itemAttrs = [IO.File]::GetAttributes($DirectoryPath)
+            if (($itemAttrs -band [IO.FileAttributes]::Directory) -eq 0 -or ($itemAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "$Name snapshot 遇到非安全普通目录：$DirectoryPath"
             }
             $entries.Add([pscustomobject][ordered]@{
@@ -888,9 +917,10 @@ function Get-CodexHookCapabilityDirectoryTreeSnapshot {
             foreach ($child in $children) {
                 $childPath = Join-Path $DirectoryPath $child.Name
                 $childRelative = if ($RelativePath -ceq '.') { $child.Name } else { "$RelativePath/$($child.Name)" }
-                $childItem = Get-Item -LiteralPath $childPath -Force -ErrorAction Stop
-                if (($childItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    if (-not $AllowInternalDirectoryJunctions -or -not $childItem.PSIsContainer) {
+                $childAttrs = [IO.File]::GetAttributes($childPath)
+                $childIsDir = ($childAttrs -band [IO.FileAttributes]::Directory) -ne 0
+                if (($childAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    if (-not $AllowInternalDirectoryJunctions -or -not $childIsDir) {
                         throw "$Name snapshot 包含未授权 reparse point：$childPath"
                     }
                     [void](Assert-CodexHookCapabilityLeafPath `
@@ -927,7 +957,7 @@ function Get-CodexHookCapabilityDirectoryTreeSnapshot {
                     -Path $childPath `
                     -CapabilityRoot $capabilityRootPath `
                     -Name "$Name snapshot child")
-                if ($childItem.PSIsContainer) {
+                if ($childIsDir) {
                     $childGuard = [CodexHookGovernance.VerifiedDirectoryChainGuard]::Acquire(
                         $capabilityRootPath,
                         $childPath,
@@ -1489,9 +1519,9 @@ function Remove-CodexHookCapabilityDirectoryTree {
             throw "$Scope named-stream 删除必须提供 intent root。"
         }
         $intentRoot = Assert-CodexHookDPath -Value $NamedStreamDeleteIntentRoot -Name "$Scope intent root"
-        $intentRootItem = Get-Item -LiteralPath $intentRoot -Force -ErrorAction Stop
-        if (-not $intentRootItem.PSIsContainer -or
-            ($intentRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $intentRootAttrs = [IO.File]::GetAttributes($intentRoot)
+        if (($intentRootAttrs -band [IO.FileAttributes]::Directory) -eq 0 -or
+            ($intentRootAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "$Scope intent root 必须是安全普通目录。"
         }
         if (Test-CodexHookPathWithin -Path $intentRoot -ParentPath $fullPath) {
@@ -1701,8 +1731,8 @@ function Remove-CodexHookCapabilityDirectoryTree {
             -Path $DirectoryPath `
             -CapabilityRoot $RootPath `
             -Name "$NodeScope directory")
-        $item = Get-Item -LiteralPath $DirectoryPath -Force -ErrorAction Stop
-        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $itemAttrs = [IO.File]::GetAttributes($DirectoryPath)
+        if (($itemAttrs -band [IO.FileAttributes]::Directory) -eq 0 -or ($itemAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: $NodeScope 不是安全普通目录。"
         }
         $children = @(Get-ChildItem -LiteralPath $DirectoryPath -Force -ErrorAction Stop | Sort-Object -Property Name)
@@ -1725,11 +1755,12 @@ function Remove-CodexHookCapabilityDirectoryTree {
         foreach ($expectedChild in @($expectedChildren)) {
             $leaf = Get-CodexHookDirectoryTreeRelativeLeaf -RelativePath $expectedChild.relativePath
             $childPath = Join-Path $DirectoryPath $leaf
-            $child = Get-Item -LiteralPath $childPath -Force -ErrorAction Stop
-            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $childAttrs = [IO.File]::GetAttributes($childPath)
+            $childIsDir = ($childAttrs -band [IO.FileAttributes]::Directory) -ne 0
+            if (($childAttrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 if (-not $AllowInternalDirectoryJunctions -or
                     $expectedChild.kind -cne 'directory-junction' -or
-                    -not $child.PSIsContainer) {
+                    -not $childIsDir) {
                     throw "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: $NodeScope 包含未授权 reparse point：$childPath"
                 }
                 [void](Assert-CodexHookCapabilityLeafPath `
@@ -1760,7 +1791,7 @@ function Remove-CodexHookCapabilityDirectoryTree {
                 throw "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: $NodeScope 已审计 junction 被替换：$childPath"
             }
             if ($expectedChild.kind -ceq 'directory') {
-                if (-not $child.PSIsContainer) {
+                if (-not $childIsDir) {
                     throw "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: $NodeScope 已审计目录被替换为文件：$childPath"
                 }
                 $childGuard = $DirectoryGuard.AcquireChildDirectoryForEmptyDelete($childPath)
@@ -1776,7 +1807,7 @@ function Remove-CodexHookCapabilityDirectoryTree {
                 }
                 continue
             }
-            if ($child.PSIsContainer) {
+            if ($childIsDir) {
                 throw "CODEX_HOOK_DIRECTORY_TREE_IDENTITY_DRIFT: $NodeScope 已审计文件被替换为目录：$childPath"
             }
             Remove-CodexHookCapabilityTreeFileWithDirectoryGuard `

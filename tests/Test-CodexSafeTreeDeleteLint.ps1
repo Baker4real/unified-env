@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 . (Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1')
+. (Join-Path $projectRoot 'scripts\lib\CodexSafeTreeDelete.ps1')
 $entryPath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteFixture.ps1'
 $scratchRoot = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'lint'
 $junctionPaths = [Collections.Generic.List[string]]::new()

@@ -17,7 +17,11 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Invoke-PublicScript([string]$Path, [string[]]$Arguments) {
+function Get-Sha256Hex([string]$Path) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path)))
+}
+
+function Start-PublicScript([string]$Path, [string[]]$Arguments) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -29,9 +33,17 @@ function Invoke-PublicScript([string]$Path, [string[]]$Arguments) {
         $psi.ArgumentList.Add($argument)
     }
     $child = [Diagnostics.Process]::Start($psi)
+    [pscustomobject]@{
+        process = $child
+        stdout = $child.StandardOutput.ReadToEndAsync()
+        stderr = $child.StandardError.ReadToEndAsync()
+        completed = $false
+    }
+}
+
+function Complete-PublicScript($Handle) {
+    $child = $Handle.process
     try {
-        $stdout = $child.StandardOutput.ReadToEndAsync()
-        $stderr = $child.StandardError.ReadToEndAsync()
         if (-not $child.WaitForExit(600000)) {
             $child.Kill($true)
             [void]$child.WaitForExit(5000)
@@ -39,11 +51,18 @@ function Invoke-PublicScript([string]$Path, [string[]]$Arguments) {
         }
         [pscustomobject]@{
             exitCode = $child.ExitCode
-            stdout = $stdout.GetAwaiter().GetResult()
-            stderr = $stderr.GetAwaiter().GetResult()
+            stdout = $Handle.stdout.GetAwaiter().GetResult()
+            stderr = $Handle.stderr.GetAwaiter().GetResult()
         }
     }
-    finally { $child.Dispose() }
+    finally {
+        $Handle.completed = $true
+        $child.Dispose()
+    }
+}
+
+function Invoke-PublicScript([string]$Path, [string[]]$Arguments) {
+    Complete-PublicScript (Start-PublicScript $Path $Arguments)
 }
 
 function Get-Excerpt([string]$Text, [int]$MaxChars = 4000) {
@@ -90,8 +109,8 @@ $sentinel = Join-Path $targetRoot 'unrelated.keep'
 $previousFile = Join-Path $targetRoot 'Read-BoundedProjection.ps1'
 [IO.File]::WriteAllText($sentinel,'unrelated fixture must remain unchanged',$utf8)
 [IO.File]::WriteAllText($previousFile,'# previous managed fixture',$utf8)
-$sentinelHash = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
-$previousHash = (Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash
+$sentinelHash = Get-Sha256Hex $sentinel
+$previousHash = Get-Sha256Hex $previousFile
 $sourceRoot = Split-Path -Parent $entry
 function Invoke-DeployInProcess([hashtable]$Parameters) {
     $global:LASTEXITCODE = 0
@@ -103,6 +122,11 @@ function Invoke-DeployInProcess([hashtable]$Parameters) {
     }
 }
 
+# Start the isolated managed diagnostics suite in parallel with the deployment fixture checks (separate roots, read-only source).
+$diagnosticsHandle = Start-PublicScript $entry @('-EvidenceRoot',$EvidenceRoot,'-SkipLiveSnapshot')
+$result = $null
+try {
+
 $check = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence}
 $checkReport = $check.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($check.exitCode -eq 1 -and $checkReport.mode -eq 'Check' -and $checkReport.status -eq 'drift') 'Default Check must expose drift without applying it.'
@@ -112,7 +136,7 @@ foreach ($required in @('Invoke-RemotePython.ps1','codex_diagnostics.py','Test-C
     Assert-True (@($checkReport.files | Where-Object relative -eq $required).Count -eq 1) "Missing or duplicate diagnostic closure member: $required"
 }
 Assert-True (-not (Test-Path -LiteralPath $deployEvidence)) 'Check must not create an evidence directory.'
-Assert-True ((Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
+Assert-True ((Get-Sha256Hex $previousFile) -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
 
 $missingLibrary = Invoke-DeployInProcess @{Mode='Apply';SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence;Only=@('Open-DesktopShortcut.ps1')}
 $missingLibraryReport = $missingLibrary.stdout | ConvertFrom-Json -ErrorAction Stop
@@ -124,8 +148,8 @@ $apply = Invoke-PublicScript $deployEntry @('-Mode','Apply','-SourceRoot',$sourc
 $applyReport = $apply.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($apply.exitCode -eq 0 -and $applyReport.status -eq 'deployed' -and $applyReport.writtenFiles -eq $bundleCount) 'Apply must publish the complete allowlist.'
 $replaced = @($applyReport.files | Where-Object relative -eq 'Read-BoundedProjection.ps1')[0]
-Assert-True ((Get-FileHash -LiteralPath $replaced.backupPath -Algorithm SHA256).Hash -eq $previousHash) 'Apply must retain the original file as a verified backup.'
-Assert-True ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -eq $sentinelHash) 'Apply must not modify files outside the allowlist.'
+Assert-True ((Get-Sha256Hex $replaced.backupPath) -eq $previousHash) 'Apply must retain the original file as a verified backup.'
+Assert-True ((Get-Sha256Hex $sentinel) -eq $sentinelHash) 'Apply must not modify files outside the allowlist.'
 Assert-True ((Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq ($bundleCount + 1)) 'Apply must not publish undeclared files.'
 Assert-True (Test-Path -LiteralPath (Join-Path $applyReport.evidenceDirectory 'manifest.json') -PathType Leaf) 'Apply must save its deployment evidence.'
 $after = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot}
@@ -169,7 +193,7 @@ foreach ($case in $refusalCases) {
 $unchanged = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot}
 $unchangedReport = $unchanged.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($unchanged.exitCode -eq 0 -and $unchangedReport.status -eq 'in-sync') 'Refused deployments must leave the existing bundle unchanged.'
-Assert-True ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -eq $sentinelHash) 'Refused deployments must not modify unrelated files.'
+Assert-True ((Get-Sha256Hex $sentinel) -eq $sentinelHash) 'Refused deployments must not modify unrelated files.'
 $deploymentReport = [ordered]@{
     status = 'passed'
     cases = @('default-check-is-read-only','apply-allowlist-backup-readback') + @($refusalCases.name)
@@ -180,7 +204,14 @@ $deploymentReport = [ordered]@{
 $deploymentResultPath = Join-Path $deployRoot 'deployment-result.json'
 [IO.File]::WriteAllText($deploymentResultPath,($deploymentReport | ConvertTo-Json -Depth 4),$utf8)
 
-$result = Invoke-PublicScript $entry @('-EvidenceRoot',$EvidenceRoot,'-SkipLiveSnapshot')
+$result = Complete-PublicScript $diagnosticsHandle
+}
+finally {
+    if ($null -ne $diagnosticsHandle -and -not $diagnosticsHandle.completed) {
+        try { if (-not $diagnosticsHandle.process.HasExited) { $diagnosticsHandle.process.Kill($true); [void]$diagnosticsHandle.process.WaitForExit(5000) } } catch {}
+        try { $diagnosticsHandle.process.Dispose() } catch {}
+    }
+}
 if ($result.exitCode -ne 0) { throw (Format-DiagnosticsFailure $result) }
 Assert-True ([string]::IsNullOrWhiteSpace($result.stderr)) 'Managed host diagnostics wrote unexpected stderr.'
 $report = $result.stdout | ConvertFrom-Json -ErrorAction Stop

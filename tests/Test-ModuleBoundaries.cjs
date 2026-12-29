@@ -16,12 +16,46 @@ assert.equal(fs.existsSync(VALIDATOR_PATH), true, 'module boundary validator mus
 
 const {
   checkCommitScope,
+  createOwnershipIndex,
+  main: runValidatorMain,
+  ownersForPath,
   validateCrossModuleCodeReferences,
   validateManifest,
   validateOwnership,
   validateRepository,
   workTree,
 } = require(VALIDATOR_PATH);
+
+function runValidatorInProcess(args, cwd = PROJECT_ROOT) {
+  const stdout = [];
+  const stderr = [];
+  const previousCwd = process.cwd();
+  const previousExitCode = process.exitCode;
+  const originalLog = console.log;
+  const originalError = console.error;
+  process.exitCode = 0;
+  console.log = (...values) => stdout.push(`${values.join(' ')}\n`);
+  console.error = (...values) => stderr.push(`${values.join(' ')}\n`);
+  try {
+    if (cwd !== previousCwd) process.chdir(cwd);
+    try {
+      runValidatorMain(args);
+    } catch (error) {
+      stderr.push(`${error.message}\n`);
+      process.exitCode = 1;
+    }
+    return {
+      status: process.exitCode || 0,
+      stdout: stdout.join(''),
+      stderr: stderr.join(''),
+    };
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    if (process.cwd() !== previousCwd) process.chdir(previousCwd);
+    process.exitCode = previousExitCode;
+  }
+}
 
 const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
 const tree = workTree(PROJECT_ROOT);
@@ -44,15 +78,21 @@ assert.deepEqual(
   [],
   'module manifest structure must be valid',
 );
+const ownershipIndex = createOwnershipIndex(manifest);
 assert.deepEqual(
-  validateOwnership(manifest, repositoryFiles),
+  validateOwnership(manifest, repositoryFiles, ownershipIndex),
   [],
   'every repository file must have exactly one owner',
 );
 assert.deepEqual(
-  validateCrossModuleCodeReferences(manifest, repositoryFiles, tree),
+  validateCrossModuleCodeReferences(manifest, repositoryFiles, tree, ownershipIndex),
   [],
   'cross-module code references must use declared dependency interfaces',
+);
+assert.deepEqual(
+  ownersForPath(manifest, 'README.md'),
+  ownershipIndex.ownersForPath('README.md'),
+  'precompiled ownership index must match ownersForPath',
 );
 
 const duplicateManifest = structuredClone(manifest);
@@ -134,17 +174,20 @@ function listManifestTests(...args) {
 
 const { HOST_BOUND_TESTS, buildTestPlan, orderParallelTests } = require(MANIFEST_RUNNER_PATH);
 for (const kind of ['python', 'node']) {
+  const planned = buildTestPlan(manifest, { kinds: [kind] }).run.map((entry) => entry.testPath);
   assert.deepEqual(
-    listManifestTests('--kind', kind).sort(),
+    planned.sort(),
     [manifest.shared, ...manifest.modules].flatMap((owner) => owner.tests?.fixture?.[kind] ?? []).sort(),
     `manifest runner must list every ${kind} fixture test`,
   );
 }
 
+const allFixtureTests = listManifestTests();
 const onlyHeavy = listManifestTests('--only', 'Test-SkillCandidateStaging\\.py$|Test-CommitExactFiles\\.py$');
-const skipHeavy = listManifestTests('--skip', 'Test-SkillCandidateStaging\\.py$|Test-CommitExactFiles\\.py$');
+const skipHeavy = buildTestPlan(manifest, { skipPattern: 'Test-SkillCandidateStaging\\.py$|Test-CommitExactFiles\\.py$' })
+  .run.map((entry) => entry.testPath);
 assert.equal(onlyHeavy.length, 2, '--only must select exact matching manifest tests');
-assert.equal(onlyHeavy.length + skipHeavy.length, listManifestTests().length, '--only and --skip must partition manifest tests');
+assert.equal(onlyHeavy.length + skipHeavy.length, allFixtureTests.length, '--only and --skip must partition manifest tests');
 const orderedSample = orderParallelTests([
   { kind: 'python', testPath: 'tests/Test-DailyPreflightSummary.py' },
   { kind: 'python', testPath: 'tests/Test-SkillCandidateStaging.py' },
@@ -165,14 +208,15 @@ for (const [testPath, reason] of Object.entries(HOST_BOUND_TESTS)) {
   );
 }
 
-const fixtureScriptTests = new Set(listManifestTests());
+const fixtureScriptTests = new Set(allFixtureTests);
 for (const [moduleId, liveStateTest] of [
   ['codex-host', 'tests/Test-CodexStatePathInventory.py'],
   ['skill-supply-chain', 'tests/Test-GitDefaultBranchSkillPolicy.cjs'],
   ['skill-supply-chain', 'tests/Test-SuperpowersSkillRetirement.cjs'],
 ]) {
   assert.equal(fixtureScriptTests.has(liveStateTest), false, `${liveStateTest} reads live host state`);
-  assert.ok(listManifestTests('--module', moduleId, '--profile', 'host-live').includes(liveStateTest));
+  const liveTests = buildTestPlan(manifest, { moduleId, profileName: 'host-live' }).run.map((entry) => entry.testPath);
+  assert.ok(liveTests.includes(liveStateTest));
 }
 
 assert.throws(
@@ -355,19 +399,20 @@ for (const [message, files] of [
 }
 
 // --owners names each path's module and test profiles; a path with no single owner fails.
-const runValidator = (...args) => spawnSync(process.execPath, [VALIDATOR_PATH, ...args], {
+// Keep real node CLI subprocess smokes for entry-point parsing, stdout/stderr, and exit codes.
+const runValidatorCli = (...args) => spawnSync(process.execPath, [VALIDATOR_PATH, ...args], {
   cwd: PROJECT_ROOT,
   encoding: 'utf8',
   windowsHide: true,
 });
-let owners = runValidator('--owners', 'scripts/Publish-GitHubIssueComment.ps1', path.join(PROJECT_ROOT, 'docs', 'environments', 'zi-xi-shi.md'));
+let owners = runValidatorCli('--owners', 'scripts/Publish-GitHubIssueComment.ps1', path.join(PROJECT_ROOT, 'docs', 'environments', 'zi-xi-shi.md'));
 assert.equal(owners.status, 0, owners.stderr);
 assert.match(owners.stdout, /^scripts\/Publish-GitHubIssueComment\.ps1: shared \(test profiles: fixture\)$/m);
 assert.match(owners.stdout, /^docs\/environments\/zi-xi-shi\.md: workstation-operations \(test profiles: fixture\)$/m);
-owners = runValidator('--owners', 'no/such/file.txt', '--json');
+owners = runValidatorCli('--owners', 'no/such/file.txt', '--json');
 assert.equal(owners.status, 1);
 assert.deepEqual(JSON.parse(owners.stdout), [{ argument: 'no/such/file.txt', path: 'no/such/file.txt', owners: [] }]);
-owners = runValidator('--owners', path.join(path.parse(PROJECT_ROOT).root, 'outside.txt'));
+owners = runValidatorInProcess(['--owners', path.join(path.parse(PROJECT_ROOT).root, 'outside.txt')]);
 assert.equal(owners.status, 1);
 assert.match(owners.stdout, /outside\.txt: outside the repository$/m);
 for (const [args, message] of [
@@ -375,7 +420,7 @@ for (const [args, message] of [
   [['--commit-msg'], /--commit-msg requires the message file/],
   [['--owners', 'README.md', '--rev', 'HEAD'], /--rev only applies to the boundary check/],
 ]) {
-  const rejected = runValidator(...args);
+  const rejected = runValidatorInProcess(args);
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, message);
 }
@@ -449,11 +494,7 @@ try {
   const messagePath = path.join(revisionRoot, '.git', 'TEST_COMMIT_MSG');
   const checkMessage = (message) => {
     fs.writeFileSync(messagePath, message);
-    return spawnSync(process.execPath, [VALIDATOR_PATH, '--commit-msg', messagePath], {
-      cwd: revisionRoot,
-      encoding: 'utf8',
-      windowsHide: true,
-    });
+    return runValidatorInProcess(['--commit-msg', messagePath], revisionRoot);
   };
   // A staged fix still leaves the unowned stray.txt in the tree, whatever the subject says.
   fixtureGit('add', 'modules/beta/beta_api.py');
@@ -509,17 +550,14 @@ try {
 }
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-for (const [args, message] of [
-  [['--rev'], /--rev requires a commit or tree/],
-  [['--rev', EMPTY_TREE], new RegExp(`modules/manifest\\.json is not in ${EMPTY_TREE}`)],
-]) {
-  const rejected = spawnSync(process.execPath, [VALIDATOR_PATH, ...args], {
-    cwd: PROJECT_ROOT,
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  assert.equal(rejected.status, 1);
-  assert.match(rejected.stderr, message);
+{
+  const missingRevArg = runValidatorInProcess(['--rev']);
+  assert.equal(missingRevArg.status, 1);
+  assert.match(missingRevArg.stderr, /--rev requires a commit or tree/);
+
+  const missingManifestInTree = runValidatorCli('--rev', EMPTY_TREE);
+  assert.equal(missingManifestInTree.status, 1);
+  assert.match(missingManifestInTree.stderr, new RegExp(`modules/manifest\\.json is not in ${EMPTY_TREE}`));
 }
 
 console.log(`PASS Test-ModuleBoundaries files=${repositoryFiles.length} modules=${manifest.modules.length}`);

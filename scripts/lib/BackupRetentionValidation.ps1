@@ -19,6 +19,16 @@ function Assert-BackupRetentionArray { param([object]$Value,[string]$Name) if ($
 function Assert-BackupRetentionExactProperties {
     param([object]$Object,[string[]]$Names,[string]$Scope)
     if($null-eq$Object-or$Object-is[string]-or$Object-is[array]-or$Object.GetType().IsPrimitive){throw "$Scope 必须是 JSON object。"}
+    $index=0
+    $orderedMatch=$true
+    foreach($prop in $Object.PSObject.Properties){
+        if($index-ge$Names.Count-or-not[string]::Equals($prop.Name,$Names[$index],[StringComparison]::Ordinal)){
+            $orderedMatch=$false
+            break
+        }
+        $index++
+    }
+    if($orderedMatch-and$index-eq$Names.Count){return}
     $actual=@($Object.PSObject.Properties.Name)
     if($actual.Count-ne$Names.Count){throw "$Scope 属性集合不精确：expected=$($Names-join','), actual=$($actual-join',')"}
     $expectedSet=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -60,30 +70,68 @@ function Assert-BackupRetentionStrictJsonText {
 function Get-BackupRetentionValidationPathKey { param([object]$Value,[string]$Name) Assert-BackupRetentionString $Value $Name; return (Get-BackupRetentionCanonicalPath -Path $Value).ToLowerInvariant() }
 function ConvertTo-BackupRetentionSemanticJson { param([object]$Value) return (ConvertTo-Json -InputObject $Value -Depth 100 -Compress) }
 
+$script:BackupRetentionStatsPropNames=@('exists','bytes','mb','files','dirs','skillMd','newestUtc','oldestUtc','reparsePointsSkipped','inaccessibleItems','treeSha256')
+$script:BackupRetentionItemPropNames=@('path','scanRoot','itemType','pathExists','coverageOrigin','coverageDisposition','coverageAccounted','requiresManualReview','blocksCoverage','reason','rule','bucket','groupKey','projectRoot','backupType','timestampUtc','timestampSource','retainRank','risk','metadataStatus','errors','delegatedScanRoot','isReparsePoint','reparseTarget','reparseAncestor','reparse','automaticCandidate','selectedByRetention','applyEligible','requiresExplicitAuthorization','blockedBy','stats')
+$script:BackupRetentionReparsePropNames=@('isReparsePoint','hasReparsePoint','firstReparsePoint','target')
+
 function Assert-BackupRetentionStatsSchema {
     param([object]$Stats,[string]$Scope,[bool]$RequireTreeDigest=$false)
-    Assert-BackupRetentionExactProperties $Stats @('exists','bytes','mb','files','dirs','skillMd','newestUtc','oldestUtc','reparsePointsSkipped','inaccessibleItems','treeSha256') $Scope
-    Assert-BackupRetentionNullableBoolean $Stats.exists "$Scope.exists"
-    foreach($name in @('bytes','files','dirs','skillMd','reparsePointsSkipped','inaccessibleItems')){Assert-BackupRetentionInteger $Stats.$name "$Scope.$name"}
-    Assert-BackupRetentionNumber $Stats.mb "$Scope.mb"
-    foreach($name in @('newestUtc','oldestUtc','treeSha256')){Assert-BackupRetentionNullableString $Stats.$name "$Scope.$name"}
+    Assert-BackupRetentionExactProperties $Stats $script:BackupRetentionStatsPropNames $Scope
+    if($null-ne$Stats.exists-and$Stats.exists-isnot[bool]){throw "$Scope.exists 必须是 JSON boolean 或 null。"}
+    if($Stats.bytes-isnot[int64]-and$Stats.bytes-isnot[int32]){Assert-BackupRetentionInteger $Stats.bytes "$Scope.bytes"}
+    if($Stats.files-isnot[int64]-and$Stats.files-isnot[int32]){Assert-BackupRetentionInteger $Stats.files "$Scope.files"}
+    if($Stats.dirs-isnot[int64]-and$Stats.dirs-isnot[int32]){Assert-BackupRetentionInteger $Stats.dirs "$Scope.dirs"}
+    if($Stats.skillMd-isnot[int64]-and$Stats.skillMd-isnot[int32]){Assert-BackupRetentionInteger $Stats.skillMd "$Scope.skillMd"}
+    if($Stats.reparsePointsSkipped-isnot[int64]-and$Stats.reparsePointsSkipped-isnot[int32]){Assert-BackupRetentionInteger $Stats.reparsePointsSkipped "$Scope.reparsePointsSkipped"}
+    if($Stats.inaccessibleItems-isnot[int64]-and$Stats.inaccessibleItems-isnot[int32]){Assert-BackupRetentionInteger $Stats.inaccessibleItems "$Scope.inaccessibleItems"}
+    if($Stats.mb-isnot[double]-and$Stats.mb-isnot[int64]-and$Stats.mb-isnot[int32]-and$Stats.mb-isnot[decimal]){Assert-BackupRetentionNumber $Stats.mb "$Scope.mb"}
+    if($null-ne$Stats.newestUtc-and$Stats.newestUtc-isnot[string]){throw "$Scope.newestUtc 必须是 JSON string 或 null。"}
+    if($null-ne$Stats.oldestUtc-and$Stats.oldestUtc-isnot[string]){throw "$Scope.oldestUtc 必须是 JSON string 或 null。"}
+    if($null-ne$Stats.treeSha256-and$Stats.treeSha256-isnot[string]){throw "$Scope.treeSha256 必须是 JSON string 或 null。"}
     if($null-ne$Stats.treeSha256-and$Stats.treeSha256-notmatch'^[0-9a-f]{64}$'){throw "$Scope.treeSha256 必须是 lowercase SHA-256 或 null。"}
     if($RequireTreeDigest-and$Stats.treeSha256-notmatch'^[0-9a-f]{64}$'){throw "$Scope.treeSha256 是 candidate 必需字段。"}
 }
 function Assert-BackupRetentionItemSchema {
     param([object]$Item,[string]$Scope)
-    $names=@('path','scanRoot','itemType','pathExists','coverageOrigin','coverageDisposition','coverageAccounted','requiresManualReview','blocksCoverage','reason','rule','bucket','groupKey','projectRoot','backupType','timestampUtc','timestampSource','retainRank','risk','metadataStatus','errors','delegatedScanRoot','isReparsePoint','reparseTarget','reparseAncestor','reparse','automaticCandidate','selectedByRetention','applyEligible','requiresExplicitAuthorization','blockedBy','stats')
-    Assert-BackupRetentionExactProperties $Item $names $Scope
-    foreach($name in @('path','itemType','coverageOrigin','coverageDisposition','reason','rule','bucket','groupKey','projectRoot','backupType','risk','metadataStatus')){Assert-BackupRetentionString $Item.$name "$Scope.$name" -AllowEmpty}
-    foreach($name in @('scanRoot','timestampUtc','timestampSource','delegatedScanRoot','reparseTarget','reparseAncestor')){Assert-BackupRetentionNullableString $Item.$name "$Scope.$name"}
-    Assert-BackupRetentionNullableBoolean $Item.pathExists "$Scope.pathExists"
-    Assert-BackupRetentionNullableInteger $Item.retainRank "$Scope.retainRank"
-    foreach($name in @('coverageAccounted','requiresManualReview','blocksCoverage','automaticCandidate','selectedByRetention','applyEligible','requiresExplicitAuthorization')){Assert-BackupRetentionBoolean $Item.$name "$Scope.$name"}
-    Assert-BackupRetentionNullableBoolean $Item.isReparsePoint "$Scope.isReparsePoint"
-    Assert-BackupRetentionStringArray ([object]$Item.errors) "$Scope.errors";Assert-BackupRetentionStringArray ([object]$Item.blockedBy) "$Scope.blockedBy"
-    Assert-BackupRetentionExactProperties $Item.reparse @('isReparsePoint','hasReparsePoint','firstReparsePoint','target') "$Scope.reparse"
-    Assert-BackupRetentionNullableBoolean $Item.reparse.isReparsePoint "$Scope.reparse.isReparsePoint";Assert-BackupRetentionBoolean $Item.reparse.hasReparsePoint "$Scope.reparse.hasReparsePoint"
-    Assert-BackupRetentionNullableString $Item.reparse.firstReparsePoint "$Scope.reparse.firstReparsePoint";Assert-BackupRetentionNullableString $Item.reparse.target "$Scope.reparse.target"
+    Assert-BackupRetentionExactProperties $Item $script:BackupRetentionItemPropNames $Scope
+    if($Item.path-isnot[string]){throw "$Scope.path 必须是 JSON string。"}
+    if($Item.itemType-isnot[string]){throw "$Scope.itemType 必须是 JSON string。"}
+    if($Item.coverageOrigin-isnot[string]){throw "$Scope.coverageOrigin 必须是 JSON string。"}
+    if($Item.coverageDisposition-isnot[string]){throw "$Scope.coverageDisposition 必须是 JSON string。"}
+    if($Item.reason-isnot[string]){throw "$Scope.reason 必须是 JSON string。"}
+    if($Item.rule-isnot[string]){throw "$Scope.rule 必须是 JSON string。"}
+    if($Item.bucket-isnot[string]){throw "$Scope.bucket 必须是 JSON string。"}
+    if($Item.groupKey-isnot[string]){throw "$Scope.groupKey 必须是 JSON string。"}
+    if($Item.projectRoot-isnot[string]){throw "$Scope.projectRoot 必须是 JSON string。"}
+    if($Item.backupType-isnot[string]){throw "$Scope.backupType 必须是 JSON string。"}
+    if($Item.risk-isnot[string]){throw "$Scope.risk 必须是 JSON string。"}
+    if($Item.metadataStatus-isnot[string]){throw "$Scope.metadataStatus 必须是 JSON string。"}
+    if($null-ne$Item.scanRoot-and$Item.scanRoot-isnot[string]){throw "$Scope.scanRoot 必须是 JSON string 或 null。"}
+    if($null-ne$Item.timestampUtc-and$Item.timestampUtc-isnot[string]){throw "$Scope.timestampUtc 必须是 JSON string 或 null。"}
+    if($null-ne$Item.timestampSource-and$Item.timestampSource-isnot[string]){throw "$Scope.timestampSource 必须是 JSON string 或 null。"}
+    if($null-ne$Item.delegatedScanRoot-and$Item.delegatedScanRoot-isnot[string]){throw "$Scope.delegatedScanRoot 必须是 JSON string 或 null。"}
+    if($null-ne$Item.reparseTarget-and$Item.reparseTarget-isnot[string]){throw "$Scope.reparseTarget 必须是 JSON string 或 null。"}
+    if($null-ne$Item.reparseAncestor-and$Item.reparseAncestor-isnot[string]){throw "$Scope.reparseAncestor 必须是 JSON string 或 null。"}
+    if($null-ne$Item.pathExists-and$Item.pathExists-isnot[bool]){throw "$Scope.pathExists 必须是 JSON boolean 或 null。"}
+    if($null-ne$Item.retainRank-and$Item.retainRank-isnot[int64]-and$Item.retainRank-isnot[int32]){Assert-BackupRetentionInteger $Item.retainRank "$Scope.retainRank"}
+    if($Item.coverageAccounted-isnot[bool]){throw "$Scope.coverageAccounted 必须是 JSON boolean。"}
+    if($Item.requiresManualReview-isnot[bool]){throw "$Scope.requiresManualReview 必须是 JSON boolean。"}
+    if($Item.blocksCoverage-isnot[bool]){throw "$Scope.blocksCoverage 必须是 JSON boolean。"}
+    if($Item.automaticCandidate-isnot[bool]){throw "$Scope.automaticCandidate 必须是 JSON boolean。"}
+    if($Item.selectedByRetention-isnot[bool]){throw "$Scope.selectedByRetention 必须是 JSON boolean。"}
+    if($Item.applyEligible-isnot[bool]){throw "$Scope.applyEligible 必须是 JSON boolean。"}
+    if($Item.requiresExplicitAuthorization-isnot[bool]){throw "$Scope.requiresExplicitAuthorization 必须是 JSON boolean。"}
+    if($null-ne$Item.isReparsePoint-and$Item.isReparsePoint-isnot[bool]){throw "$Scope.isReparsePoint 必须是 JSON boolean 或 null。"}
+    if($Item.errors-isnot[array]){throw "$Scope.errors 必须是 JSON array。"}
+    foreach($entry in $Item.errors){if($entry-isnot[string]){throw "$Scope.errors[] 必须是 JSON string。"}}
+    if($Item.blockedBy-isnot[array]){throw "$Scope.blockedBy 必须是 JSON array。"}
+    foreach($entry in $Item.blockedBy){if($entry-isnot[string]){throw "$Scope.blockedBy[] 必须是 JSON string。"}}
+    $reparse=$Item.reparse
+    Assert-BackupRetentionExactProperties $reparse $script:BackupRetentionReparsePropNames "$Scope.reparse"
+    if($null-ne$reparse.isReparsePoint-and$reparse.isReparsePoint-isnot[bool]){throw "$Scope.reparse.isReparsePoint 必须是 JSON boolean 或 null。"}
+    if($reparse.hasReparsePoint-isnot[bool]){throw "$Scope.reparse.hasReparsePoint 必须是 JSON boolean。"}
+    if($null-ne$reparse.firstReparsePoint-and$reparse.firstReparsePoint-isnot[string]){throw "$Scope.reparse.firstReparsePoint 必须是 JSON string 或 null。"}
+    if($null-ne$reparse.target-and$reparse.target-isnot[string]){throw "$Scope.reparse.target 必须是 JSON string 或 null。"}
     if($null-ne$Item.stats){Assert-BackupRetentionStatsSchema $Item.stats "$Scope.stats" ($Item.coverageDisposition-ceq'candidate')}
     elseif($Item.coverageDisposition-ceq'candidate'){throw "$Scope.stats 是 candidate 必需对象。"}
 }
@@ -127,11 +175,18 @@ function Get-BackupRetentionRootSemanticProjection {
 }
 function Get-BackupRetentionItemSemanticProjection {
     param([object]$Item)
-    $ordered=[ordered]@{}
-    foreach($name in @('path','scanRoot','itemType','pathExists','coverageOrigin','coverageDisposition','coverageAccounted','requiresManualReview','blocksCoverage','reason','rule','bucket','groupKey','projectRoot','backupType','timestampUtc','timestampSource','retainRank','risk','metadataStatus','errors','delegatedScanRoot','isReparsePoint','reparseTarget','reparseAncestor','reparse','automaticCandidate','selectedByRetention','applyEligible','requiresExplicitAuthorization','blockedBy','stats')) {
-        $ordered[$name]=$Item.$name
+    return [pscustomobject][ordered]@{
+        path=$Item.path;scanRoot=$Item.scanRoot;itemType=$Item.itemType;pathExists=$Item.pathExists
+        coverageOrigin=$Item.coverageOrigin;coverageDisposition=$Item.coverageDisposition;coverageAccounted=$Item.coverageAccounted
+        requiresManualReview=$Item.requiresManualReview;blocksCoverage=$Item.blocksCoverage;reason=$Item.reason;rule=$Item.rule
+        bucket=$Item.bucket;groupKey=$Item.groupKey;projectRoot=$Item.projectRoot;backupType=$Item.backupType
+        timestampUtc=$Item.timestampUtc;timestampSource=$Item.timestampSource;retainRank=$Item.retainRank;risk=$Item.risk
+        metadataStatus=$Item.metadataStatus;errors=$Item.errors;delegatedScanRoot=$Item.delegatedScanRoot
+        isReparsePoint=$Item.isReparsePoint;reparseTarget=$Item.reparseTarget;reparseAncestor=$Item.reparseAncestor
+        reparse=$Item.reparse;automaticCandidate=$Item.automaticCandidate;selectedByRetention=$Item.selectedByRetention
+        applyEligible=$Item.applyEligible;requiresExplicitAuthorization=$Item.requiresExplicitAuthorization
+        blockedBy=$Item.blockedBy;stats=$Item.stats
     }
-    return [pscustomobject]$ordered
 }
 function Assert-BackupRetentionUniquePaths {
     param([object[]]$Items,[string]$Name)
@@ -143,15 +198,40 @@ function Assert-BackupRetentionUniquePaths {
 }
 function Compare-BackupRetentionPathCollection {
     param([object[]]$Expected,[object[]]$Actual,[string]$Name,[scriptblock]$Projection)
-    Assert-BackupRetentionUniquePaths $Expected "expected $Name"; Assert-BackupRetentionUniquePaths $Actual $Name
-    $actualMap=@{};foreach($item in $Actual){$actualMap[(Get-BackupRetentionValidationPathKey $item.path "$Name.path")]=$item}
+    $expectedSeen=@{}
+    $expectedKeys=[Collections.Generic.List[string]]::new($Expected.Count)
+    foreach($item in $Expected){
+        $path=Assert-BackupRetentionProperty $item 'path' "expected $Name"
+        $key=Get-BackupRetentionValidationPathKey $path "expected $Name.path"
+        if($expectedSeen.ContainsKey($key)){throw "expected $Name 包含重复 canonical path：$path"}
+        $expectedSeen[$key]=$true
+        $expectedKeys.Add($key)
+    }
+    $actualMap=@{}
+    foreach($item in $Actual){
+        $path=Assert-BackupRetentionProperty $item 'path' $Name
+        $key=Get-BackupRetentionValidationPathKey $path "$Name.path"
+        if($actualMap.ContainsKey($key)){throw "$Name 包含重复 canonical path：$path"}
+        $actualMap[$key]=$item
+    }
     if($Expected.Count-ne$Actual.Count){throw "$Name 数量与现场复算不一致。"}
-    foreach($expectedItem in $Expected){
-        $key=Get-BackupRetentionValidationPathKey $expectedItem.path "expected $Name.path"
-        if(-not $actualMap.ContainsKey($key)){throw "$Name 缺少现场路径：$($expectedItem.path)"}
-        $expectedJson=ConvertTo-BackupRetentionSemanticJson (& $Projection $expectedItem)
-        $actualJson=ConvertTo-BackupRetentionSemanticJson (& $Projection $actualMap[$key])
-        if($expectedJson-cne$actualJson){throw "$Name 语义或现场快照不一致：$($expectedItem.path)"}
+    if($Expected.Count-eq0){return}
+    $expectedProjected=[Collections.Generic.List[object]]::new($Expected.Count)
+    $actualProjected=[Collections.Generic.List[object]]::new($Expected.Count)
+    for($i=0;$i-lt$Expected.Count;$i++){
+        $expectedItem=$Expected[$i]
+        $key=$expectedKeys[$i]
+        if(-not$actualMap.ContainsKey($key)){throw "$Name 缺少现场路径：$($expectedItem.path)"}
+        $expectedProjected.Add((& $Projection $expectedItem))
+        $actualProjected.Add((& $Projection $actualMap[$key]))
+    }
+    $expectedBatchJson=ConvertTo-BackupRetentionSemanticJson ([object[]]$expectedProjected.ToArray())
+    $actualBatchJson=ConvertTo-BackupRetentionSemanticJson ([object[]]$actualProjected.ToArray())
+    if($expectedBatchJson-ceq$actualBatchJson){return}
+    for($i=0;$i-lt$Expected.Count;$i++){
+        $expectedJson=ConvertTo-BackupRetentionSemanticJson $expectedProjected[$i]
+        $actualJson=ConvertTo-BackupRetentionSemanticJson $actualProjected[$i]
+        if($expectedJson-cne$actualJson){throw "$Name 语义或现场快照不一致：$($Expected[$i].path)"}
     }
 }
 

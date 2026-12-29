@@ -27,7 +27,7 @@ function Assert([bool]$Condition, [string]$Reason) {
     if (-not $Condition) { throw $Reason }
 }
 
-function Invoke-Script([string]$ScriptPath, [string[]]$Arguments) {
+function Start-ScriptSubprocess([string]$ScriptPath, [string[]]$Arguments) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -39,9 +39,17 @@ function Invoke-Script([string]$ScriptPath, [string[]]$Arguments) {
         $psi.ArgumentList.Add($arg)
     }
     $child = [Diagnostics.Process]::Start($psi)
+    return [pscustomobject]@{
+        process = $child
+        stdoutTask = $child.StandardOutput.ReadToEndAsync()
+        stderrTask = $child.StandardError.ReadToEndAsync()
+        completed = $false
+    }
+}
+
+function Complete-ScriptSubprocess($Handle) {
+    $child = $Handle.process
     try {
-        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-        $stderrTask = $child.StandardError.ReadToEndAsync()
         if (-not $child.WaitForExit(30000)) {
             $child.Kill($true)
             [void]$child.WaitForExit(5000)
@@ -49,16 +57,58 @@ function Invoke-Script([string]$ScriptPath, [string[]]$Arguments) {
         }
         return [pscustomobject]@{
             exitCode = $child.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+            stdout = $Handle.stdoutTask.GetAwaiter().GetResult()
+            stderr = $Handle.stderrTask.GetAwaiter().GetResult()
         }
     } finally {
+        $Handle.completed = $true
         $child.Dispose()
     }
 }
 
+function Invoke-ScriptInProcess([string]$ScriptPath, [hashtable]$Parameters) {
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    $outLines = [Collections.Generic.List[string]]::new()
+    $errLines = [Collections.Generic.List[string]]::new()
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        Set-StrictMode -Off
+        $raw = @(& $ScriptPath @Parameters 2>&1)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        foreach ($item in $raw) {
+            if ($item -is [Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        if ($exitCode -eq 0 -and $errLines.Count -gt 0) { $exitCode = 1 }
+    } catch {
+        $exitCode = 1
+        $errLines.Add($_.Exception.Message)
+    } finally {
+        Set-StrictMode -Version Latest
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = $outWriter.ToString() + ($outLines -join "`n")
+        stderr = $errWriter.ToString() + ($errLines -join "`n")
+    }
+}
+
+# Start the read-only live CLI subprocess first so static preflight and fixture checks overlap with it.
+$liveHandle = Start-ScriptSubprocess -ScriptPath $entry -Arguments @('-Hours', '24', '-MaxEvents', '10')
+try {
+
 Check 'passes-checked-powershell-static-preflight' {
-    $res = Invoke-Script -ScriptPath $checked -Arguments @('-ScriptPath', $entry, '-CheckOnly')
+    $res = Invoke-ScriptInProcess -ScriptPath $checked -Parameters @{ ScriptPath = $entry; CheckOnly = $true }
     Assert ($res.exitCode -eq 0) ('preflight-exit-' + $res.exitCode + ':' + $res.stderr)
 }
 
@@ -89,7 +139,7 @@ Check 'synthetic-virtual-only-with-dp-surprise-removal' {
         }
     }
     [IO.File]::WriteAllText($fxPath, ($fx | ConvertTo-Json -Depth 6), $utf8)
-    $res = Invoke-Script -ScriptPath $entry -Arguments @('-FixtureJsonPathForTest', $fxPath)
+    $res = Invoke-ScriptInProcess -ScriptPath $entry -Parameters @{ FixtureJsonPathForTest = $fxPath }
     Assert ($res.exitCode -eq 0) ('fx-exit-' + $res.exitCode + ':' + $res.stderr)
     $j = $res.stdout | ConvertFrom-Json -ErrorAction Stop
     Assert ($j.schemaVersion -eq 1 -and $j.status -eq 'complete' -and $j.mode -eq 'fixture') 'fx-header-invalid'
@@ -127,7 +177,7 @@ Check 'synthetic-hdmi21-with-audio-hijack-detected' {
         }
     }
     [IO.File]::WriteAllText($fxPath, ($fx | ConvertTo-Json -Depth 6), $utf8)
-    $res = Invoke-Script -ScriptPath $entry -Arguments @('-FixtureJsonPathForTest', $fxPath)
+    $res = Invoke-ScriptInProcess -ScriptPath $entry -Parameters @{ FixtureJsonPathForTest = $fxPath }
     Assert ($res.exitCode -eq 0) ('fx-hdmi-exit-' + $res.exitCode + ':' + $res.stderr)
     $j = $res.stdout | ConvertFrom-Json -ErrorAction Stop
     Assert ($j.diagnostics.onlyVirtualActive -eq $false) 'expected-onlyVirtualActive-false'
@@ -137,7 +187,7 @@ Check 'synthetic-hdmi21-with-audio-hijack-detected' {
 
 # Production default path test without passing ANY *ForTest seam parameter
 Check 'live-readonly-default-paths-without-fortest-seams' {
-    $res = Invoke-Script -ScriptPath $entry -Arguments @('-Hours', '24', '-MaxEvents', '10')
+    $res = Complete-ScriptSubprocess $liveHandle
     Assert ($res.exitCode -eq 0) ('live-exit-' + $res.exitCode + ':' + $res.stderr)
     Assert ([string]::IsNullOrWhiteSpace($res.stderr)) ('live-stderr:' + $res.stderr)
     Assert ([Text.Encoding]::UTF8.GetByteCount($res.stdout) -lt 32768) 'live-output-too-large'
@@ -152,6 +202,12 @@ Check 'live-readonly-default-paths-without-fortest-seams' {
         if ($p.activeSignalRes) {
             Assert ($p.activeSignalRes -match '^\d{3,5}x\d{3,5}$') ('invalid-activeSignalRes:' + $p.activeSignalRes)
         }
+    }
+}
+} finally {
+    if ($null -ne $liveHandle -and -not $liveHandle.completed) {
+        try { if (-not $liveHandle.process.HasExited) { $liveHandle.process.Kill($true); [void]$liveHandle.process.WaitForExit(5000) } } catch {}
+        try { $liveHandle.process.Dispose() } catch {}
     }
 }
 

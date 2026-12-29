@@ -26,7 +26,7 @@ function Assert([bool]$Condition, [string]$Reason) {
     if (-not $Condition) { throw $Reason }
 }
 
-function Invoke-Snapshot([string[]]$Arguments) {
+function Start-SnapshotSubprocess([string[]]$Arguments) {
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -38,9 +38,17 @@ function Invoke-Snapshot([string[]]$Arguments) {
         $psi.ArgumentList.Add($arg)
     }
     $child = [Diagnostics.Process]::Start($psi)
+    return [pscustomobject]@{
+        process = $child
+        stdoutTask = $child.StandardOutput.ReadToEndAsync()
+        stderrTask = $child.StandardError.ReadToEndAsync()
+        completed = $false
+    }
+}
+
+function Complete-SnapshotSubprocess($Handle) {
+    $child = $Handle.process
     try {
-        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-        $stderrTask = $child.StandardError.ReadToEndAsync()
         if (-not $child.WaitForExit(30000)) {
             $child.Kill($true)
             [void]$child.WaitForExit(5000)
@@ -48,13 +56,54 @@ function Invoke-Snapshot([string[]]$Arguments) {
         }
         return [pscustomobject]@{
             exitCode = $child.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+            stdout = $Handle.stdoutTask.GetAwaiter().GetResult()
+            stderr = $Handle.stderrTask.GetAwaiter().GetResult()
         }
     } finally {
+        $Handle.completed = $true
         $child.Dispose()
     }
 }
+
+function Invoke-SnapshotInProcess([hashtable]$Parameters) {
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    $outLines = [Collections.Generic.List[string]]::new()
+    $errLines = [Collections.Generic.List[string]]::new()
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        $raw = @(& $entry @Parameters 2>&1)
+        foreach ($item in $raw) {
+            if ($item -is [Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        $nativeExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        if ($nativeExit -ne 0) { $exitCode = $nativeExit }
+        elseif ($errLines.Count -gt 0) { $exitCode = 1 }
+    } catch {
+        $exitCode = 1
+        $errLines.Add($_.Exception.Message)
+    } finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = $outWriter.ToString() + ($outLines -join "`n")
+        stderr = $errWriter.ToString() + ($errLines -join "`n")
+    }
+}
+
+# Start the read-only production CLI subprocess first so synthetic in-process checks overlap with it.
+$liveHandle = Start-SnapshotSubprocess -Arguments @('-Hours', '24', '-PreBootMinutes', '30', '-MaxEventsPerBucket', '10')
+try {
 
 Check 'synthetic-fixtures-parse-kp41-setupapi-and-acl-states' {
     $fxRoot = Join-Path $runRoot 'fx'
@@ -103,12 +152,12 @@ Check 'synthetic-fixtures-parse-kp41-setupapi-and-acl-states' {
         $currentPrincipal = "$env:USERDOMAIN\$env:USERNAME"
         $null = & icacls.exe $deniedDir /deny "${currentPrincipal}:(OI)(CI)(F)" 2>&1
 
-        $res = Invoke-Snapshot -Arguments @(
-            '-SkipEvents',
-            '-SetupApiLogPathForTest', $setupLog,
-            '-CrashPathsJsonForTest', $pathsJson,
-            '-KernelPower41XmlForTest', $kp41Xml
-        )
+        $res = Invoke-SnapshotInProcess -Parameters @{
+            SkipEvents = $true
+            SetupApiLogPathForTest = $setupLog
+            CrashPathsJsonForTest = $pathsJson
+            KernelPower41XmlForTest = $kp41Xml
+        }
         Assert ($res.exitCode -eq 0) ('fixture-exit-' + $res.exitCode + ':' + $res.stderr)
         Assert ([string]::IsNullOrWhiteSpace($res.stderr)) ('fixture-stderr:' + $res.stderr)
         Assert (-not $res.stdout.Contains('flq:')) 'file-copy-noise-leaked'
@@ -140,7 +189,7 @@ Check 'synthetic-fixtures-parse-kp41-setupapi-and-acl-states' {
 
 # Production default path test without passing ANY *ForTest seam parameter (per CODING_STANDARDS.md)
 Check 'live-readonly-default-paths-without-fortest-seams' {
-    $res = Invoke-Snapshot -Arguments @('-Hours', '24', '-PreBootMinutes', '30', '-MaxEventsPerBucket', '10')
+    $res = Complete-SnapshotSubprocess $liveHandle
     Assert ($res.exitCode -eq 0) ('live-exit-' + $res.exitCode + ':' + $res.stderr)
     Assert ([string]::IsNullOrWhiteSpace($res.stderr)) ('live-stderr:' + $res.stderr)
     Assert ([Text.Encoding]::UTF8.GetByteCount($res.stdout) -lt 32768) 'live-output-too-large'
@@ -158,6 +207,12 @@ Check 'live-readonly-default-paths-without-fortest-seams' {
     foreach ($key in @('minidump', 'memoryDmp', 'liveKernelReports', 'werReportArchive', 'werReportQueue')) {
         $st = $json.crashArtifacts.PSObject.Properties[$key]?.Value?.status
         Assert ($st -in @('ok', 'empty', 'missing', 'access-denied')) ("invalid-crash-status-$key-$st")
+    }
+}
+} finally {
+    if ($null -ne $liveHandle -and -not $liveHandle.completed) {
+        try { if (-not $liveHandle.process.HasExited) { $liveHandle.process.Kill($true); [void]$liveHandle.process.WaitForExit(5000) } } catch {}
+        try { $liveHandle.process.Dispose() } catch {}
     }
 }
 

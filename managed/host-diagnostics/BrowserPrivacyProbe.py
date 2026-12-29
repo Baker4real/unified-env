@@ -172,7 +172,7 @@ def start(args, root):
     while not (root / 'ready.json').exists():
         if process.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError('Readiness failed; inspect this run directory before retrying. Child TTL remains active.')
-        time.sleep(0.05)
+        time.sleep(0.01)
     ready = verified_server(root)
     if ready['pid'] != process.pid:
         raise RuntimeError('Launched PID does not match server readiness')
@@ -398,7 +398,7 @@ def serve(root):
     expiry.daemon = True
     expiry.start()
     try:
-        server.serve_forever(poll_interval=0.1)
+        server.serve_forever(poll_interval=0.02)
     finally:
         expiry.cancel()
         server.server_close()
@@ -419,11 +419,11 @@ def stop(root):
             save(root / 'stop-verified.json', {'verifiedAt': now(), 'runId': ready['runId'],
                                              'status': 'stopped', 'identity': ready['identity'], 'processExited': True})
             return {'status': 'stopped', 'pid': ready['pid'], 'processExited': True}
-        time.sleep(0.05)
+        time.sleep(0.01)
     raise RuntimeError('Owned server has not exited; inspect before retrying')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['route', 'record-failure', 'start', 'prepare', 'status', 'stop', 'serve'])
     parser.add_argument('--run-dir', help='New absolute D directory for each server lifetime')
@@ -432,7 +432,7 @@ def main():
     parser.add_argument('--transport', choices=['manual', 'automation'], default='manual', help='Records intended transport; never starts a browser')
     parser.add_argument('--reason', choices=['navigation-timeout', 'debug-permission-loop', 'browser-unresponsive'], default='navigation-timeout')
     parser.add_argument('--ttl-seconds', type=int, default=900)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.action in ('route', 'record-failure'):
             result, code = route(args), 0
