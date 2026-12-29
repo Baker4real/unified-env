@@ -10,12 +10,13 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $timingScript = Join-Path $projectRoot 'scripts\Get-CiTestTiming.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
+$nodeExe = (Get-Command -Name node -CommandType Application | Select-Object -First 1).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
 # 子进程按 UTF-8 输出中文，捕获时按 UTF-8 解码。
 [Console]::OutputEncoding = $utf8
 $FixtureRoot = [IO.Path]::GetFullPath($FixtureRoot)
 [void][IO.Directory]::CreateDirectory($FixtureRoot)
-$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.ps1'
+$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.cjs'
 $statePath = Join-Path $FixtureRoot 'state.json'
 $runUrl = 'https://github.com/fixture/repo/actions/runs/9001'
 
@@ -24,43 +25,44 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 [IO.File]::WriteAllText($fakeGhPath, @'
-$ErrorActionPreference = 'Stop'
-# 替身 gh：run view 9001 --json <字段> 输出 runJson 里这些字段；api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs
-# 原样输出 logs 里该 job 的日志文件字节。
-$utf8 = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = $utf8
-$state = [IO.File]::ReadAllText($env:FAKE_GH_TIMING_STATE, $utf8) | ConvertFrom-Json -AsHashtable
-$route = 'unsupported'
-if ($args.Count -eq 5 -and [string]$args[0] -ceq 'run' -and [string]$args[1] -ceq 'view' -and [string]$args[2] -ceq '9001' -and [string]$args[3] -ceq '--json') {
-    $route = 'jobs'
-} elseif ($args.Count -eq 3 -and [string]$args[0] -ceq 'api' -and [string]$args[1] -ceq '--allow-escape-sequences' -and [string]$args[2] -cmatch '^repos/\{owner\}/\{repo\}/actions/jobs/(\d+)/logs$') {
-    $route = 'log:' + $Matches[1]
+'use strict';
+const fs = require('node:fs');
+// 替身 gh：run view 9001 --json <字段> 输出 runJson 里这些字段；api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs
+// 原样输出 logs 里该 job 的日志文件字节。
+const statePath = process.env.FAKE_GH_TIMING_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const args = process.argv.slice(2);
+let route = 'unsupported';
+if (args.length === 5 && args[0] === 'run' && args[1] === 'view' && args[2] === '9001' && args[3] === '--json') {
+  route = 'jobs';
+} else if (args.length === 3 && args[0] === 'api' && args[1] === '--allow-escape-sequences') {
+  const m = /^repos\/\{owner\}\/\{repo\}\/actions\/jobs\/(\d+)\/logs$/.exec(args[2]);
+  if (m) route = 'log:' + m[1];
 }
-$state['calls'] = @($state['calls']) + @($route)
-$failing = $state['failuresLeft'] -gt 0
-if ($failing) { $state['failuresLeft'] = $state['failuresLeft'] - 1 }
-[IO.File]::WriteAllText($env:FAKE_GH_TIMING_STATE, ($state | ConvertTo-Json -Depth 4), $utf8)
-if ($failing) {
-    [Console]::Error.WriteLine('Get "https://api.github.com/repos/fixture/repo/actions/runs/9001": EOF')
-    exit 1
+state.calls.push(route);
+const failing = state.failuresLeft > 0;
+if (failing) state.failuresLeft -= 1;
+fs.writeFileSync(statePath, JSON.stringify(state), 'utf8');
+if (failing) {
+  fs.writeSync(2, 'Get "https://api.github.com/repos/fixture/repo/actions/runs/9001": EOF\n');
+  process.exit(1);
 }
-if ($route -ceq 'jobs') {
-    $run = $state['runJson'] | ConvertFrom-Json -AsHashtable -DateKind String
-    $selected = [ordered]@{}
-    foreach ($field in ([string]$args[4]).Split(',')) { if ($run.ContainsKey($field)) { $selected[$field] = $run[$field] } }
-    [Console]::Out.WriteLine(($selected | ConvertTo-Json -Depth 6 -Compress))
-    exit 0
+if (route === 'jobs') {
+  const run = JSON.parse(state.runJson);
+  const selected = {};
+  for (const field of args[4].split(',')) {
+    if (Object.prototype.hasOwnProperty.call(run, field)) selected[field] = run[field];
+  }
+  fs.writeSync(1, JSON.stringify(selected) + '\n');
+  process.exit(0);
 }
-$jobId = if ($route.StartsWith('log:')) { $route.Substring(4) } else { '' }
-if ($state['logs'].ContainsKey($jobId)) {
-    $bytes = [IO.File]::ReadAllBytes($state['logs'][$jobId])
-    $stdout = [Console]::OpenStandardOutput()
-    $stdout.Write($bytes, 0, $bytes.Length)
-    $stdout.Flush()
-    exit 0
+const jobId = route.startsWith('log:') ? route.slice(4) : '';
+if (Object.prototype.hasOwnProperty.call(state.logs, jobId)) {
+  fs.writeSync(1, fs.readFileSync(state.logs[jobId]));
+  process.exit(0);
 }
-[Console]::Error.WriteLine('fake gh: unsupported call')
-exit 2
+fs.writeSync(2, 'fake gh: unsupported call\n');
+process.exit(2);
 '@, $utf8)
 
 # 日志每行是「时间戳 文本」；夹具的时间都在 2026-10-21T15:<分:秒>Z。
@@ -177,7 +179,32 @@ function Get-FakeCall {
 
 function Get-Quoted([string]$Text) { return "'" + ($Text -replace "'", "''") + "'" }
 
-function Invoke-Timing([string]$Seams) {
+function Invoke-TimingInProcess {
+    $previous = $env:FAKE_GH_TIMING_STATE
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $env:FAKE_GH_TIMING_STATE = $statePath
+    try {
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $output = @(& $timingScript -RunId 9001 -GhCommandForTest @($nodeExe, $fakeGhPath) -NoRetryDelayForTest 2>&1)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $consoleErr = $errWriter.ToString().Trim()
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $env:FAKE_GH_TIMING_STATE = $previous
+    }
+    $errParts = @($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+    if ($consoleErr) { $errParts += $consoleErr }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = @($output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+        stderr = ($errParts -join ' ')
+    }
+}
+
+function Invoke-TimingProcess([string]$Seams) {
     $command = '& {0} -RunId 9001 {1}' -f (Get-Quoted $timingScript), $Seams
     $previous = $env:FAKE_GH_TIMING_STATE
     $env:FAKE_GH_TIMING_STATE = $statePath
@@ -218,19 +245,18 @@ $expected = @(
     '== host-safety diagnostics (skipped) log not read'
 )
 $expectedCalls = 'jobs,jobs,log:101,log:102,log:103,log:104,log:105'
-$fakeSeam = '-GhCommandForTest @({0}) -NoRetryDelayForTest' -f ((@($pwsh, '-NoProfile', '-NonInteractive', '-File', $fakeGhPath) | ForEach-Object { Get-Quoted $_ }) -join ', ')
 Assert-True (Test-Path -LiteralPath $timingScript -PathType Leaf) "缺少 $timingScript"
 
 # 每个 job 按 Running 行切出测试，按 STAGE 行切出分段；被跳过的 job 不读日志。第一次读取报 EOF，重试后照常输出。
 Set-FakeState -FailuresLeft 1
-$result = Invoke-Timing $fakeSeam
+$result = Invoke-TimingInProcess
 Assert-True ($result.exitCode -eq 0) ('耗时报告应退出 0，实际 {0}：{1}' -f $result.exitCode, $result.stderr)
 Assert-True (($result.stdout -join "`n") -ceq ($expected -join "`n")) ("耗时报告不符合预期：`n" + ($result.stdout -join "`n"))
 Assert-True ((@(Get-FakeCall) -join ',') -ceq $expectedCalls) ('调用顺序应是 {0}：{1}' -f $expectedCalls, (@(Get-FakeCall) -join ','))
 
 # run 没结束：没有墙钟行，没结束的 job 不读日志。
 Set-FakeState -Json $inProgressRunJson
-$result = Invoke-Timing $fakeSeam
+$result = Invoke-TimingInProcess
 $expectedInProgress = @(
     "run 9001 CI: fix: demo [in_progress/] $runUrl"
     '== lint (success) job 65s, no Running lines in log'
@@ -241,21 +267,21 @@ Assert-True ((@(Get-FakeCall) -join ',') -ceq 'jobs,log:101') ('run 没结束时
 
 # gh 一直失败：不输出报告，stderr 说明失败次数，退出 1。
 Set-FakeState -FailuresLeft 99
-$result = Invoke-Timing $fakeSeam
+$result = Invoke-TimingInProcess
 Assert-True ($result.exitCode -eq 1 -and $result.stdout.Count -eq 0 -and $result.stderr -match 'failed after 4 attempts') ('gh 一直失败时应退出 1 并说明：{0} {1}' -f $result.exitCode, $result.stderr)
 
 # 生产路径：两个 seam 都不传，按 PATH 解析 gh。PATH 最前面放一个转发到替身的 gh.cmd，并先确认解析到它，免得真 gh 发出请求。
 $pathGhRoot = Join-Path $FixtureRoot 'path-gh'
 [void][IO.Directory]::CreateDirectory($pathGhRoot)
 $pathGhCmd = Join-Path $pathGhRoot 'gh.cmd'
-[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" -NoProfile -NonInteractive -File `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $pwsh, $fakeGhPath), $utf8)
+[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $nodeExe, $fakeGhPath), $utf8)
 Set-FakeState
 $previousPath = $env:PATH
 $env:PATH = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
 try {
     $resolvedGh = Get-Command -Name gh | Select-Object -First 1
     Assert-True ($resolvedGh.Source -eq $pathGhCmd) ('gh 应解析到替身 {0}，实际是 {1}' -f $pathGhCmd, $resolvedGh.Source)
-    $result = Invoke-Timing ''
+    $result = Invoke-TimingProcess ''
 } finally {
     $env:PATH = $previousPath
 }

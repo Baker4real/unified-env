@@ -1,76 +1,149 @@
 #!/bin/sh
-# 统一环境在 GitHub 上公开：提交前用 push guard 的 --staged 模式扫描暂存改动里的 Tailscale/RFC 1918 地址和个人邮箱，
-# 命中即拒绝提交。新克隆先运行 git config core.hooksPath .githooks。
-node "$(dirname "$0")/../managed/claude-hooks/claude-public-push-guard.mjs" --staged || exit
+# 统一环境在 GitHub 上公开：在单次 Node 进程中依次执行：
+# 1) push guard --staged 隐私扫描（Tailscale/RFC 1918 地址与个人邮箱，支持 COMMIT_PRIVACY_ACK）；
+# 2) 单次 git diff --cached --no-renames --raw --no-abbrev -z 列出全部暂存改动与删除，配合单次 git cat-file --batch 拦截 UTF-8 BOM；
+# 3) 仅在存在 ../../knowledge-base/wiki 且有删除/改名时加载 Python 核对 kb-cited；
+# 4) AGENTS.md 变更提醒与 Antigravity 改动提交前快检。
+# 新克隆先运行 git config core.hooksPath .githooks。
+exec node --input-type=module -e '
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-# 拒绝暂存文本/源码文件带 UTF-8 BOM（EF BB BF），在提交前拦截机械编码漂移。
-node -e '
-const { execFileSync } = require("node:child_process");
-const re = /\.(?:ps1|psm1|psd1|cs|py|json|md|yml|yaml|mjs|cjs)$/i;
-const raw = execFileSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], { encoding: "utf8" });
-const bad = [];
-for (const p of raw.split("\0").filter(Boolean)) {
-  if (!re.test(p)) continue;
-  const buf = execFileSync("git", ["show", `:${p}`], { maxBuffer: 64 * 1024 * 1024 });
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) bad.push(p);
+const guardPath = path.resolve(process.argv[2]);
+await import(pathToFileURL(guardPath).href);
+if (process.exitCode && process.exitCode !== 0) {
+  process.exit(process.exitCode);
 }
-if (bad.length > 0) {
-  console.error("UTF-8 BOM rejected in staged file(s): " + bad.join(", "));
-  process.exit(1);
+
+const rawDiff = execFileSync(
+  "git",
+  ["diff", "--cached", "--no-renames", "--raw", "--no-abbrev", "-z", "--"],
+  { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 }
+);
+const parts = rawDiff.split("\0");
+const acmr = [];
+const deleted = [];
+for (let i = 0; i + 1 < parts.length; i += 2) {
+  const meta = parts[i];
+  const filePath = parts[i + 1];
+  if (!meta || !filePath) continue;
+  const cols = meta.replace(/^:/, "").split(" ");
+  const newMode = cols[1] || "";
+  const newOid = cols[3] || "";
+  const status = cols[4] || "";
+  if (status === "D") {
+    deleted.push(filePath);
+  } else if (/^[ACMR]/.test(status)) {
+    acmr.push({ path: filePath, mode: newMode, oid: newOid });
+  }
 }
-' || exit
 
-# 本机布局为 <根>/projects/<仓库> 和 <根>/knowledge-base/wiki。
-# 关闭改名检测，让旧路径按删除处理。无知识库或无删除时不加载 Python。
-if [ -d ../../knowledge-base/wiki ] && ! git diff --cached --quiet --no-renames --diff-filter=D --; then
-  python -B -I -X utf8 - <<'PY' || exit
-import re
-import subprocess
-from pathlib import Path
+const bomRe = /\.(?:ps1|psm1|psd1|cs|py|json|md|yml|yaml|mjs|cjs)$/i;
+const bomCandidates = acmr.filter((item) => bomRe.test(item.path) && item.mode !== "160000");
+if (bomCandidates.length > 0) {
+  const query = bomCandidates.map((item) => item.oid).join("\n") + "\n";
+  const batchBuf = execFileSync("git", ["cat-file", "--batch"], {
+    input: query,
+    windowsHide: true,
+    maxBuffer: 128 * 1024 * 1024,
+  });
+  let offset = 0;
+  const bad = [];
+  for (const item of bomCandidates) {
+    const nl = batchBuf.indexOf(0x0a, offset);
+    if (nl < 0) {
+      console.error("UTF-8 BOM check failed: unexpected git cat-file --batch EOF");
+      process.exit(1);
+    }
+    const header = batchBuf.subarray(offset, nl).toString("ascii");
+    const size = Number(header.slice(header.lastIndexOf(" ") + 1));
+    const start = nl + 1;
+    if (!Number.isInteger(size) || size < 0 || start + size > batchBuf.length) {
+      console.error("UTF-8 BOM check failed: invalid git cat-file --batch header: " + header);
+      process.exit(1);
+    }
+    if (size >= 3 && batchBuf[start] === 0xef && batchBuf[start + 1] === 0xbb && batchBuf[start + 2] === 0xbf) {
+      bad.push(item.path);
+    }
+    offset = start + size + 1;
+  }
+  if (bad.length > 0) {
+    console.error("UTF-8 BOM rejected in staged file(s): " + bad.join(", "));
+    process.exit(1);
+  }
+}
 
-import yaml
+const wikiDir = "../../knowledge-base/wiki";
+if (deleted.length > 0 && fs.existsSync(wikiDir) && fs.statSync(wikiDir).isDirectory()) {
+  const pyCode = [
+    "import re, sys",
+    "from pathlib import Path",
+    "import yaml",
+    "raw = sys.stdin.buffer.read().decode(\"utf-8\")",
+    "removed = {Path(name).resolve(): name for name in raw.split(\"\\0\") if name}",
+    "wiki = Path(\"../../knowledge-base/wiki\")",
+    "hits = []",
+    "for page in wiki.rglob(\"*.md\"):",
+    "    if page.name.startswith(\"README\"):",
+    "        continue",
+    "    header = re.match(r\"^---\\n(.*?)^---(?:\\n|$)\", page.read_text(encoding=\"utf-8-sig\"), re.S | re.M)",
+    "    if not header:",
+    "        continue",
+    "    try:",
+    "        fields = yaml.safe_load(header[1])",
+    "    except yaml.YAMLError:",
+    "        raise SystemExit(f\"无法核对知识库来源，请检查 {page.relative_to(wiki.parent).as_posix()} 的 YAML。\")",
+    "    sources = fields.get(\"sources\", []) if isinstance(fields, dict) else []",
+    "    for source in sources:",
+    "        if not isinstance(source, str) or re.match(r\"https?://\", source, re.I):",
+    "            continue",
+    "        name = removed.get((page.parent / source).resolve())",
+    "        if name:",
+    "            hits.append(f\"{name} <- {page.relative_to(wiki.parent).as_posix()}\")",
+    "if hits:",
+    "    raise SystemExit(\"kb-cited 先把知识库 sources 更新到新路径或历史快照，再提交删除或改名。\\n\" + \"\\n\".join(hits))",
+  ].join("\n");
+  const py = spawnSync("python", ["-B", "-I", "-X", "utf8", "-c", pyCode], {
+    input: Buffer.from(deleted.join("\0"), "utf8"),
+    stdio: ["pipe", "inherit", "inherit"],
+    windowsHide: true,
+  });
+  if (py.error) {
+    console.error(py.error.message);
+    process.exit(1);
+  }
+  if (py.status !== 0) process.exit(py.status ?? 1);
+}
 
-raw = subprocess.check_output(['git', 'diff', '--cached', '--no-renames', '--diff-filter=D', '--name-only', '-z', '--'])
-removed = {Path(name).resolve(): name for name in raw.decode().split('\0') if name}
-wiki = Path('../../knowledge-base/wiki')
-hits = []
-for page in wiki.rglob('*.md'):
-    if page.name.startswith('README'):
-        continue
-    header = re.match(r'^---\n(.*?)^---(?:\n|$)', page.read_text(encoding='utf-8-sig'), re.S | re.M)
-    if not header:
-        continue
-    try:
-        fields = yaml.safe_load(header[1])
-    except yaml.YAMLError:
-        raise SystemExit(f'无法核对知识库来源，请检查 {page.relative_to(wiki.parent).as_posix()} 的 YAML。')
-    sources = fields.get('sources', []) if isinstance(fields, dict) else []
-    for source in sources:
-        if not isinstance(source, str) or re.match(r'https?://', source, re.I):
-            continue
-        name = removed.get((page.parent / source).resolve())
-        if name:
-            hits.append(f'{name} <- {page.relative_to(wiki.parent).as_posix()}')
-if hits:
-    raise SystemExit('kb-cited 先把知识库 sources 更新到新路径或历史快照，再提交删除或改名。\n' + '\n'.join(hits))
-PY
-fi
+if (acmr.some((item) => item.path === "AGENTS.md")) {
+  console.log("检测到本仓库 AGENTS.md 变更。D:\\Codex\\.codex\\AGENTS.md 是生成的加载文件，不由本仓库项目入口覆盖：共同规则编辑 D:\\Codex\\.codex\\AGENTS.shared.md，宿主差异编辑对应 AGENTS.<host>.md 或 agents-sync/config.json；已授权的全局规则源改完后运行 D:\\Codex\\.codex\\scripts\\Manual-Sync-AgentsMd.ps1 -Mode Apply，再用 -Mode Check 核验。");
+}
 
-# 只提醒、不拦：本仓库 AGENTS.md 是项目入口，不是全局规则的副本。
-if git diff --cached --name-only --diff-filter=ACMR | grep -qxF AGENTS.md; then
-  echo '检测到本仓库 AGENTS.md 变更。D:\Codex\.codex\AGENTS.md 是生成的加载文件，不由本仓库项目入口覆盖：共同规则编辑 D:\Codex\.codex\AGENTS.shared.md，宿主差异编辑对应 AGENTS.<host>.md 或 agents-sync/config.json；已授权的全局规则源改完后运行 D:\Codex\.codex\scripts\Manual-Sync-AgentsMd.ps1 -Mode Apply，再用 -Mode Check 核验。'
-fi
-
-# Antigravity 启动器/扩展对账改动在提交前本地快检（< 15s），把远端 CI 反馈前移到提交前。
-REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-STAGED_FILES="$(git diff --cached --name-only --diff-filter=ACMR)"
-if [ -n "$REPO_TOP" ] && [ -f "$REPO_TOP/managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs" ]; then
-  if printf '%s\n' "$STAGED_FILES" | grep -qE '^managed/host-diagnostics/antigravity-addons/'; then
-    node "$REPO_TOP/managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs" || exit
-  fi
-fi
-if [ -n "$REPO_TOP" ] && [ -f "$REPO_TOP/tests/Test-AntigravityDesktopContracts.ps1" ]; then
-  if printf '%s\n' "$STAGED_FILES" | grep -qE '^(managed/host-diagnostics/antigravity/|tests/Test-AntigravityDesktopContracts\.ps1$)'; then
-    pwsh -NoProfile -NonInteractive -File "$REPO_TOP/tests/Test-AntigravityDesktopContracts.ps1" || exit
-  fi
-fi
+const runAddons = acmr.some((item) => item.path.startsWith("managed/host-diagnostics/antigravity-addons/"));
+const runDesktop = acmr.some((item) =>
+  item.path.startsWith("managed/host-diagnostics/antigravity/") ||
+  item.path === "tests/Test-AntigravityDesktopContracts.ps1"
+);
+if (runAddons || runDesktop) {
+  let repoTop = "";
+  try {
+    repoTop = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", windowsHide: true }).trim();
+  } catch {}
+  if (repoTop && runAddons) {
+    const addonsTest = path.join(repoTop, "managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs");
+    if (fs.existsSync(addonsTest)) {
+      const r = spawnSync(process.execPath, [addonsTest], { stdio: "inherit", windowsHide: true });
+      if (r.status !== 0) process.exit(r.status ?? 1);
+    }
+  }
+  if (repoTop && runDesktop) {
+    const desktopTest = path.join(repoTop, "tests/Test-AntigravityDesktopContracts.ps1");
+    if (fs.existsSync(desktopTest)) {
+      const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", desktopTest], { stdio: "inherit", windowsHide: true });
+      if (r.status !== 0) process.exit(r.status ?? 1);
+    }
+  }
+}
+' -- --staged "$(dirname "$0")/../managed/claude-hooks/claude-public-push-guard.mjs"

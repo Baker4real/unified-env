@@ -8,12 +8,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 $entryPath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteFixture.ps1'
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
 $producerLeaseFixturePath = Join-Path $PSScriptRoot 'Open-CodexSafeTreeDeleteProducerLeaseFixture.ps1'
 $restoreCrashFixturePath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteRestoreCrashFixture.ps1'
 $purgeCrashFixturePath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDeleteCrashFixture.ps1'
-$fixtureRoot = Join-Path $projectRoot ("reports\safe-tree-delete-control-plane-test-{0}" -f ([guid]::NewGuid().ToString('N')))
+$fixtureRoot = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'controlplane'
 $targetPath = Join-Path $fixtureRoot 'candidate'
 $evidenceRoot = Join-Path $fixtureRoot 'evidence'
 $policyPath = Join-Path $fixtureRoot 'policy.json'
@@ -102,6 +103,7 @@ function Remove-TestTree {
         -Scope 'safe-delete control-plane test cleanup'
 }
 
+if ($Slice -cin @('All', 'ProducerFencing') -and -not ('CodexSafeDeleteTests.ProcessSuspension' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -174,7 +176,9 @@ namespace CodexSafeDeleteTests
     }
 }
 '@
+}
 
+if ($Slice -cin @('All', 'Reclaim', 'ProducerFencing') -and -not ('CodexSafeDeleteTests.MappedImageProbe' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -377,6 +381,7 @@ namespace CodexSafeDeleteTests
     }
 }
 '@
+}
 
 $script:reclaimCheckCount = 0
 

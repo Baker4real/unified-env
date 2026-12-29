@@ -114,25 +114,23 @@ try {
     }
 
     $failureCode = 'projection-failed'
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = $utf8; $start.StandardErrorEncoding = $utf8
-    $arguments = @('-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'Read-BoundedProjection.ps1'),'-LiteralPath',$documentPath,
-        '-StartLine',[string]$StartLine,'-MaxRows',[string]$MaxRows,'-MaxValueChars',[string]$MaxValueChars,'-MaxTotalBytes',[string]$MaxTotalBytes)
-    if ($hasSection) { $arguments += @('-MarkdownSection',$MarkdownSection) }
-    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
-    $child = [Diagnostics.Process]::Start($start)
-    try {
-        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-        $stderrTask = $child.StandardError.ReadToEndAsync()
-        $child.WaitForExit()
-        $stdout = $stdoutTask.GetAwaiter().GetResult()
-        $stderr = $stderrTask.GetAwaiter().GetResult()
-        $projectionExit = $child.ExitCode
+    $projectionParams = @{
+        LiteralPath = $documentPath
+        StartLine = $StartLine
+        MaxRows = $MaxRows
+        MaxValueChars = $MaxValueChars
+        MaxTotalBytes = $MaxTotalBytes
     }
-    finally { $child.Dispose() }
-    if ($stderr.Length -gt 0 -or $utf8.GetByteCount($stdout) -gt $MaxTotalBytes) { throw 'invalid-projection-output' }
+    if ($hasSection) { $projectionParams.MarkdownSection = $MarkdownSection }
+    $global:LASTEXITCODE = 0
+    $rawProjection = @(& (Join-Path $PSScriptRoot 'Read-BoundedProjection.ps1') @projectionParams 2>&1)
+    $projectionExit = [int]$global:LASTEXITCODE
+    [Console]::OutputEncoding = $utf8
+    $projectionErrors = @($rawProjection | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+    if ($projectionErrors.Count -gt 0) { throw 'invalid-projection-output' }
+    $stdoutLines = @($rawProjection | ForEach-Object { [string]$_ })
+    $stdout = if ($stdoutLines.Count -gt 0) { ($stdoutLines -join "`r`n") + "`r`n" } else { '' }
+    if ($utf8.GetByteCount($stdout) -gt $MaxTotalBytes) { throw 'invalid-projection-output' }
     $projection = $stdout | ConvertFrom-Json -AsHashtable
     if (-not $projection.Contains('sources') -or @($projection.sources).Count -ne 1) { throw 'invalid-projection-output' }
     $result.source = $projection.sources[0]
@@ -177,6 +175,7 @@ try {
     }
     Write-Output $json
     if ($projectionExit -ne 0) { exit 1 }
+    exit 0
 }
 catch {
     # 原始异常与文档内容不进入错误输出。

@@ -36,25 +36,74 @@ try {
     if ($resolved.Source -ne $fakeCurl) { throw "curl resolved to $($resolved.Source) instead of the fixture" }
 } finally { $env:PATH = $previousPath }
 
-function Invoke-ProxyEntry([string]$Mode, [string[]]$Arguments = @(), [switch]$RealCurl) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $entry) + $Arguments)) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $psi.Environment['PATH'] = if ($RealCurl) { $previousPath } else { $searchPath }
-    $psi.Environment['FAKE_CURL_MODE'] = $Mode
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Loopback proxy entry timed out' }
+function Invoke-ProxyEntry([string]$Mode, [string[]]$Arguments = @(), [switch]$RealCurl, [switch]$Subprocess) {
+    if ($RealCurl -or $Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $entry) + $Arguments)) { $psi.ArgumentList.Add($argument) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $psi.Environment['PATH'] = if ($RealCurl) { $previousPath } else { $searchPath }
+        $psi.Environment['FAKE_CURL_MODE'] = $Mode
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Loopback proxy entry timed out' }
+        return [pscustomobject]@{
+            exitCode = $process.ExitCode
+            stdout = $stdout.GetAwaiter().GetResult()
+            stderr = $stderr.GetAwaiter().GetResult()
+        }
+    }
+    $splat = @{}
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $tok = $Arguments[$i]
+        if ($tok -in @('-Proxy', '-Url', '-ExpectedHttpCode') -and ($i + 1) -lt $Arguments.Count) {
+            $i++
+            $splat[$tok.Substring(1)] = $Arguments[$i]
+        } else {
+            return Invoke-ProxyEntry $Mode $Arguments -Subprocess
+        }
+    }
+    $savedPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+    $savedMode = [Environment]::GetEnvironmentVariable('FAKE_CURL_MODE', 'Process')
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    try {
+        [Environment]::SetEnvironmentVariable('PATH', $searchPath, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_CURL_MODE', $Mode, 'Process')
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        try {
+            $raw = @(& $entry @splat 2>&1)
+            $exitCode = [int]$global:LASTEXITCODE
+            foreach ($item in $raw) {
+                if ($item -is [System.Management.Automation.ErrorRecord]) { $errWriter.WriteLine($item.ToString()) }
+                elseif ($null -ne $item) { $outWriter.WriteLine([string]$item) }
+            }
+        } catch {
+            $exitCode = 1
+            $errWriter.WriteLine($_.Exception.Message)
+        }
+    } finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        [Environment]::SetEnvironmentVariable('PATH', $savedPath, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_CURL_MODE', $savedMode, 'Process')
+        $global:LASTEXITCODE = 0
+    }
     [pscustomobject]@{
-        exitCode = $process.ExitCode
-        stdout = $stdout.GetAwaiter().GetResult()
-        stderr = $stderr.GetAwaiter().GetResult()
+        exitCode = $exitCode
+        stdout = $outWriter.ToString()
+        stderr = $errWriter.ToString()
     }
 }
 

@@ -16,20 +16,44 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $scriptFull = (Resolve-Path -LiteralPath $ScriptPath).ProviderPath
 $base = [IO.Path]::Combine([IO.Path]::GetDirectoryName($scriptFull), [IO.Path]::GetFileNameWithoutExtension($scriptFull))
 $outPath = "$base.out.txt"
-$psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $scriptFull)) { $psi.ArgumentList.Add($argument) }
-$psi.UseShellExecute = $false
-$psi.CreateNoWindow = $true
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.StandardOutputEncoding = $utf8
-$psi.Environment['CODEX_REMOTE_EXECUTION_TARGET'] = $Target
-$process = [Diagnostics.Process]::Start($psi)
-$stdout = $process.StandardOutput.ReadToEndAsync()
-$null = $process.StandardError.ReadToEndAsync()
-$process.WaitForExit()
-[IO.File]::WriteAllText($outPath, $stdout.GetAwaiter().GetResult(), $utf8)
-$exitCode = if ($env:FAKE_REMOTE_MODE -eq 'failed') { 1 } else { $process.ExitCode }
+if ($env:FAKE_REMOTE_SUBPROCESS -eq '1') {
+    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $scriptFull)) { $psi.ArgumentList.Add($argument) }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.Environment['CODEX_REMOTE_EXECUTION_TARGET'] = $Target
+    $process = [Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $null = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    [IO.File]::WriteAllText($outPath, $stdout.GetAwaiter().GetResult(), $utf8)
+    $childExit = $process.ExitCode
+    $process.Dispose()
+} else {
+    $prevTarget = [Environment]::GetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', 'Process')
+    $global:LASTEXITCODE = 0
+    $childExit = 0
+    $outText = ''
+    try {
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $Target, 'Process')
+        try {
+            $raw = @(& $scriptFull 2>&1)
+            $childExit = [int]$global:LASTEXITCODE
+            $outLines = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+            $outText = if ($outLines.Count -gt 0) { ($outLines -join "`r`n") + "`r`n" } else { '' }
+        } catch {
+            $childExit = 1
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $prevTarget, 'Process')
+        $global:LASTEXITCODE = 0
+    }
+    [IO.File]::WriteAllText($outPath, $outText, $utf8)
+}
+$exitCode = if ($env:FAKE_REMOTE_MODE -eq 'failed') { 1 } else { $childExit }
 $result = if ($exitCode -eq 0) { 'ok' } else { 'failed' }
 [ordered]@{ result = $result; target = $Target; exitCode = $exitCode; stdout = $outPath } | ConvertTo-Json -Compress
 exit $exitCode
@@ -56,7 +80,10 @@ $cases++
 if ((Read-Marker (Join-Path $evidence 'markers/run-1/command-9.json') $hash 'run-1' 9) -ne $false) { throw 'A missing marker was accepted' }
 $cases++
 $quoted = New-Marker (Join-Path $evidence ("markers/quote$([char]0x2019)s 'run'")) "run$([char]0x2019)'2" 1 $hash
-if ((Read-Marker $quoted $hash "run$([char]0x2019)'2" 1) -ne $true) { throw 'A marker path containing quotes was not read verbatim' }
+$env:FAKE_REMOTE_SUBPROCESS = '1'
+try {
+    if ((Read-Marker $quoted $hash "run$([char]0x2019)'2" 1) -ne $true) { throw 'A marker path containing quotes was not read verbatim' }
+} finally { $env:FAKE_REMOTE_SUBPROCESS = $null }
 $cases++
 $env:FAKE_REMOTE_MODE = 'failed'
 try {

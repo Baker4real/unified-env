@@ -187,12 +187,33 @@ try {
     }
 }
 
+# Explicit production-default mutex wait timeout contract checks (seam omitted): guards against regressing to 5s.
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'Apply') -ne 120000) {
+    throw 'Production default mutex wait timeout for Apply must be 120000ms.'
+}
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'Rebuild') -ne 120000) {
+    throw 'Production default mutex wait timeout for Rebuild must be 120000ms.'
+}
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'Rollback') -ne 120000) {
+    throw 'Production default mutex wait timeout for Rollback must be 120000ms.'
+}
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'PostQuit') -ne 0) {
+    throw 'Production default mutex wait timeout for PostQuit without Relaunch must be 0ms.'
+}
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'PostQuit' -Relaunch) -ne 120000) {
+    throw 'Production default mutex wait timeout for PostQuit -RelaunchAfterUpdate must be 120000ms.'
+}
+if ((Get-AntigravityMutexWaitTimeoutMs -SyncMode 'Apply' -OverrideMs 2500) -ne 2500) {
+    throw 'Test override mutex wait timeout must take precedence when explicitly provided.'
+}
+
 $syncScript = Join-Path $PSScriptRoot 'Sync-AntigravityAddons.ps1'
 $reconcilerScript = Join-Path $PSScriptRoot 'reconcile-addons.mjs'
 $pwshExe = Join-Path $PSHOME 'pwsh.exe'
 $nodeCmd = if (Test-Path -LiteralPath 'D:\Dev\bin\node.exe' -PathType Leaf) { 'D:\Dev\bin\node.exe' } else { 'node' }
 
-# Exercise Sync-AntigravityAddons.ps1 production default parameter path without any fixture target overrides.
+# Exercise Sync-AntigravityAddons.ps1 production default parameter path without any fixture target overrides
+# in one real outer pwsh CLI subprocess.
 $defaultStatusRaw = & $pwshExe -NoProfile -NonInteractive -File $syncScript -Mode Status
 if ($LASTEXITCODE -ne 0) {
     throw "Production default Status invocation failed ($LASTEXITCODE)."
@@ -290,10 +311,13 @@ fs.writeFileSync(outPath, Buffer.concat([pre, ...chunks]));
     [IO.File]::WriteAllText($fixtureLs, 'synthetic-ls-2.99.5', [Text.UTF8Encoding]::new($false))
     $officialAsarSha = (Get-FileHash -LiteralPath $fixtureAsar -Algorithm SHA256).Hash.ToLowerInvariant()
 
-    # Exercise default -MutexName (omitted) on an isolated fixture build first, then reset to official bytes for contention test.
-    $defaultMutexRun = & $pwshExe -NoProfile -NonInteractive -File $syncScript -Mode Apply -SkipShortcutHeal -SkipRegistrationHeal `
+    # Exercise default -MutexName and default -MutexWaitTimeoutMsForTest (both omitted) on an isolated fixture build first,
+    # then reset to official bytes for the contention test.
+    $global:LASTEXITCODE = 0
+    $defaultMutexRun = & $syncScript -Mode Apply -SkipShortcutHeal -SkipRegistrationHeal `
         -AppDir $fixtureAppDir -BackupDir $fixtureBackupDir -StateDir $fixtureStateDir -EvidenceRoot $fixtureEvidenceDir
-    if ($LASTEXITCODE -ne 0) { throw "Default-mutex fixture Apply failed ($LASTEXITCODE)." }
+    $defaultMutexExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    if ($defaultMutexExit -ne 0) { throw "Default-mutex fixture Apply failed ($defaultMutexExit)." }
     $defaultMutexJson = ($defaultMutexRun | Out-String) | ConvertFrom-Json
     if ($defaultMutexJson.reconcile.status -cne 'applied') {
         throw "Expected default-mutex fixture Apply to apply cleanly, got $($defaultMutexJson.reconcile.status)."
@@ -301,44 +325,47 @@ fs.writeFileSync(outPath, Buffer.concat([pre, ...chunks]));
     Copy-Item -LiteralPath (Join-Path $fixtureBackupDir 'app.asar.2.99.5.original') -Destination $fixtureAsar -Force
     Remove-Item -LiteralPath (Join-Path $fixtureStateDir 'active-build.json') -Force
 
-    # Contention test: PostQuit stand-in holds mutex for ~6.2s (> old 5s timeout) and reconciles before releasing.
-    $holderScript = Join-Path $handoffRoot 'holder.ps1'
-    $readyFile = Join-Path $handoffRoot 'holder.ready'
-    $holderSrc = @"
-`$ErrorActionPreference = 'Stop'
-`$m = [Threading.Mutex]::new(`$false, '$fixtureMutexName')
-[void]`$m.WaitOne(10000)
-try {
-    [IO.File]::WriteAllText('$readyFile', 'locked')
-    Start-Sleep -Milliseconds 5600
-    `$out = & '$nodeCmd' '$reconcilerScript' 'reconcile' '--apply' '--app-dir' '$fixtureAppDir' '--backup-dir' '$fixtureBackupDir' '--state-root' '$fixtureStateDir' '--evidence-root' '$fixtureEvidenceDir'
-    if (`$LASTEXITCODE -ne 0) { throw "Holder reconcile failed (`$LASTEXITCODE): `$out" }
-} finally {
-    try { `$m.ReleaseMutex() } catch {}
-    `$m.Dispose()
-}
-"@
-    [IO.File]::WriteAllText($holderScript, $holderSrc, [Text.UTF8Encoding]::new($false))
-
-    $holderPsi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
-    $holderPsi.UseShellExecute = $false
-    $holderPsi.RedirectStandardOutput = $true
-    $holderPsi.RedirectStandardError = $true
-    foreach ($a in @('-NoProfile', '-NonInteractive', '-File', $holderScript)) { $holderPsi.ArgumentList.Add($a) }
-    $holderProc = [Diagnostics.Process]::Start($holderPsi)
-    try {
-        $readyDeadline = [datetime]::UtcNow.AddSeconds(8)
-        while (-not (Test-Path -LiteralPath $readyFile -PathType Leaf) -and [datetime]::UtcNow -lt $readyDeadline) {
-            Start-Sleep -Milliseconds 50
+    # Contention test: PostQuit stand-in holds mutex on a separate thread for ~300ms and reconciles before releasing.
+    # Verify both that a short wait returns skipped-busy while contested and that a longer wait blocks until PostQuit finishes.
+    $readyEvent = [Threading.ManualResetEventSlim]::new($false)
+    $holderPs = [PowerShell]::Create()
+    [void]$holderPs.AddScript({
+        param($MutexNameArg, $ReadySignal, $NodePath, $ReconcilerPath, $AppDirArg, $BackupDirArg, $StateDirArg, $EvidenceDirArg)
+        $ErrorActionPreference = 'Stop'
+        $m = [Threading.Mutex]::new($false, $MutexNameArg)
+        if (-not $m.WaitOne(10000)) { throw 'Holder failed to acquire fixture mutex.' }
+        try {
+            $ReadySignal.Set()
+            Start-Sleep -Milliseconds 300
+            $out = & $NodePath $ReconcilerPath 'reconcile' '--apply' '--app-dir' $AppDirArg '--backup-dir' $BackupDirArg '--state-root' $StateDirArg '--evidence-root' $EvidenceDirArg 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Holder reconcile failed ($LASTEXITCODE): $($out | Out-String)" }
+        } finally {
+            try { $m.ReleaseMutex() } catch {}
+            $m.Dispose()
         }
-        if (-not (Test-Path -LiteralPath $readyFile -PathType Leaf)) {
+    }).AddArgument($fixtureMutexName).AddArgument($readyEvent).AddArgument($nodeCmd).AddArgument($reconcilerScript).AddArgument($fixtureAppDir).AddArgument($fixtureBackupDir).AddArgument($fixtureStateDir).AddArgument($fixtureEvidenceDir)
+    $holderAsync = $holderPs.BeginInvoke()
+    try {
+        if (-not $readyEvent.Wait(8000)) {
             throw 'Mutex holder did not acquire the fixture mutex in time.'
         }
 
-        $applyRaw = & $pwshExe -NoProfile -NonInteractive -File $syncScript -Mode Apply -SkipShortcutHeal -SkipRegistrationHeal `
-            -AppDir $fixtureAppDir -BackupDir $fixtureBackupDir -StateDir $fixtureStateDir -EvidenceRoot $fixtureEvidenceDir -MutexName $fixtureMutexName
-        if ($LASTEXITCODE -ne 0) {
-            throw "Concurrent -Mode Apply failed ($LASTEXITCODE)."
+        $global:LASTEXITCODE = 0
+        $shortWaitRaw = & $syncScript -Mode Apply -SkipShortcutHeal -SkipRegistrationHeal `
+            -AppDir $fixtureAppDir -BackupDir $fixtureBackupDir -StateDir $fixtureStateDir -EvidenceRoot $fixtureEvidenceDir `
+            -MutexName $fixtureMutexName -MutexWaitTimeoutMsForTest 20
+        $shortWaitJson = ($shortWaitRaw | Out-String) | ConvertFrom-Json
+        if ($shortWaitJson.PSObject.Properties['status']?.Value -cne 'skipped-busy') {
+            throw "Expected 20ms wait during active hold to return skipped-busy, got $($shortWaitJson | ConvertTo-Json -Compress)."
+        }
+
+        $global:LASTEXITCODE = 0
+        $applyRaw = & $syncScript -Mode Apply -SkipShortcutHeal -SkipRegistrationHeal `
+            -AppDir $fixtureAppDir -BackupDir $fixtureBackupDir -StateDir $fixtureStateDir -EvidenceRoot $fixtureEvidenceDir `
+            -MutexName $fixtureMutexName -MutexWaitTimeoutMsForTest 10000
+        $applyExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        if ($applyExit -ne 0) {
+            throw "Concurrent -Mode Apply failed ($applyExit)."
         }
         $applyJson = ($applyRaw | Out-String) | ConvertFrom-Json
         $asarShaAtLauncherResume = (Get-FileHash -LiteralPath $fixtureAsar -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -348,15 +375,17 @@ try {
         if ($applyJson.reconcile.status -cne 'up-to-date') {
             throw "Expected waiting -Mode Apply to observe up-to-date after PostQuit release, got $($applyJson.reconcile.status)."
         }
-        $holderOut = $holderProc.StandardOutput.ReadToEnd()
-        $holderErr = $holderProc.StandardError.ReadToEnd()
-        [void]$holderProc.WaitForExit(10000)
-        if ($holderProc.ExitCode -ne 0) {
-            throw "Mutex holder exited $($holderProc.ExitCode): $holderErr $holderOut"
+        if (-not $holderAsync.AsyncWaitHandle.WaitOne(10000)) {
+            throw 'Mutex holder runspace did not complete in time.'
+        }
+        [void]$holderPs.EndInvoke($holderAsync)
+        if ($holderPs.HadErrors) {
+            $holderErrs = ($holderPs.Streams.Error | ForEach-Object { $_.ToString() }) -join '; '
+            throw "Mutex holder reported errors: $holderErrs"
         }
     } finally {
-        if (-not $holderProc.HasExited) { try { $holderProc.Kill() } catch {} }
-        $holderProc.Dispose()
+        try { $holderPs.Dispose() } catch {}
+        try { $readyEvent.Dispose() } catch {}
     }
 
     # Verify PostQuit duplicate-relaunch suppression when LaunchAntigravity (or Antigravity) is already waiting/running.
@@ -438,12 +467,11 @@ try {
         throw 'Get-ShortcutAudit -Heal was not idempotent on aligned shortcuts.'
     }
 
-    # Verify governed Deploy-AntigravityAddons.ps1 default Check path (zero seam overrides) and isolated Check/Apply/Check cycle.
+    # Verify governed Deploy-AntigravityAddons.ps1 default Check path (zero seam overrides) and isolated Check/Apply/Check cycle in-process.
     $deployScript = Join-Path $PSScriptRoot 'Deploy-AntigravityAddons.ps1'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $defaultDeployRaw = & $pwshExe -NoProfile -NonInteractive -File $deployScript -Mode Check
-    $defaultDeployExit = $LASTEXITCODE
-    $PSNativeCommandUseErrorActionPreference = $true
+    $global:LASTEXITCODE = 0
+    $defaultDeployRaw = & $deployScript -Mode Check
+    $defaultDeployExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
     $defaultDeployJson = ($defaultDeployRaw | Out-String) | ConvertFrom-Json
     if ($defaultDeployJson.mode -cne 'Check' -or $defaultDeployJson.status -notin @('matched', 'drift', 'target-root-absent')) {
         throw "Unexpected default Deploy-AntigravityAddons Check status: $($defaultDeployJson.status) (exit=$defaultDeployExit)."
@@ -455,28 +483,31 @@ try {
     foreach ($d in @($deployToolsTarget, $deployLauncherTarget, $deployEvidenceRoot)) {
         [void][IO.Directory]::CreateDirectory($d)
     }
-    $PSNativeCommandUseErrorActionPreference = $false
-    $preCheckRaw = & $pwshExe -NoProfile -NonInteractive -File $deployScript -Mode Check `
+    $global:LASTEXITCODE = 0
+    $preCheckRaw = & $deployScript -Mode Check `
         -ToolsTargetRoot $deployToolsTarget -LauncherTargetRoot $deployLauncherTarget -EvidenceRoot $deployEvidenceRoot
-    $preCheckExit = $LASTEXITCODE
-    $PSNativeCommandUseErrorActionPreference = $true
+    $preCheckExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
     $preCheckJson = ($preCheckRaw | Out-String) | ConvertFrom-Json
     if ($preCheckExit -ne 1 -or $preCheckJson.status -cne 'drift') {
         throw "Expected initial empty target Check to report drift (exit=1), got exit=$preCheckExit status=$($preCheckJson.status)."
     }
 
-    $applyDeployRaw = & $pwshExe -NoProfile -NonInteractive -File $deployScript -Mode Apply `
+    $global:LASTEXITCODE = 0
+    $applyDeployRaw = & $deployScript -Mode Apply `
         -ToolsTargetRoot $deployToolsTarget -LauncherTargetRoot $deployLauncherTarget -EvidenceRoot $deployEvidenceRoot
-    if ($LASTEXITCODE -ne 0) { throw "Isolated Deploy-AntigravityAddons Apply failed ($LASTEXITCODE)." }
+    $applyDeployExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    if ($applyDeployExit -ne 0) { throw "Isolated Deploy-AntigravityAddons Apply failed ($applyDeployExit)." }
     $applyDeployJson = ($applyDeployRaw | Out-String) | ConvertFrom-Json
     if ($applyDeployJson.status -cne 'deployed' -or $applyDeployJson.writtenFiles -lt 8 -or
         -not (Test-Path -LiteralPath (Join-Path $deployLauncherTarget 'LaunchAntigravity.exe') -PathType Leaf)) {
         throw 'Isolated Deploy-AntigravityAddons Apply did not materialize all targets and LaunchAntigravity.exe.'
     }
 
-    $postCheckRaw = & $pwshExe -NoProfile -NonInteractive -File $deployScript -Mode Check `
+    $global:LASTEXITCODE = 0
+    $postCheckRaw = & $deployScript -Mode Check `
         -ToolsTargetRoot $deployToolsTarget -LauncherTargetRoot $deployLauncherTarget -EvidenceRoot $deployEvidenceRoot
-    if ($LASTEXITCODE -ne 0) { throw "Post-Apply Check failed ($LASTEXITCODE)." }
+    $postCheckExit = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    if ($postCheckExit -ne 0) { throw "Post-Apply Check failed ($postCheckExit)." }
     $postCheckJson = ($postCheckRaw | Out-String) | ConvertFrom-Json
     if ($postCheckJson.status -cne 'matched' -or $postCheckJson.changedFiles -ne 0) {
         throw "Expected post-Apply Check to report matched with 0 changedFiles, got $($postCheckJson.status) ($($postCheckJson.changedFiles))."

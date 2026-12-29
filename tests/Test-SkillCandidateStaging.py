@@ -38,27 +38,102 @@ class SkillCandidateStagingTests(unittest.TestCase):
         ], input=input, check=True, capture_output=True, timeout=30).stdout
 
     @classmethod
+    def _write_at(cls, root, path, raw):
+        file = root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(raw)
+
+    @classmethod
+    def _read_head_oid(cls, repo):
+        head_file = repo / '.git' / 'HEAD'
+        if head_file.is_file():
+            head = head_file.read_text(encoding='ascii').strip()
+            if head.startswith('ref: '):
+                ref_file = repo / '.git' / head[5:].strip()
+                if ref_file.is_file():
+                    oid = ref_file.read_text(encoding='ascii').strip()
+                    if len(oid) in (40, 64):
+                        return oid
+            elif len(head) in (40, 64):
+                return head
+        return cls._git_at(repo, 'rev-parse', 'HEAD').decode('ascii').strip()
+
+    @classmethod
+    def _commit_at(cls, repo):
+        cls._git_at(repo, 'add', '--all')
+        cls._git_at(repo, 'commit', '--quiet', '-m', 'Fixture')
+        return cls._read_head_oid(repo)
+
+    @classmethod
     def setUpClass(cls):
         super().setUpClass()
         EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
         cls._template_temp = tempfile.TemporaryDirectory(dir=EVIDENCE_ROOT, prefix='skill-staging-template-')
-        template_root = Path(cls._template_temp.name)
-        cls._empty_repo_template = template_root / 'empty-repo'
+        cls._template_root = Path(cls._template_temp.name)
+        cls._empty_repo_template = cls._template_root / 'empty-repo'
         cls._empty_repo_template.mkdir()
         cls._git_at(cls._empty_repo_template, 'init', '--quiet')
 
-        cls._simple_repo_template = template_root / 'simple-repo'
+        cls._simple_repo_template = cls._template_root / 'simple-repo'
         shutil.copytree(cls._empty_repo_template, cls._simple_repo_template)
-        skill_file = cls._simple_repo_template / 'pack' / '中文 skill' / 'SKILL.md'
-        skill_file.parent.mkdir(parents=True, exist_ok=True)
-        skill_file.write_bytes(BASE_SKILL)
-        cls._git_at(cls._simple_repo_template, 'add', '--all')
-        cls._git_at(cls._simple_repo_template, 'commit', '--quiet', '-m', 'Fixture')
-        cls._simple_old = cls._git_at(cls._simple_repo_template, 'rev-parse', 'HEAD').decode('ascii').strip()
-        skill_file.write_bytes(BASE_SKILL.replace(b'upstream: old', b'upstream: new'))
-        cls._git_at(cls._simple_repo_template, 'add', '--all')
-        cls._git_at(cls._simple_repo_template, 'commit', '--quiet', '-m', 'Fixture')
-        cls._simple_new = cls._git_at(cls._simple_repo_template, 'rev-parse', 'HEAD').decode('ascii').strip()
+        cls._write_at(cls._simple_repo_template, 'pack/中文 skill/SKILL.md', BASE_SKILL)
+        cls._simple_old = cls._commit_at(cls._simple_repo_template)
+        cls._write_at(cls._simple_repo_template, 'pack/中文 skill/SKILL.md', BASE_SKILL.replace(b'upstream: old', b'upstream: new'))
+        cls._simple_new = cls._commit_at(cls._simple_repo_template)
+
+        cls._bro_template = None
+        cls._vibe_template = None
+        cls._mapped_templates = {}
+
+    @classmethod
+    def _get_bro_template(cls):
+        if cls._bro_template is None:
+            repo = cls._template_root / 'bro-repo'
+            shutil.copytree(cls._empty_repo_template, repo)
+            original = b'---\nname: bro\ndescription: "Explain"\nlicense: MIT\n---\n\nPrevious only.\n'
+            incoming = original.replace(b'Explain', b'Explain text').replace(b'Previous only.', b'Also pasted text.')
+            cls._write_at(repo, 'SKILL.md', original)
+            cls._write_at(repo, 'README.md', b'Old docs')
+            cls._write_at(repo, 'install.sh', b'Old installer')
+            old = cls._commit_at(repo)
+            cls._write_at(repo, 'SKILL.md', incoming)
+            cls._write_at(repo, 'README.md', b'New docs')
+            cls._write_at(repo, 'install.sh', b'New installer')
+            new = cls._commit_at(repo)
+            cls._bro_template = (repo, old, new, original, incoming)
+        return cls._bro_template
+
+    @classmethod
+    def _get_mapped_template(cls, owner, sibling):
+        key = (owner, sibling)
+        if key not in cls._mapped_templates:
+            repo = cls._template_root / f'mapped-{len(cls._mapped_templates)}'
+            shutil.copytree(cls._empty_repo_template, repo)
+            header = f'---\nname: {sibling}\nlicense: MIT\n---\n\n'.encode()
+            cls._write_at(repo, f'skills/{owner}/SKILL.md', b'# Owner\n')
+            cls._write_at(repo, f'skills/{sibling}/SKILL.md', header + BASE_SKILL)
+            cls._write_at(repo, f'skills/{sibling}/LICENSE', b'unchanged license\n')
+            old = cls._commit_at(repo)
+            cls._mapped_templates[key] = (repo, old, header)
+        return cls._mapped_templates[key]
+
+    @classmethod
+    def _get_vibe_template(cls):
+        if cls._vibe_template is None:
+            repo = cls._template_root / 'vibe-repo'
+            shutil.copytree(cls._empty_repo_template, repo)
+            upstream = repo / 'plugins/qima/skills/vibe-idea'
+            cls._write_at(upstream, 'SKILL.md', BASE_SKILL)
+            cls._write_at(upstream, 'references/idea.md', b'Idea checklist\n')
+            for slug in ('interaction', 'architecture', 'design', 'prototype', 'implement'):
+                name = f'vibe-{slug}'
+                source = f'plugins/qima/skills/{name}'
+                header = f'---\nname: {name}\ndescription: >-\n  Stage text\n  continues\n---\n\n'.encode()
+                cls._write_at(repo / source, 'SKILL.md', header + BASE_SKILL.replace(b'# Sample', b'# ' + name.encode()))
+                cls._write_at(repo / source, 'references/nested/note.md', b'Run /vibe-design\n')
+            old = cls._commit_at(repo)
+            cls._vibe_template = (repo, old)
+        return cls._vibe_template
 
     @classmethod
     def tearDownClass(cls):
@@ -75,17 +150,34 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.active = self.root / 'active'
         self.active.mkdir()
         self.repo = self.root / 'local upstream'
-        shutil.copytree(self._empty_repo_template, self.repo)
+        self._repo_materialized = False
+        self._repo_seq = 0
         self.upstream = self.repo / 'pack' / '中文 skill'
         self.old_path = 'pack/中文 skill'
         self.local = self.active / 'sample'
 
+    def _use_repo_template(self, template_dir):
+        if self._repo_materialized or self.repo.exists():
+            self._repo_seq += 1
+            self.repo = self.root / f'local upstream-{self._repo_seq}'
+        shutil.copytree(template_dir, self.repo)
+        self._repo_materialized = True
+
+    def _ensure_repo(self):
+        if not self._repo_materialized:
+            self._use_repo_template(self._empty_repo_template)
+
     def put(self, root, path, raw):
+        root_norm = str(root).removeprefix('\\\\?\\')
+        repo_norm = str(self.repo)
+        if not self._repo_materialized and (root_norm == repo_norm or root_norm.startswith(repo_norm + os.sep)):
+            self._ensure_repo()
         file = root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(raw)
 
     def git(self, *args, input=None):
+        self._ensure_repo()
         return subprocess.run([
             'git', '-C', str(self.repo), '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false',
             '-c', 'core.hooksPath=NUL', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
@@ -95,9 +187,10 @@ class SkillCandidateStagingTests(unittest.TestCase):
     def commit(self):
         self.git('add', '--all')
         self.git('commit', '--quiet', '-m', 'Fixture')
-        return self.git('rev-parse', 'HEAD').decode('ascii').strip()
+        return self._read_head_oid(self.repo)
 
     def config(self, old, new, *, name='sample', mode='update', **fields):
+        self._ensure_repo()
         value = dict(run_directory=str(self.run), repository=str(self.repo), active_root=str(self.active),
                      name=name, mode=mode, upstream_path=self.old_path, old_commit=old, new_commit=new)
         value.update(fields)
@@ -128,8 +221,7 @@ class SkillCandidateStagingTests(unittest.TestCase):
         return types.SimpleNamespace(returncode=code, stdout=raw_buf.getvalue(), stderr=err_buf.getvalue().encode('utf-8'))
 
     def simple_update(self):
-        shutil.rmtree(self.repo)
-        shutil.copytree(self._simple_repo_template, self.repo)
+        self._use_repo_template(self._simple_repo_template)
         self.put(self.local, 'SKILL.md', BASE_SKILL)
         self.put(self.local, 'SOURCE.md', SOURCE)
         return self._simple_old, self._simple_new
@@ -164,18 +256,12 @@ class SkillCandidateStagingTests(unittest.TestCase):
             f"{oid}\t\t'{oid}' of {url}\n" for oid in (old, new)).encode())
 
     def bro_update(self):
+        repo_tpl, old, new, original, incoming = self._get_bro_template()
+        self._use_repo_template(repo_tpl)
         self.local = self.active / 'bro'
         self.old_path = 'SKILL.md'
-        self.original = b'---\nname: bro\ndescription: "Explain"\nlicense: MIT\n---\n\nPrevious only.\n'
-        self.incoming = self.original.replace(b'Explain', b'Explain text').replace(b'Previous only.', b'Also pasted text.')
-        self.put(self.repo, 'SKILL.md', self.original)
-        self.put(self.repo, 'README.md', b'Old docs')
-        self.put(self.repo, 'install.sh', b'Old installer')
-        old = self.commit()
-        self.put(self.repo, 'SKILL.md', self.incoming)
-        self.put(self.repo, 'README.md', b'New docs')
-        self.put(self.repo, 'install.sh', b'New installer')
-        new = self.commit()
+        self.original = original
+        self.incoming = incoming
         self.put(self.local, 'SKILL.md', self.original.replace(b'Explain', '重述'.encode()).replace(b'\n', b'\r\n'))
         self.bind_source('bro', 'luchasarie/bro-skill', old, new, ['SKILL.md'])
         return old, new
@@ -269,6 +355,8 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.ready(self.config(old, new))
 
     def mapped_owner(self, owner='gsap-core', sibling='gsap-react', target='references/react.md'):
+        repo_tpl, old, header = self._get_mapped_template(owner, sibling)
+        self._use_repo_template(repo_tpl)
         self.local = self.active / owner
         self.old_path = f'skills/{owner}'
         self.upstream = self.repo / self.old_path
@@ -276,15 +364,12 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.target = target
         self.mapping = dict(schema_version=1, owner=owner, entries=[
             dict(name=sibling, upstream_path=f'skills/{sibling}', target=target)])
-        self.header = f'---\nname: {sibling}\nlicense: MIT\n---\n\n'.encode()
-        self.put(self.upstream, 'SKILL.md', b'# Owner\n')
-        self.put(self.sibling, 'SKILL.md', self.header + BASE_SKILL)
-        self.put(self.sibling, 'LICENSE', b'unchanged license\n')
+        self.header = header
         self.put(self.local, 'SKILL.md', b'# Owner\n')
         self.put(self.local, 'SOURCE.md', SOURCE)
         self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
         self.put(self.local, target, BASE_SKILL.replace(b'local: old', b'[Local link](../SKILL.md)'))
-        return self.commit()
+        return old
 
     def test_pstack_principle_only_layout_remains_usable_before_migration(self):
         old = self.mapped_owner('poteto-mode', 'principle-example', 'references/principles/example.md')
@@ -504,14 +589,14 @@ class SkillCandidateStagingTests(unittest.TestCase):
                 self.ready(cfg, 'verified', 'verify')
 
     def vibe_owner(self):
+        repo_tpl, old = self._get_vibe_template()
+        self._use_repo_template(repo_tpl)
         self.local = self.active / 'vibe-idea'
         self.old_path = 'plugins/qima/skills/vibe-idea'
         self.upstream = self.repo / self.old_path
-        self.put(self.upstream, 'SKILL.md', BASE_SKILL)
         self.put(self.local, 'SKILL.md', b'---\nname: vibe-idea\ndisable-model-invocation: true\n---\nRouter\n' + BASE_SKILL)
         self.put(self.local, 'SOURCE.md', SOURCE)
-        for root in (self.upstream, self.local):
-            self.put(root, 'references/idea.md', b'Idea checklist\n')
+        self.put(self.local, 'references/idea.md', b'Idea checklist\n')
         self.mapping = dict(schema_version=1, owner='vibe-idea', entries=[])
         for slug in ('interaction', 'architecture', 'design', 'prototype', 'implement'):
             name = f'vibe-{slug}'
@@ -519,13 +604,10 @@ class SkillCandidateStagingTests(unittest.TestCase):
             stage = f'stages/{slug}'
             target = f'{stage}/guide.md'
             self.mapping['entries'].append(dict(name=name, upstream_path=source, target=target))
-            header = f'---\nname: {name}\ndescription: >-\n  Stage text\n  continues\n---\n\n'.encode()
-            self.put(self.repo / source, 'SKILL.md', header + BASE_SKILL.replace(b'# Sample', b'# ' + name.encode()))
             self.put(self.local, target, BASE_SKILL.replace(b'# Sample', b'# Local heading'))
-            self.put(self.repo / source, 'references/nested/note.md', b'Run /vibe-design\n')
             self.put(self.local / stage, 'references/nested/note.md', b'See [Design](../../../design/guide.md)\n')
         self.put(self.local, 'reference-map.json', json.dumps(self.mapping).encode())
-        return self.commit()
+        return old
 
     def test_vibe_preserves_router_and_reference_links_when_one_stage_changes(self):
         old = self.vibe_owner()
@@ -898,8 +980,11 @@ class SkillCandidateStagingTests(unittest.TestCase):
         other.mkdir()
 
         def junction(path):
-            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(path), str(other)],
-                           check=True, capture_output=True, timeout=15)
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(other), str(path))
+            else:
+                path.symlink_to(other, target_is_directory=True)
 
         active_link = self.local / 'resources'
         junction(active_link)

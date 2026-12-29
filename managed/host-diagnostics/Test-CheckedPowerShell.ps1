@@ -68,7 +68,7 @@ function Invoke-PublicCliSubprocess {
 
 function Invoke-PublicCli {
     param([string[]]$CliArguments, [scriptblock]$AfterExit)
-    if ($AfterExit -or -not ($CliArguments -contains '-CheckOnly')) {
+    if ($AfterExit) {
         return Invoke-PublicCliSubprocess -CliArguments $CliArguments -AfterExit $AfterExit
     }
     $splat = @{}
@@ -163,7 +163,7 @@ $argumentScript = Join-Path $fixture "CheckedPowerShell-合法 ' space.ps1"
 '@, $utf8)
 Assert-Case 'script arguments preserve spaces commas Unicode dollars quotes and empty strings' {
     $expected = @('has space', 'a,b,c', '中文 🧪', '$literal', 'x"y', 'semi;colon', '')
-    $result = Invoke-PublicCli (@('-ScriptPath', $argumentScript) + $expected)
+    $result = Invoke-PublicCliSubprocess (@('-ScriptPath', $argumentScript) + $expected)
     if ($result.exitCode -ne 0) { throw "Expected execution exit 0; received $($result.exitCode)." }
     $received = ConvertFrom-Json -InputObject $result.stdout -ErrorAction Stop
     if ($received.arguments.Count -ne $expected.Count) { throw 'Argument count changed.' }
@@ -623,7 +623,7 @@ Assert-Case 'timeout terminates the owned child and returns 124' {
     $pidPath = Join-Path $fixture 'CheckedPowerShell-timeout.pid'
     $timeoutSource = '[IO.File]::WriteAllText(''{0}'', [string]$PID); Start-Sleep -Seconds 30' -f $pidPath.Replace("'", "''")
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $result = Invoke-PublicCli @('-CommandText', $timeoutSource, '-TimeoutSeconds', '1')
+    $result = Invoke-PublicCliSubprocess @('-CommandText', $timeoutSource, '-TimeoutSeconds', '1')
     if ($result.exitCode -ne 124 -or $result.stderr -notmatch 'timeout') { throw 'Timeout was not reported with exit 124.' }
     if ($watch.Elapsed.TotalSeconds -ge 10) { throw 'Timeout did not return within its bounded cleanup window.' }
     if (-not (Test-Path -LiteralPath $pidPath)) { throw 'Timeout fixture never entered target execution.' }
@@ -1266,7 +1266,7 @@ public class SecretTypeDoNotEcho {
 }
 "@
 '@
-    $res = Invoke-PublicCli @('-CommandText', $badAddType)
+    $res = Invoke-PublicCliSubprocess @('-CommandText', $badAddType)
     if ($res.exitCode -ne 1 -or $res.stderr -notmatch 'compilerErrors=CS0029@\d+:\d+') {
         throw "Add-Type compilation failure did not report CS0029@line:col: exit=$($res.exitCode) stderr=$($res.stderr)"
     }

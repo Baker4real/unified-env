@@ -35,7 +35,9 @@ function Get-TreeManifest([string]$Root) {
 
 $scratchBase = Join-Path $projectRoot '.scratch'
 function Get-ScratchEntryNames {
-    return @([IO.Directory]::EnumerateFileSystemEntries($scratchBase) | ForEach-Object { [IO.Path]::GetFileName($_) })
+    return @([IO.Directory]::EnumerateFileSystemEntries($scratchBase) |
+        ForEach-Object { [IO.Path]::GetFileName($_) } |
+        Where-Object { $_ -clike 'safe-tree-delete-tests-real-history-*' })
 }
 
 function Get-WorktreeChanges {

@@ -681,8 +681,16 @@ if ($null -ne $ast.EndBlock) {
         }
     }
 }
-$resolvedCmdlets = @{}
-$providerParameters = @{}
+$resolvedCmdlets = [AppDomain]::CurrentDomain.GetData('CheckedPowerShell.ResolvedCmdlets.v1')
+if ($null -eq $resolvedCmdlets) {
+    $resolvedCmdlets = [Collections.Concurrent.ConcurrentDictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    [AppDomain]::CurrentDomain.SetData('CheckedPowerShell.ResolvedCmdlets.v1', $resolvedCmdlets)
+}
+$providerParameters = [AppDomain]::CurrentDomain.GetData('CheckedPowerShell.ProviderParameters.v1')
+if ($null -eq $providerParameters) {
+    $providerParameters = [Collections.Concurrent.ConcurrentDictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    [AppDomain]::CurrentDomain.SetData('CheckedPowerShell.ProviderParameters.v1', $providerParameters)
+}
 $winEventSingleAssignVars = $null
 $hasLocalStartBoundaryAssign = $null
 function Unwrap-SimpleAst([System.Management.Automation.Language.Ast]$Node) {
@@ -1167,23 +1175,24 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             exit 2
         }
     }
-    if (-not $resolvedCmdlets.ContainsKey($name)) {
-        # Verb-Noun names are looked up in the built-in modules only, other names in the session alias table by their
-        # definition, so native commands and unknown names never start command discovery (hundreds of ms each).
-        $lookup = $name
-        if ($name -notmatch '^[A-Za-z]+-[A-Za-z0-9]+$') {
-            $alias = Get-Alias -Name ([WildcardPattern]::Escape($name)) -ErrorAction Ignore | Select-Object -First 1
-            $lookup = if ($alias) { $alias.Definition } else { '' }
-        }
-        $info = if ($lookup -match '^[A-Za-z]+-[A-Za-z0-9]+$') {
+    # Verb-Noun names are looked up in the built-in modules only, other names in the session alias table by their
+    # definition, so native commands and unknown names never start command discovery (hundreds of ms each).
+    $lookup = $name
+    if ($name -notmatch '^[A-Za-z]+-[A-Za-z0-9]+$') {
+        $alias = Get-Alias -Name ([WildcardPattern]::Escape($name)) -ErrorAction Ignore | Select-Object -First 1
+        $lookup = if ($alias) { $alias.Definition } else { '' }
+    }
+    $cmdlet = $null
+    if ($lookup -match '^[A-Za-z]+-[A-Za-z0-9]+$') {
+        if (-not $resolvedCmdlets.ContainsKey($lookup)) {
             # GetCmdlet answers from loaded modules without autoloading; Get-Command imports the one built-in module
             # that holds the name.
             $loaded = $ExecutionContext.InvokeCommand.GetCmdlet($lookup)
-            if ($loaded) { $loaded } else { Get-Command -Name $lookup -CommandType Cmdlet -Module $builtinModules -ErrorAction Ignore | Select-Object -First 1 }
+            $info = if ($loaded) { $loaded } else { Get-Command -Name $lookup -CommandType Cmdlet -Module $builtinModules -ErrorAction Ignore | Select-Object -First 1 }
+            $resolvedCmdlets[$lookup] = if ($info -is [System.Management.Automation.CmdletInfo] -and $builtinModules -contains $info.ModuleName) { $info } else { $null }
         }
-        $resolvedCmdlets[$name] = if ($info -is [System.Management.Automation.CmdletInfo] -and $builtinModules -contains $info.ModuleName) { $info } else { $null }
+        $cmdlet = $resolvedCmdlets[$lookup]
     }
-    $cmdlet = $resolvedCmdlets[$name]
     if (-not $cmdlet) { continue }
     $binding = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($command, $true)
     foreach ($parameterName in @($binding.BindingExceptions.Keys)) {

@@ -201,6 +201,12 @@ def main():
                 if json.loads(probe['stdout']).get('ok') is not True:
                     raise ValueError('script-parameter-contract-rejected')
             result = {'ok': True, 'status': 'validated-not-executed', 'phase': phase, 'spec_sha256': digest(raw)}
+            if args.receipt is not None:
+                try:
+                    writer.output_path(args.receipt)
+                    result['receipt_path_valid'] = True
+                except (OSError, ValueError):
+                    result['receipt_path_valid'] = False
             if spec.get('kind') == 'powershell':
                 result['script_sha256'] = digest(pathlib.Path(spec['script']).read_bytes())
                 if args.pwsh is not None:

@@ -15,7 +15,7 @@ $sourceLibraryPath = Join-Path $PSScriptRoot 'lib\CodexSafeTreeDelete.ps1'
 $sourceWrapperPath = Join-Path $PSScriptRoot 'Invoke-CodexSafeTreeDelete.ps1'
 $sourceHostAdapterPath = Join-Path $PSScriptRoot 'invoke-codex-safe-tree-delete-host.ps1'
 $liveWrapperPath = 'D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1'
-$workRoot = Join-Path $projectRoot ("reports\safe-tree-delete-benchmark-work-{0}" -f [guid]::NewGuid().ToString('N'))
+$workRoot = Join-Path $projectRoot (".scratch\safe-tree-delete-tests-benchmark-work-{0}" -f [guid]::NewGuid().ToString('N'))
 
 . $hostSafetyLibraryPath
 

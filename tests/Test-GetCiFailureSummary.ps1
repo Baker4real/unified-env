@@ -9,12 +9,13 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $summaryScript = Join-Path $projectRoot 'scripts\Get-CiFailureSummary.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
+$nodeExe = (Get-Command -Name node -CommandType Application | Select-Object -First 1).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
 # 子进程按 UTF-8 输出中文，捕获时按 UTF-8 解码。
 [Console]::OutputEncoding = $utf8
 $FixtureRoot = [IO.Path]::GetFullPath($FixtureRoot)
 [void][IO.Directory]::CreateDirectory($FixtureRoot)
-$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.ps1'
+$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.cjs'
 $statePath = Join-Path $FixtureRoot 'state.json'
 $logPath = Join-Path $FixtureRoot 'log-failed.txt'
 $runUrl = 'https://github.com/fixture/repo/actions/runs/9001'
@@ -24,27 +25,35 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 [IO.File]::WriteAllText($fakeGhPath, @'
-$ErrorActionPreference = 'Stop'
-# 替身 gh：run view 9001 --json … 输出 runJson，run view 9001 --log-failed 输出 logPath 的内容。
-$utf8 = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = $utf8
-$state = [IO.File]::ReadAllText($env:FAKE_GH_CI_STATE, $utf8) | ConvertFrom-Json -AsHashtable
-$route = 'unsupported'
-if ($args.Count -ge 4 -and [string]$args[0] -ceq 'run' -and [string]$args[1] -ceq 'view' -and [string]$args[2] -ceq '9001') {
-    if ([string]$args[3] -ceq '--json') { $route = 'jobs' } elseif ([string]$args[3] -ceq '--log-failed') { $route = 'log' }
+'use strict';
+const fs = require('node:fs');
+// 替身 gh：run view 9001 --json … 输出 runJson，run view 9001 --log-failed 输出 logPath 的内容。
+const statePath = process.env.FAKE_GH_CI_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const args = process.argv.slice(2);
+let route = 'unsupported';
+if (args.length >= 4 && args[0] === 'run' && args[1] === 'view' && args[2] === '9001') {
+  if (args[3] === '--json') route = 'jobs';
+  else if (args[3] === '--log-failed') route = 'log';
 }
-$state['calls'] = @($state['calls']) + @($route)
-$failing = $state['failuresLeft'] -gt 0
-if ($failing) { $state['failuresLeft'] = $state['failuresLeft'] - 1 }
-[IO.File]::WriteAllText($env:FAKE_GH_CI_STATE, ($state | ConvertTo-Json -Depth 4), $utf8)
-if ($failing) {
-    [Console]::Error.WriteLine('Get "https://api.github.com/repos/fixture/repo/actions/runs/9001": EOF')
-    exit 1
+state.calls.push(route);
+const failing = state.failuresLeft > 0;
+if (failing) state.failuresLeft -= 1;
+fs.writeFileSync(statePath, JSON.stringify(state), 'utf8');
+if (failing) {
+  fs.writeSync(2, 'Get "https://api.github.com/repos/fixture/repo/actions/runs/9001": EOF\n');
+  process.exit(1);
 }
-if ($route -ceq 'jobs') { [Console]::Out.WriteLine($state['runJson']) }
-elseif ($route -ceq 'log') { [Console]::Out.Write([IO.File]::ReadAllText($state['logPath'], $utf8)) }
-else { [Console]::Error.WriteLine('fake gh: unsupported call'); exit 2 }
-exit 0
+if (route === 'jobs') {
+  fs.writeSync(1, state.runJson + '\n');
+  process.exit(0);
+}
+if (route === 'log') {
+  fs.writeSync(1, fs.readFileSync(state.logPath));
+  process.exit(0);
+}
+fs.writeSync(2, 'fake gh: unsupported call\n');
+process.exit(2);
 '@, $utf8)
 
 function New-Job([string]$Name, [string]$Conclusion, [object[]]$Steps) {
@@ -72,7 +81,32 @@ function Get-FakeCall {
 
 function Get-Quoted([string]$Text) { return "'" + ($Text -replace "'", "''") + "'" }
 
-function Invoke-Summary([string]$Seams) {
+function Invoke-SummaryInProcess {
+    $previous = $env:FAKE_GH_CI_STATE
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $env:FAKE_GH_CI_STATE = $statePath
+    try {
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $output = @(& $summaryScript -RunId 9001 -GhCommandForTest @($nodeExe, $fakeGhPath) -NoRetryDelayForTest 2>&1)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $consoleErr = $errWriter.ToString().Trim()
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $env:FAKE_GH_CI_STATE = $previous
+    }
+    $errParts = @($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+    if ($consoleErr) { $errParts += $consoleErr }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = @($output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+        stderr = ($errParts -join ' ')
+    }
+}
+
+function Invoke-SummaryProcess([string]$Seams) {
     $command = '& {0} -RunId 9001 {1}' -f (Get-Quoted $summaryScript), $Seams
     $previous = $env:FAKE_GH_CI_STATE
     $env:FAKE_GH_CI_STATE = $statePath
@@ -144,40 +178,39 @@ $expected = @(
     'AssertionError [ERR_ASSERTION]: gamma must equal 2'
     '##[error]Process completed with exit code 1.'
 )
-$fakeSeam = '-GhCommandForTest @({0}) -NoRetryDelayForTest' -f ((@($pwsh, '-NoProfile', '-NonInteractive', '-File', $fakeGhPath) | ForEach-Object { Get-Quoted $_ }) -join ', ')
 Assert-True (Test-Path -LiteralPath $summaryScript -PathType Leaf) "缺少 $summaryScript"
 
 # 失败的 run：每个失败 job 只留失败测试的 Running 行、报错行和失败标记；去掉颜色、时间戳和无关输出，超长行截断。
 # 第一次读取报 EOF，重试后照常输出。
 Set-FakeState $failingRun -FailuresLeft 1
-$result = Invoke-Summary $fakeSeam
+$result = Invoke-SummaryInProcess
 Assert-True ($result.exitCode -eq 0) ('失败 run 的摘要应退出 0，实际 {0}：{1}' -f $result.exitCode, $result.stderr)
 Assert-True (($result.stdout -join "`n") -ceq ($expected -join "`n")) ("摘要不符合预期：`n" + ($result.stdout -join "`n"))
 Assert-True ((@(Get-FakeCall) -join ',') -ceq 'jobs,jobs,log') ('调用顺序应是 jobs（EOF）、jobs、log：{0}' -f (@(Get-FakeCall) -join ','))
 
 # 全部通过的 run：只说没有失败的 job，不读日志。
 Set-FakeState (Get-RunJson 'success' @((New-Job 'lint' 'success' @((New-Step 1 'Run lint' 'success')))))
-$result = Invoke-Summary $fakeSeam
+$result = Invoke-SummaryInProcess
 Assert-True ($result.exitCode -eq 0 -and ($result.stdout -join "`n") -ceq ("run 9001 CI: fix: demo [completed/success] $runUrl`nno failed jobs")) ("通过的 run 应只报没有失败：`n" + ($result.stdout -join "`n"))
 Assert-True ((@(Get-FakeCall) -join ',') -ceq 'jobs') '通过的 run 不应读日志'
 
 # gh 一直失败：不输出摘要，stderr 说明失败次数，退出 1。
 Set-FakeState $failingRun -FailuresLeft 4
-$result = Invoke-Summary $fakeSeam
+$result = Invoke-SummaryInProcess
 Assert-True ($result.exitCode -eq 1 -and $result.stdout.Count -eq 0 -and $result.stderr -match 'failed after 4 attempts') ('gh 一直失败时应退出 1 并说明：{0} {1}' -f $result.exitCode, $result.stderr)
 
 # 生产路径：两个 seam 都不传，按 PATH 解析 gh。PATH 最前面放一个转发到替身的 gh.cmd，并先确认解析到它，免得真 gh 发出请求。
 $pathGhRoot = Join-Path $FixtureRoot 'path-gh'
 [void][IO.Directory]::CreateDirectory($pathGhRoot)
 $pathGhCmd = Join-Path $pathGhRoot 'gh.cmd'
-[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" -NoProfile -NonInteractive -File `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $pwsh, $fakeGhPath), $utf8)
+[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $nodeExe, $fakeGhPath), $utf8)
 Set-FakeState $failingRun
 $previousPath = $env:PATH
 $env:PATH = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
 try {
     $resolvedGh = Get-Command -Name gh | Select-Object -First 1
     Assert-True ($resolvedGh.Source -eq $pathGhCmd) ('gh 应解析到替身 {0}，实际是 {1}' -f $pathGhCmd, $resolvedGh.Source)
-    $result = Invoke-Summary ''
+    $result = Invoke-SummaryProcess ''
 } finally {
     $env:PATH = $previousPath
 }

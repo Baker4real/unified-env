@@ -50,34 +50,62 @@ try {
     if ($resolved.Source -ne $fakeTailscale) { throw "tailscale resolved to $($resolved.Source) instead of the fixture" }
 } finally { $env:PATH = $previousPath }
 
-function Invoke-StudyLinkEntry([string]$Mode, [int]$StepExitCode) {
+function Invoke-StudyLinkEntry([string]$Mode, [int]$StepExitCode, [switch]$Subprocess) {
     $stepMarker = Join-Path $fixture 'step-called.txt'
     if (Test-Path -LiteralPath $stepMarker) { [IO.File]::WriteAllText($stepMarker, '') }
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', (Join-Path $fixture 'Test-StudyLink.ps1'), '-EvidenceRoot', (Join-Path $evidence 'runs'))) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $psi.Environment['PATH'] = $searchPath
-    $psi.Environment['FAKE_TAILSCALE_MODE'] = $Mode
-    $psi.Environment['FAKE_STEP_EXIT_CODE'] = [string]$StepExitCode
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Study link entry timed out' }
-    $text = $stdout.GetAwaiter().GetResult()
-    $stepCalled = (Test-Path -LiteralPath $stepMarker) -and [IO.File]::ReadAllText($stepMarker) -eq 'study'
-    return [pscustomobject]@{ exitCode = $process.ExitCode; report = ($text | ConvertFrom-Json); stderr = $stderr.GetAwaiter().GetResult(); stepCalled = $stepCalled }
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', (Join-Path $fixture 'Test-StudyLink.ps1'), '-EvidenceRoot', (Join-Path $evidence 'runs'))) { $psi.ArgumentList.Add($argument) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $psi.Environment['PATH'] = $searchPath
+        $psi.Environment['FAKE_TAILSCALE_MODE'] = $Mode
+        $psi.Environment['FAKE_STEP_EXIT_CODE'] = [string]$StepExitCode
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Study link entry timed out' }
+        $text = $stdout.GetAwaiter().GetResult()
+        $stepCalled = (Test-Path -LiteralPath $stepMarker) -and [IO.File]::ReadAllText($stepMarker) -eq 'study'
+        return [pscustomobject]@{ exitCode = $process.ExitCode; report = ($text | ConvertFrom-Json); stderr = $stderr.GetAwaiter().GetResult(); stepCalled = $stepCalled }
+    }
+    $savedPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+    $savedMode = [Environment]::GetEnvironmentVariable('FAKE_TAILSCALE_MODE', 'Process')
+    $savedStepExit = [Environment]::GetEnvironmentVariable('FAKE_STEP_EXIT_CODE', 'Process')
+    $global:LASTEXITCODE = 0
+    try {
+        [Environment]::SetEnvironmentVariable('PATH', $searchPath, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_TAILSCALE_MODE', $Mode, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_STEP_EXIT_CODE', [string]$StepExitCode, 'Process')
+        $raw = @(& (Join-Path $fixture 'Test-StudyLink.ps1') -EvidenceRoot (Join-Path $evidence 'runs') 2>&1)
+        $exitCode = [int]$global:LASTEXITCODE
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        $text = $outLines -join "`r`n"
+        $stepCalled = (Test-Path -LiteralPath $stepMarker) -and [IO.File]::ReadAllText($stepMarker) -eq 'study'
+        return [pscustomobject]@{ exitCode = $exitCode; report = ($text | ConvertFrom-Json); stderr = ($errLines -join "`r`n"); stepCalled = $stepCalled }
+    } finally {
+        [Environment]::SetEnvironmentVariable('PATH', $savedPath, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_TAILSCALE_MODE', $savedMode, 'Process')
+        [Environment]::SetEnvironmentVariable('FAKE_STEP_EXIT_CODE', $savedStepExit, 'Process')
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
 }
 
 $entryOffline = Invoke-StudyLinkEntry 'offline' 0
 if ($entryOffline.exitCode -ne 1 -or $entryOffline.report.status -ne 'offline' -or $entryOffline.stepCalled) { throw "Entry did not stop after a failed ping: $($entryOffline.stderr)" }
 $pingArguments = [IO.File]::ReadAllText((Join-Path $pathRoot 'tailscale-args.txt')).Trim()
 if ($pingArguments -ne 'ping --c 1 --timeout 3s zi-xi-shi') { throw "Entry pinged with unexpected arguments: $pingArguments" }
-$entryRelay = Invoke-StudyLinkEntry 'relay' 0
+$entryRelay = Invoke-StudyLinkEntry 'relay' 0 -Subprocess
 if ($entryRelay.exitCode -ne 0 -or $entryRelay.report.status -ne 'online' -or -not $entryRelay.report.success -or $entryRelay.report.connectionType -ne 'relay' -or $entryRelay.report.transportExitCode -ne 1 -or $entryRelay.report.directEstablished -or -not $entryRelay.stepCalled) { throw "Entry did not report a relay link as online: $($entryRelay.stderr)" }
 $entryDirect = Invoke-StudyLinkEntry 'direct' 1
 if ($entryDirect.exitCode -ne 1 -or $entryDirect.report.status -ne 'ssh-failed' -or -not $entryDirect.report.success -or $entryDirect.report.connectionType -ne 'direct' -or $entryDirect.report.transportExitCode -ne 0 -or -not $entryDirect.report.directEstablished) { throw "Entry hid an SSH failure: $($entryDirect.stderr)" }

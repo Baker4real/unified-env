@@ -17,29 +17,68 @@ function Assert([bool]$Condition, [string]$Reason) { if (-not $Condition) { thro
 function Write-Fixture([string]$Path, [object]$Value) {
     [IO.File]::WriteAllText($Path,($Value | ConvertTo-Json -Depth 10 -Compress),$utf8)
 }
-function Invoke-Vcpkg([string[]]$Arguments, [hashtable]$Environment = @{}) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8; $psi.StandardErrorEncoding = $utf8
-    foreach ($argument in @('-NoProfile','-NonInteractive','-File',$entry) + $Arguments) { $psi.ArgumentList.Add($argument) }
-    foreach ($key in $Environment.Keys) { $psi.Environment[$key] = $Environment[$key] }
-    $child = [Diagnostics.Process]::Start($psi)
-    try {
-        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-        $stderrTask = $child.StandardError.ReadToEndAsync()
-        if (-not $child.WaitForExit(60000)) {
-            $child.Kill($true)
-            [void]$child.WaitForExit(5000)
-            throw 'vcpkg-health-timeout'
+function Invoke-Vcpkg([string[]]$Arguments, [hashtable]$Environment = @{}, [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8; $psi.StandardErrorEncoding = $utf8
+        foreach ($argument in @('-NoProfile','-NonInteractive','-File',$entry) + $Arguments) { $psi.ArgumentList.Add($argument) }
+        foreach ($key in $Environment.Keys) { $psi.Environment[$key] = $Environment[$key] }
+        $child = [Diagnostics.Process]::Start($psi)
+        try {
+            $stdoutTask = $child.StandardOutput.ReadToEndAsync()
+            $stderrTask = $child.StandardError.ReadToEndAsync()
+            if (-not $child.WaitForExit(60000)) {
+                $child.Kill($true)
+                [void]$child.WaitForExit(5000)
+                throw 'vcpkg-health-timeout'
+            }
+            return [pscustomobject]@{
+                exitCode = $child.ExitCode
+                stdout = $stdoutTask.GetAwaiter().GetResult()
+                stderr = $stderrTask.GetAwaiter().GetResult()
+            }
         }
-        [pscustomobject]@{
-            exitCode = $child.ExitCode
-            stdout = $stdoutTask.GetAwaiter().GetResult()
-            stderr = $stderrTask.GetAwaiter().GetResult()
+        finally { $child.Dispose() }
+    }
+    $splat = @{}
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $tok = $Arguments[$i]
+        if ($tok -in @('-Mode','-UniGetCliPath','-ManagerListJsonPathForTest','-ManagerLogJsonPathForTest','-PackageSearchJsonPathForTest') -and ($i + 1) -lt $Arguments.Count) {
+            $i++
+            $splat[$tok.Substring(1)] = $Arguments[$i]
+        } else {
+            return Invoke-Vcpkg -Arguments $Arguments -Environment $Environment -Subprocess
         }
     }
-    finally { $child.Dispose() }
+    $savedEnv = @{}
+    foreach ($key in $Environment.Keys) {
+        $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process')
+    }
+    $global:LASTEXITCODE = 0
+    try {
+        $raw = @(& $entry @splat 2>&1)
+        $exitCode = [int]$global:LASTEXITCODE
+        $errLines = [Collections.Generic.List[string]]::new()
+        $outLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        [pscustomobject]@{
+            exitCode = $exitCode
+            stdout = ($outLines -join "`r`n")
+            stderr = ($errLines -join "`r`n")
+        }
+    } finally {
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+        foreach ($key in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $savedEnv[$key], 'Process')
+        }
+    }
 }
 function Get-Report($Result) {
     Assert ([string]::IsNullOrWhiteSpace($Result.stderr)) ('unexpected-stderr: ' + $Result.stderr)
@@ -119,7 +158,7 @@ exit /b 17
 Check 'live-default-cli-resolution-searches-and-rechecks-executable' {
     $environment = $fakeEnvironment.Clone()
     $environment.PATH = $runRoot + [IO.Path]::PathSeparator + $env:PATH
-    $result = Invoke-Vcpkg -Arguments @('-Mode','Live') -Environment $environment
+    $result = Invoke-Vcpkg -Arguments @('-Mode','Live') -Environment $environment -Subprocess
     $report = Get-Report $result
     Assert ($result.exitCode -eq 0 -and $report.status -eq 'healthy') 'live-health-not-healthy'
     Assert ($report.mode -eq 'Live' -and $report.packageSearch.status -eq 'success') 'live-search-contract'
@@ -350,7 +389,7 @@ Check 'live-malformed-package-json-is-indeterminate' {
 Check 'live-package-ipc-failure-is-indeterminate' {
     $failingCli = Join-Path $runRoot 'uniget-fail.cmd'
     [IO.File]::WriteAllText($failingCli,"@echo off`r`nexit /b 23`r`n",[Text.Encoding]::ASCII)
-    $result = Invoke-Vcpkg @('-Mode','Live','-UniGetCliPath',$failingCli,'-ManagerListJsonPathForTest',$managerListPath,'-ManagerLogJsonPathForTest',$managerLogPath)
+    $result = Invoke-Vcpkg @('-Mode','Live','-UniGetCliPath',$failingCli,'-ManagerListJsonPathForTest',$managerListPath,'-ManagerLogJsonPathForTest',$managerLogPath) -Subprocess
     $report = Get-Report $result
     Assert ($result.exitCode -eq 3 -and $report.status -eq 'package_search_invalid') 'package-ipc-failure-contract'
 }

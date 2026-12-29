@@ -9,10 +9,12 @@ param(
     [string]$ProjectRootForTest,
     [string]$MutexNameForTest,
     [int]$StopAfterPhaseForTest = 0,
-    # #93：等锁时长测试覆盖。只在上述测试 seam 生效时可用；缺省保持生产默认
-    # （部署工具 5 分钟、安装的 gate shim 2 分钟）。
+    # #93：等锁与轮询时长测试覆盖。只在上述测试 seam 生效时可用；缺省保持生产默认
+    # （部署工具 5 分钟、安装的 gate shim 2 分钟、drain 轮询 5 秒、gate proof 4 秒）。
     [ValidateRange(0, [int]::MaxValue)][int]$GateWaitSecondsForTest = 0,
-    [ValidateRange(0, [int]::MaxValue)][int]$InstalledShimGateWaitSecondsForTest = 0
+    [ValidateRange(0, [int]::MaxValue)][int]$InstalledShimGateWaitSecondsForTest = 0,
+    [ValidateRange(0, [int]::MaxValue)][int]$DrainPollIntervalMsForTest = 0,
+    [ValidateRange(0, [int]::MaxValue)][int]$GateProofWaitMsForTest = 0
 )
 
 Set-StrictMode -Version Latest
@@ -40,10 +42,14 @@ $testSeamActive = -not [string]::IsNullOrWhiteSpace($StateRootForTest) -or
     -not [string]::IsNullOrWhiteSpace($ProjectRootForTest) -or
     -not [string]::IsNullOrWhiteSpace($MutexNameForTest)
 
-# #93：等锁覆盖只在测试 seam 生效时可用；生产调用路径（不带测试 seam）传它们直接拒绝，
+# #93：等锁与轮询覆盖只在测试 seam 生效时可用；生产调用路径（不带测试 seam）传它们直接拒绝，
 # 且拒绝发生在任何 I/O（状态根创建、取锁）之前。
-if (-not $testSeamActive -and ($GateWaitSecondsForTest -ne 0 -or $InstalledShimGateWaitSecondsForTest -ne 0)) {
-    throw 'GateWaitSecondsForTest 与 InstalledShimGateWaitSecondsForTest 只在测试 seam 生效时可用。'
+if (-not $testSeamActive -and (
+    $GateWaitSecondsForTest -ne 0 -or
+    $InstalledShimGateWaitSecondsForTest -ne 0 -or
+    $DrainPollIntervalMsForTest -ne 0 -or
+    $GateProofWaitMsForTest -ne 0)) {
+    throw 'GateWaitSecondsForTest、InstalledShimGateWaitSecondsForTest、DrainPollIntervalMsForTest 与 GateProofWaitMsForTest 只在测试 seam 生效时可用。'
 }
 
 $stateRoot = if (-not [string]::IsNullOrWhiteSpace($StateRootForTest)) { $StateRootForTest } else { $productionStateRoot }
@@ -288,6 +294,37 @@ function Restore-ShimFromBackup {
 function Invoke-GateProof {
     # 部署者持锁期间，经新 shim 的调用必须等待/拒绝（plan §9 shim 生效证明）。
     $proof = Join-Path $runPath ('gate-proof-' + [IO.Path]::GetRandomFileName() + '.ps1')
+    $proofWaitMs = if ($GateProofWaitMsForTest -gt 0) { $GateProofWaitMsForTest } else { 4000 }
+    if ($GateProofWaitMsForTest -gt 0) {
+        [IO.File]::WriteAllText($proof, @'
+param()
+$mutex = [System.Threading.Mutex]::new($false, 'MUTEX_NAME_PLACEHOLDER')
+try {
+    if ($mutex.WaitOne(PROOF_WAIT_MS_PLACEHOLDER)) {
+        'GATE-BYPASSED'
+        $mutex.ReleaseMutex()
+        exit 2
+    }
+    'GATE-WAITED'
+    exit 0
+} finally {
+    $mutex.Dispose()
+}
+'@.Replace('MUTEX_NAME_PLACEHOLDER', (Get-DeploymentMutexName -BaseName $mutexName)).Replace('PROOF_WAIT_MS_PLACEHOLDER', [string]$proofWaitMs), [Text.UTF8Encoding]::new($false))
+        try {
+            $process = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $proof) `
+                -PassThru -WindowStyle Hidden
+            if (-not $process.WaitForExit([Math]::Max(15000, $proofWaitMs + 10000))) {
+                [void]$process.Kill()
+                throw 'gate 生效证明失败：子调用超时未退出。'
+            }
+            if ($process.ExitCode -eq 0) { return $true }
+            if ($process.ExitCode -eq 2) { throw 'gate 生效证明失败：部署者持锁期间子调用未等待。' }
+            throw ('gate 生效证明失败：子调用异常退出（exit={0}）。' -f $process.ExitCode)
+        } finally {
+            if ([IO.File]::Exists($proof)) { [void][IO.File]::Delete($proof) }
+        }
+    }
     [IO.File]::WriteAllText($proof, @'
 param()
 $mutex = [System.Threading.Mutex]::new($false, 'MUTEX_NAME_PLACEHOLDER')
@@ -301,7 +338,7 @@ if ($mutex.WaitOne([TimeSpan]::FromMinutes(2))) {
     try {
         $process = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $proof) `
             -PassThru -WindowStyle Hidden
-        if ($process.WaitForExit(4000) -and $process.ExitCode -eq 0) {
+        if ($process.WaitForExit($proofWaitMs) -and $process.ExitCode -eq 0) {
             # 快速退出说明 gate 没拦住——但需看输出；保守：以未超时退出即失败。
             throw 'gate 生效证明失败：部署者持锁期间子调用未等待。'
         }
@@ -509,6 +546,7 @@ try {
             if ($state.lastSequence -lt 40) {
                 $stableZero = 0
                 $lastInventory = @()
+                $drainSleepMs = if ($DrainPollIntervalMsForTest -gt 0) { $DrainPollIntervalMsForTest } else { 5000 }
                 for ($round = 0; $round -lt 120; $round++) {
                     $inventory = @(Get-LegacyInventory)
                     $lastInventory = $inventory
@@ -518,7 +556,7 @@ try {
                     } else {
                         $stableZero = 0
                     }
-                    Start-Sleep -Seconds 5
+                    Start-Sleep -Milliseconds $drainSleepMs
                 }
                 if ($stableZero -lt 2) {
                     $detail = (@($lastInventory) | ForEach-Object {

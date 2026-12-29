@@ -1222,32 +1222,17 @@ class CodexStatePolicyTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "requires Windows reparse-point semantics")
     def test_permission_policy_rejects_dangling_supplemental_reparse_source(self) -> None:
+        import _winapi
+
         policy_path = self.codex_home / "policy.json"
         policy_path.unlink(missing_ok=True)
         junction_target = self.root / "policy-target"
         junction_target.mkdir()
-        command = (
-            "$ErrorActionPreference='Stop';"
-            f"New-Item -ItemType Junction -Path '{policy_path}' -Target '{junction_target}' | Out-Null;"
-            f"Remove-Item -LiteralPath '{junction_target}' -Force"
-        )
-        encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
-        created = subprocess.run(
-            [
-                r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe",
-                "-NoProfile",
-                "-EncodedCommand",
-                encoded,
-            ],
-            capture_output=True,
-            text=True,
-            encoding=SUBPROCESS_TEXT_ENCODING,
-            errors="replace",
-            check=False,
-            creationflags=SUBPROCESS_CREATION_FLAGS,
-        )
-        if created.returncode != 0:
-            self.skipTest(created.stderr or created.stdout)
+        try:
+            _winapi.CreateJunction(str(junction_target), str(policy_path))
+            junction_target.rmdir()
+        except OSError as exc:
+            self.skipTest(str(exc))
         try:
             with self.assertRaisesRegex(self.module.StatePolicyError, "reparse|policy"):
                 self.module.resolve_permission_policy(self.codex_home)
@@ -3116,6 +3101,8 @@ class CodexStatePolicyTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "requires Windows reparse-point semantics")
     def test_run_policy_wal_missing_journal_reparse_after_last_return_gate_is_blocked(self) -> None:
+        import _winapi
+
         self.write_global(self.permission_drift())
         keeper = self.create_wal_db()
         keeper.execute("update threads set sentinel='wal-reparse' where id='target-a'")
@@ -3123,14 +3110,6 @@ class CodexStatePolicyTests(unittest.TestCase):
         journal_path = Path(str(self.db_path) + "-journal")
         outside = self.root / "journal-reparse-target"
         outside.mkdir()
-        journal_literal = str(journal_path).replace("'", "''")
-        outside_literal = str(outside).replace("'", "''")
-        command = (
-            "$ErrorActionPreference='Stop';"
-            f"New-Item -ItemType Junction -Path '{journal_literal}' "
-            f"-Target '{outside_literal}' | Out-Null"
-        )
-        encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
         journal_path.unlink(missing_ok=True)
         original_assert = self.module.SqliteTargetLease.assert_unchanged
         calls = 0
@@ -3143,21 +3122,11 @@ class CodexStatePolicyTests(unittest.TestCase):
             calls += 1
             original_assert(lease, *args, **kwargs)
             if calls == 4:
-                created = subprocess.run(
-                    [
-                        r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe",
-                        "-NoProfile",
-                        "-EncodedCommand",
-                        encoded,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    encoding=SUBPROCESS_TEXT_ENCODING,
-                    errors="replace",
-                    check=False,
-                    creationflags=SUBPROCESS_CREATION_FLAGS,
-                )
-                blocked = created.returncode != 0
+                try:
+                    _winapi.CreateJunction(str(outside), str(journal_path))
+                    blocked = False
+                except OSError:
+                    blocked = True
 
         try:
             with mock.patch.object(
@@ -3427,29 +3396,11 @@ class CodexStatePolicyTests(unittest.TestCase):
         outside = self.root / "snapshot-reparse-outside"
         outside.mkdir()
         junction = self.root / "snapshot-reparse-junction"
-        junction_literal = str(junction).replace("'", "''")
-        outside_literal = str(outside).replace("'", "''")
-        command = (
-            "$ErrorActionPreference='Stop';"
-            f"New-Item -ItemType Junction -Path '{junction_literal}' "
-            f"-Target '{outside_literal}' | Out-Null"
-        )
-        encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
-        created = subprocess.run(
-            [
-                r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe",
-                "-NoProfile",
-                "-EncodedCommand",
-                encoded,
-            ],
-            capture_output=True,
-            text=True,
-            encoding=SUBPROCESS_TEXT_ENCODING,
-            errors="replace",
-            check=False,
-            creationflags=SUBPROCESS_CREATION_FLAGS,
-        )
-        self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(junction))
+        else:
+            junction.symlink_to(outside, target_is_directory=True)
         try:
             before = self.db_path.read_bytes()
             with self.assertRaisesRegex(self.module.StatePolicyError, "reparse"):

@@ -9,18 +9,31 @@ const TEST_DIRECTORY = path.join(PROJECT_ROOT, 'tests');
 const REPORTS_DIRECTORY = path.join(PROJECT_ROOT, 'reports');
 const MODULE_MANIFEST_PATH = path.join(PROJECT_ROOT, 'modules', 'manifest.json');
 const POWERSHELL_EXECUTABLE = process.env.PWSH_PATH || 'pwsh';
-// Tests that assert git status is clean while running must not overlap parallel suites that create transient reports/ fixtures.
-const SERIAL_POWERSHELL_TESTS = new Set([
-  'test-codexsafetreedeletescratchresidue.ps1',
-  'test-codexsafetreedeleterealhistorybenchmark.ps1',
-]);
+// Kept exported for compatibility; git-status tests are now isolated via conflict groups rather than stalling all parallel workers.
+const SERIAL_POWERSHELL_TESTS = new Set();
 // Dispatch heaviest suites first in parallel mode so long suites do not sit at the tail leaving workers idle.
 const HEAVY_POWERSHELL_PRIORITY = Object.freeze([
+  'test-remotemagpieportable.ps1',
+  'test-powershellarrayunwraplint.ps1',
+  'test-publishgithubissuecomment.ps1',
+  'test-precommitprivacyhook.ps1',
+  'test-getcitesttiming.ps1',
+  'test-invokeghread.ps1',
+  'test-powershellparametercaselint.ps1',
+  'test-getcifailuresummary.ps1',
+  'test-antigravitydesktopcontracts.ps1',
+  'test-safetreedeletecapability.ps1',
+  'test-remotestep.ps1',
+  'test-loopbackproxy.ps1',
+  'test-remoteencoding.ps1',
+  'test-wechatdevtoolsupdatediagnostic.ps1',
   'test-codexsafetreedeleteparallelismbenchmark.ps1',
   'test-codexsafetreedeletecontrolplane.ps1',
+  'test-codexsafetreedeleterealhistorybenchmark.ps1',
   'test-codexsafetreedeletestatus.ps1',
   'test-codexsafetreedeleterestore.ps1',
   'test-codexsafetreedeletebatchhistoryscan.ps1',
+  'test-codexsafetreedelete.ps1',
   'test-codexsafetreedeletestatusjsonequivalence.ps1',
   'test-codexsafetreedeleteretiredevidenceroot.ps1',
   'test-codexsafetreedeletepolicymaintenance.ps1',
@@ -43,8 +56,8 @@ function orderParallelCommands(commands) {
     .sort((left, right) => (left.priority - right.priority) || (left.idx - right.idx))
     .map(({ command }) => command);
 }
-// Tests sharing a fixed reports/ fixture directory or lifecycle mutex must not overlap each other under --jobs > 1,
-// while still running in parallel with all unrelated tests.
+// Tests sharing a fixed reports/ fixture directory, lifecycle mutex, or git-status observation
+// must not overlap each other under --jobs > 1, while still running in parallel with unrelated tests.
 const POWERSHELL_CONFLICT_GROUPS = Object.freeze({
   'test-codexhookdeployment.ps1': 'codex-hook-deployment-test',
   'test-codexhookdirectoryguard.ps1': 'codex-hook-deployment-test',
@@ -56,12 +69,37 @@ const POWERSHELL_CONFLICT_GROUPS = Object.freeze({
   'test-codexserenabehaviorhooks.ps1': 'codex-hook-health-test',
   'test-codexstatepathrepair.ps1': 'codex-state-path-repair-test',
   'test-codexstatepathrepairhardening.ps1': 'codex-state-path-repair-test',
+  'test-codexsafetreedeletescratchresidue.ps1': 'reports-git-status',
+  'test-codexsafetreedeleterealhistorybenchmark.ps1': 'reports-git-status',
+  'test-reportartifactpublisher.ps1': 'reports-git-status',
 });
+// Tests from other modules that create transient non-gitignored directories under reports/.
+// They may overlap one another freely, but must not overlap any 'reports-git-status' observer during cross-module runs.
+const UNIGNORED_REPORTS_WRITERS = new Set([
+  'test-powershellparametercaselint.ps1',
+  'test-stagingmanifestlint.ps1',
+  'test-codexscriptsownershiplint.ps1',
+  'test-backupretentionvalidation.ps1',
+  'test-backupretentionpolicy.ps1',
+  'test-backupretentiondryrun.ps1',
+  'test-backupretentionapplymanifest.ps1',
+  'test-stalepathentrycleanupdryrun.ps1',
+  'test-retiredprojectsnapshotsanitizer.ps1',
+  'test-codexaccountswitchdependencyupdatedryrun.ps1',
+  'test-codexfunctionalhookregistration.ps1',
+  'test-codexstatepathrepair.ps1',
+  'test-codexstatepathrepairhardening.ps1',
+]);
 
 function getConflictGroup(command) {
   if (!command || !command.scriptPath) return null;
   const baseName = path.basename(command.scriptPath).toLowerCase();
   return POWERSHELL_CONFLICT_GROUPS[baseName] || null;
+}
+
+function isUnignoredReportsWriter(command) {
+  if (!command || !command.scriptPath) return false;
+  return UNIGNORED_REPORTS_WRITERS.has(path.basename(command.scriptPath).toLowerCase());
 }
 const HARDENING_CASES = Object.freeze([
   'semantic-noop', 'crash-applying-deployed', 'crash-applied-before',
@@ -75,14 +113,24 @@ const STATE_PATH_REPAIR_HARDENING_CASES = Object.freeze([
   'I13', 'I14', 'I15', 'I16', 'I17', 'I18', 'I19', 'I20', 'I21', 'I22', 'I23',
   'I24', 'I25', 'I26',
 ]);
+const CONTROL_PLANE_SLICES = Object.freeze([
+  'Core', 'ProducerFencing', 'Retry', 'Reclaim',
+]);
 const PARAMETERIZED_TESTS = Object.freeze([
   {
     name: 'Test-CodexHookProductionRegistrationRepairHardening.ps1',
+    paramName: '-Case',
     cases: HARDENING_CASES,
   },
   {
     name: 'Test-CodexStatePathRepairHardening.ps1',
+    paramName: '-Case',
     cases: STATE_PATH_REPAIR_HARDENING_CASES,
+  },
+  {
+    name: 'Test-CodexSafeTreeDeleteControlPlane.ps1',
+    paramName: '-Slice',
+    cases: CONTROL_PLANE_SLICES,
   },
 ]);
 
@@ -177,11 +225,11 @@ function buildCommands(moduleId = null, profileName = 'fixture', onlyPattern = n
     }),
     ...PARAMETERIZED_TESTS
       .filter(({ name }) => !selectedNames || selectedNames.has(name.toLowerCase()))
-      .flatMap(({ name, cases }) => {
+      .flatMap(({ name, paramName = '-Case', cases }) => {
         const scriptPath = path.join(TEST_DIRECTORY, name);
         return cases.map((testCase) => ({
-          arguments: ['-NoProfile', '-NonInteractive', '-File', scriptPath, '-Case', testCase],
-          label: `${name} -Case ${testCase}`,
+          arguments: ['-NoProfile', '-NonInteractive', '-File', scriptPath, paramName, testCase],
+          label: `${name} ${paramName} ${testCase}`,
           scriptPath,
         }));
       }),
@@ -257,19 +305,25 @@ function runParallel(commands, powershellExecutable, maxJobs) {
       command,
       orderIndex,
       conflictGroup: getConflictGroup(command),
+      writesUnignoredReports: isUnignoredReportsWriter(command),
     }));
     const activeGroups = new Set();
+    let activeUnignoredReportsWriters = 0;
     let activeCount = 0;
     let settled = false;
 
     const launchNext = () => {
       while (!settled && activeCount < maxJobs && pending.length > 0) {
-        const pickIndex = pending.findIndex((item) => (
-          !item.conflictGroup || !activeGroups.has(item.conflictGroup)
-        ));
+        const pickIndex = pending.findIndex((item) => {
+          if (item.conflictGroup && activeGroups.has(item.conflictGroup)) return false;
+          if (item.conflictGroup === 'reports-git-status' && activeUnignoredReportsWriters > 0) return false;
+          if (item.writesUnignoredReports && activeGroups.has('reports-git-status')) return false;
+          return true;
+        });
         if (pickIndex === -1) break;
-        const { command, orderIndex, conflictGroup } = pending.splice(pickIndex, 1)[0];
+        const { command, orderIndex, conflictGroup, writesUnignoredReports } = pending.splice(pickIndex, 1)[0];
         if (conflictGroup) activeGroups.add(conflictGroup);
+        if (writesUnignoredReports) activeUnignoredReportsWriters += 1;
         activeCount += 1;
         const startedAt = process.hrtime.bigint();
         const child = spawn(powershellExecutable, command.arguments, {
@@ -302,6 +356,7 @@ function runParallel(commands, powershellExecutable, maxJobs) {
             console.log(`Passed ${command.label} in ${seconds}s`);
           }
           if (conflictGroup) activeGroups.delete(conflictGroup);
+          if (writesUnignoredReports) activeUnignoredReportsWriters -= 1;
           activeCount -= 1;
           if (pending.length === 0 && activeCount === 0) {
             if (failures.length > 0) {

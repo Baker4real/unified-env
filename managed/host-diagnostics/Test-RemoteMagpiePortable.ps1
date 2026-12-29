@@ -22,6 +22,47 @@ param($Target,$ScriptPath,$OutputPath,$StdinScript,$TimeoutSeconds,[switch]$Requ
 $ErrorActionPreference = 'Stop'
 $source = [IO.File]::ReadAllText($ScriptPath)
 if ($RequireRemoteContext -and -not $source.StartsWith("if (`$env:CODEX_REMOTE_EXECUTION_TARGET -ne '$Target')")) { throw 'Missing first remote assertion' }
+$stdinText = (& $StdinScript | Out-String)
+if ($env:MAGPIE_TEST_INPROC -eq '1') {
+    $prevIn = [Console]::In
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $prevTarget = [Environment]::GetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', 'Process')
+    $prevComp = [Environment]::GetEnvironmentVariable('COMPUTERNAME', 'Process')
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $remoteExit = 0
+    try {
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $(if ($env:MAGPIE_CASE -eq 'wrong-context') { 'study' } else { $Target }), 'Process')
+        [Environment]::SetEnvironmentVariable('COMPUTERNAME', $(if ($env:MAGPIE_CASE -eq 'wrong-device') { 'OTHER' } else { 'FIXTURE-PC' }), 'Process')
+        [Console]::SetIn([IO.StringReader]::new($stdinText))
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        try {
+            $rawRemote = @(& (Join-Path $PSScriptRoot 'remote-fixture.ps1') $ScriptPath)
+            $remoteExit = [int]$global:LASTEXITCODE
+            foreach ($item in $rawRemote) {
+                if ($null -ne $item) { $outWriter.WriteLine([string]$item) }
+            }
+        } catch {
+            $errWriter.WriteLine($_.Exception.Message)
+            $remoteExit = 1
+        }
+    } finally {
+        [Console]::SetIn($prevIn)
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $prevTarget, 'Process')
+        [Environment]::SetEnvironmentVariable('COMPUTERNAME', $prevComp, 'Process')
+        $global:LASTEXITCODE = 0
+    }
+    [IO.File]::WriteAllText($OutputPath, $outWriter.ToString())
+    [IO.File]::WriteAllText($OutputPath+'.err', $errWriter.ToString())
+    [IO.File]::WriteAllText((Join-Path $env:MAGPIE_CASE_ROOT 'transport.json'),(@{writeOperation=$RequireRemoteContext.IsPresent;target=$Target}|ConvertTo-Json))
+    @{result=if($remoteExit -eq 0){'ok'}else{'failed'};target=$Target;exitCode=$remoteExit;stdout=$OutputPath} | ConvertTo-Json -Compress
+    exit $remoteExit
+}
 $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
 foreach ($arg in @('-NoProfile','-File',(Join-Path $PSScriptRoot 'remote-fixture.ps1'),$ScriptPath)) { $psi.ArgumentList.Add($arg) }
 $psi.UseShellExecute=$false
@@ -30,12 +71,13 @@ $psi.RedirectStandardOutput=$true
 $psi.RedirectStandardError=$true
 $psi.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
 $psi.StandardErrorEncoding=[Text.UTF8Encoding]::new($false)
+[void]$psi.Environment.Remove('MAGPIE_TEST_INPROC')
 $psi.Environment['CODEX_REMOTE_EXECUTION_TARGET']= if ($env:MAGPIE_CASE -eq 'wrong-context') { 'study' } else { $Target }
 $psi.Environment['COMPUTERNAME']= if ($env:MAGPIE_CASE -eq 'wrong-device') { 'OTHER' } else { 'FIXTURE-PC' }
 $p=[Diagnostics.Process]::Start($psi)
 $outTask=$p.StandardOutput.ReadToEndAsync()
 $errTask=$p.StandardError.ReadToEndAsync()
-$p.StandardInput.Write((& $StdinScript | Out-String))
+$p.StandardInput.Write($stdinText)
 $p.StandardInput.Close()
 if (-not $p.WaitForExit(20000)) { $p.Kill($true); throw 'Fixture remote timeout' }
 [IO.File]::WriteAllText($OutputPath,$outTask.GetAwaiter().GetResult())
@@ -154,6 +196,7 @@ function Start-CaseProcess([string]$Mode,[string]$Case,[string]$Root) {
     $psi.RedirectStandardError=$true
     $psi.StandardOutputEncoding=$utf8
     $psi.StandardErrorEncoding=$utf8
+    [void]$psi.Environment.Remove('MAGPIE_TEST_INPROC')
     $psi.Environment['MAGPIE_CASE']=$Case
     $psi.Environment['MAGPIE_CASE_ROOT']=$Root
     $psi.Environment['MAGPIE_BYTES']=$bytes
@@ -177,9 +220,77 @@ function Complete-CaseProcess($Handle) {
         $p.Dispose()
     }
 }
-function Invoke-Case([string]$Mode,[string]$Case,[string]$Root) {
+function Invoke-CaseSubprocess([string]$Mode,[string]$Case,[string]$Root) {
     Complete-CaseProcess (Start-CaseProcess $Mode $Case $Root)
 }
+
+# Single-threaded resident STA Runspace for sequential in-process cases (Console, Env, and WScript.Shell COM are process/STA-bound).
+$workerRunspace = [Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+$workerRunspace.ApartmentState = [Threading.ApartmentState]::STA
+$workerRunspace.ThreadOptions = [Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+$workerRunspace.Open()
+$workerRunnerScript = {
+    param([string]$Bin, [string]$Mode, [string]$Case, [string]$Root, [string]$Metadata, [string]$BytesPath)
+    $ErrorActionPreference = 'Stop'
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = $utf8
+    $prevIn = [Console]::In
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $envKeys = @('MAGPIE_CASE','MAGPIE_CASE_ROOT','MAGPIE_BYTES','MAGPIE_TEST_INPROC','CODEX_REMOTE_EXECUTION_TARGET','COMPUTERNAME')
+    $savedEnv = @{}
+    foreach ($k in $envKeys) { $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process') }
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $exitCode = 0
+    try {
+        [Environment]::SetEnvironmentVariable('MAGPIE_CASE', $Case, 'Process')
+        [Environment]::SetEnvironmentVariable('MAGPIE_CASE_ROOT', $Root, 'Process')
+        [Environment]::SetEnvironmentVariable('MAGPIE_BYTES', $BytesPath, 'Process')
+        [Environment]::SetEnvironmentVariable('MAGPIE_TEST_INPROC', '1', 'Process')
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        try {
+            $rawOut = @(& (Join-Path $Bin 'caller.ps1') (Join-Path $Bin 'Invoke-RemoteMagpiePortable.ps1') $Mode $Root $Metadata $Case)
+            $exitCode = [int]$global:LASTEXITCODE
+            foreach ($item in $rawOut) {
+                if ($null -ne $item) { $outWriter.WriteLine([string]$item) }
+            }
+        } catch {
+            $errWriter.WriteLine($_.Exception.Message)
+            $exitCode = 1
+        }
+    } finally {
+        [Console]::SetIn($prevIn)
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        foreach ($k in $envKeys) { [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process') }
+        Remove-Item Function:\Invoke-RestMethod -ErrorAction SilentlyContinue
+        $global:LASTEXITCODE = 0
+    }
+    $text = $outWriter.ToString()
+    $report = $null
+    try { $report = $text | ConvertFrom-Json } catch {}
+    [pscustomobject]@{ exitCode = $exitCode; report = $report; stdout = $text; stderr = $errWriter.ToString() }
+}
+function Invoke-Case([string]$Mode,[string]$Case,[string]$Root) {
+    $null = New-Item -ItemType Directory -Path (Join-Path $Root 'Desktop') -Force
+    $ps = [powershell]::Create()
+    try {
+        $ps.Runspace = $workerRunspace
+        [void]$ps.AddScript($workerRunnerScript).AddArgument($bin).AddArgument($Mode).AddArgument($Case).AddArgument($Root).AddArgument((Join-Path $evidence 'metadata.json')).AddArgument($bytes)
+        $out = $ps.Invoke()
+        if ($ps.HadErrors -and $out.Count -eq 0) {
+            throw ($ps.Streams.Error[0].Exception.Message)
+        }
+        return $out[-1]
+    } finally {
+        $ps.Dispose()
+    }
+}
+$script:fixtureShell = New-Object -ComObject WScript.Shell
 function Copy-InstalledFixture([string]$SourceRoot,[string]$DestRoot,[Nullable[datetime]]$ExeWriteUtc=$null,[string]$LogTemplate=$null) {
     $destApp=Join-Path $DestRoot 'app'
     $destData=Join-Path $destApp 'data'
@@ -189,8 +300,7 @@ function Copy-InstalledFixture([string]$SourceRoot,[string]$DestRoot,[Nullable[d
     [IO.File]::Copy((Join-Path $SourceRoot 'app/magpie.exe'),$destExe,$true)
     if($null -ne $ExeWriteUtc){ [IO.File]::SetLastWriteTimeUtc($destExe,[datetime]$ExeWriteUtc) }
     else { [IO.File]::SetLastWriteTimeUtc($destExe,(Get-Item -LiteralPath (Join-Path $SourceRoot 'app/magpie.exe')).LastWriteTimeUtc) }
-    $shell=New-Object -ComObject WScript.Shell
-    $link=$shell.CreateShortcut((Join-Path $destDesktop 'Magpie.lnk'))
+    $link=$script:fixtureShell.CreateShortcut((Join-Path $destDesktop 'Magpie.lnk'))
     $link.TargetPath=$destExe
     $link.WorkingDirectory=$destApp
     $link.Save()
@@ -202,32 +312,29 @@ function Copy-InstalledFixture([string]$SourceRoot,[string]$DestRoot,[Nullable[d
         [IO.File]::WriteAllText($destLog,$LogTemplate.Replace('__PORTABLE_LOG__',$destLog),$utf8)
     }
 }
-function Invoke-CaseBatch([object[]]$Specs,[int]$MaxParallel=4) {
+function Invoke-CaseBatch([object[]]$Specs) {
     $results=[object[]]::new($Specs.Count)
-    $active=[Collections.Generic.List[object]]::new()
-    $next=0
+    # Keep 2 additional real dual-process boundary cases (bad-hash, untrusted-url) alongside first Install; start them before the resident worker mutates process env.
+    $subprocessTags = @('bad-hash','untrusted-url')
+    $subHandles = [Collections.Generic.List[object]]::new()
     try {
-        while($next -lt $Specs.Count -or $active.Count -gt 0){
-            while($next -lt $Specs.Count -and $active.Count -lt $MaxParallel){
-                $spec=$Specs[$next]
-                $handle=Start-CaseProcess $spec.mode $spec.case $spec.root
-                $active.Add([pscustomobject]@{index=$next;spec=$spec;handle=$handle})
-                $next++
+        for($i=0;$i -lt $Specs.Count;$i++){
+            $spec=$Specs[$i]
+            if($spec.tag -in $subprocessTags){
+                $subHandles.Add([pscustomobject]@{index=$i;handle=(Start-CaseProcess $spec.mode $spec.case $spec.root)})
             }
-            $completedIndex=-1
-            for($i=0;$i -lt $active.Count;$i++){
-                if($active[$i].handle.process.HasExited){ $completedIndex=$i; break }
+        }
+        for($i=0;$i -lt $Specs.Count;$i++){
+            $spec=$Specs[$i]
+            if($spec.tag -notin $subprocessTags){
+                $results[$i]=Invoke-Case $spec.mode $spec.case $spec.root
             }
-            if($completedIndex -lt 0){
-                Start-Sleep -Milliseconds 15
-                continue
-            }
-            $item=$active[$completedIndex]
-            $active.RemoveAt($completedIndex)
+        }
+        foreach($item in $subHandles){
             $results[$item.index]=Complete-CaseProcess $item.handle
         }
     } finally {
-        foreach($item in $active){
+        foreach($item in $subHandles){
             try{ if(-not $item.handle.process.HasExited){ $item.handle.process.Kill($true) } }catch{}
             try{ $item.handle.process.Dispose() }catch{}
         }
@@ -235,8 +342,10 @@ function Invoke-CaseBatch([object[]]$Specs,[int]$MaxParallel=4) {
     ,$results
 }
 function Assert([bool]$Condition,[string]$Message){if(-not $Condition){[Console]::Error.WriteLine($Message);throw $Message}}
+try {
 $root=Join-Path $evidence 'success'
-$first=Invoke-Case Install success $root
+# Real dual-process boundary case 1: full Install with stdin JSON bundle, stdout JSON and exit 0.
+$first=Invoke-CaseSubprocess Install success $root
 Assert ($first.exitCode -eq 0) "Install failed: $($first.stdout) $($first.stderr)"
 Assert ($first.report.status -eq 'installed' -and $first.report.asset.sha256 -eq $sha) 'Successful install must report verified official bytes'
 Assert ((Get-Content -LiteralPath (Join-Path $root 'transport.json') -Raw | ConvertFrom-Json).writeOperation) 'Install must invoke RemoteStep with WriteOperation'
@@ -428,9 +537,13 @@ Add-BatchSpec 'multi-explorer-cross-session' 'Verify' 'multi-explorer-cross-sess
     Assert ($crossSess.exitCode -ne 0 -and $crossSess.report.error -eq 'Expected interactive Explorer processes to share one session' -and $crossSess.report.changes.Count -eq 0) "Cross-session explorers must fail closed: $($crossSess.stdout)"
 }
 
-$batchResults=Invoke-CaseBatch $batchSpecs.ToArray() 4
+$batchResults=Invoke-CaseBatch $batchSpecs.ToArray()
 for($i=0;$i -lt $batchSpecs.Count;$i++){
     & $batchSpecs[$i].check $batchResults[$i] $batchSpecs[$i].data
     $cases++
 }
 [ordered]@{status='passed';cases=$cases;evidence=$evidence}|ConvertTo-Json -Compress
+} finally {
+    $workerRunspace.Close()
+    $workerRunspace.Dispose()
+}

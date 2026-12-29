@@ -93,17 +93,6 @@ $previousFile = Join-Path $targetRoot 'Read-BoundedProjection.ps1'
 $sentinelHash = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
 $previousHash = (Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash
 $sourceRoot = Split-Path -Parent $entry
-$check = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-EvidenceRoot',$deployEvidence)
-$checkReport = $check.stdout | ConvertFrom-Json -ErrorAction Stop
-Assert-True ($check.exitCode -eq 1 -and $checkReport.mode -eq 'Check' -and $checkReport.status -eq 'drift') 'Default Check must expose drift without applying it.'
-$bundleCount = $checkReport.files.Count
-Assert-True ($bundleCount -ge 44 -and $checkReport.changedFiles -eq $bundleCount) 'Check must compare every allowlisted file.'
-foreach ($required in @('Invoke-RemotePython.ps1','codex_diagnostics.py','Test-CodexDiagnostics.py','Test-HostDiagnostics.ps1')) {
-    Assert-True (@($checkReport.files | Where-Object relative -eq $required).Count -eq 1) "Missing or duplicate diagnostic closure member: $required"
-}
-Assert-True (-not (Test-Path -LiteralPath $deployEvidence)) 'Check must not create an evidence directory.'
-Assert-True ((Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
-
 function Invoke-DeployInProcess([hashtable]$Parameters) {
     $global:LASTEXITCODE = 0
     $lines = @(& $deployEntry @Parameters)
@@ -113,6 +102,17 @@ function Invoke-DeployInProcess([hashtable]$Parameters) {
         stderr = ''
     }
 }
+
+$check = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence}
+$checkReport = $check.stdout | ConvertFrom-Json -ErrorAction Stop
+Assert-True ($check.exitCode -eq 1 -and $checkReport.mode -eq 'Check' -and $checkReport.status -eq 'drift') 'Default Check must expose drift without applying it.'
+$bundleCount = $checkReport.files.Count
+Assert-True ($bundleCount -ge 44 -and $checkReport.changedFiles -eq $bundleCount) 'Check must compare every allowlisted file.'
+foreach ($required in @('Invoke-RemotePython.ps1','codex_diagnostics.py','Test-CodexDiagnostics.py','Test-HostDiagnostics.ps1')) {
+    Assert-True (@($checkReport.files | Where-Object relative -eq $required).Count -eq 1) "Missing or duplicate diagnostic closure member: $required"
+}
+Assert-True (-not (Test-Path -LiteralPath $deployEvidence)) 'Check must not create an evidence directory.'
+Assert-True ((Get-FileHash -LiteralPath $previousFile -Algorithm SHA256).Hash -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
 
 $missingLibrary = Invoke-DeployInProcess @{Mode='Apply';SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence;Only=@('Open-DesktopShortcut.ps1')}
 $missingLibraryReport = $missingLibrary.stdout | ConvertFrom-Json -ErrorAction Stop
@@ -128,7 +128,7 @@ Assert-True ((Get-FileHash -LiteralPath $replaced.backupPath -Algorithm SHA256).
 Assert-True ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -eq $sentinelHash) 'Apply must not modify files outside the allowlist.'
 Assert-True ((Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq ($bundleCount + 1)) 'Apply must not publish undeclared files.'
 Assert-True (Test-Path -LiteralPath (Join-Path $applyReport.evidenceDirectory 'manifest.json') -PathType Leaf) 'Apply must save its deployment evidence.'
-$after = Invoke-PublicScript $deployEntry @('-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot)
+$after = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot}
 $afterReport = $after.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($after.exitCode -eq 0 -and $afterReport.status -eq 'in-sync' -and $afterReport.changedFiles -eq 0) 'An independent Check must confirm every deployed source hash.'
 $summary = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Summary=$true}

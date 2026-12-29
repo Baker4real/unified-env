@@ -5,10 +5,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'New-CodexSafeTreeDeleteTestScratchRoot.ps1')
 $benchmarkPath = Join-Path $projectRoot 'scripts\Measure-CodexSafeTreeDelete.ps1'
 $hostSafetyLibraryPath = Join-Path $projectRoot 'scripts\lib\CodexHostSafety.ps1'
-$outputPath = Join-Path $projectRoot (
-    "reports\safe-tree-delete-metrics-evidence-test-{0}.json" -f [guid]::NewGuid().ToString('N'))
+$scratchRoot = New-CodexSafeTreeDeleteTestScratchRoot -ProjectRoot $projectRoot -SuiteName 'metricsevidence'
+$outputPath = Join-Path $scratchRoot 'metrics-evidence.json'
 $outputBaseName = [IO.Path]::GetFileNameWithoutExtension($outputPath)
 $retainedEvidenceRoot = Join-Path (Split-Path -Parent $outputPath) "$outputBaseName-evidence"
 $retainedEvidencePath = Join-Path $retainedEvidenceRoot 'benchmark-evidence.json'
@@ -59,6 +60,7 @@ function Assert-MetricsContract {
 }
 
 try {
+    [void][IO.Directory]::CreateDirectory($scratchRoot)
     & $benchmarkPath `
         -OutputPath $outputPath `
         -SmallDatasetBytes 256 `
@@ -161,4 +163,5 @@ try {
 } finally {
     if ([IO.File]::Exists($outputPath)) { [IO.File]::Delete($outputPath) }
     Remove-TestEvidenceTree -Path $retainedEvidenceRoot
+    Remove-TestEvidenceTree -Path $scratchRoot
 }

@@ -127,7 +127,7 @@ Add-Condition 'no-maintenance-marker' {
 
 Add-Condition 'no-managed-delete-or-test-runner-process' {
     # 检查进程自身及祖先链不计（调用方可能正从某个入口里运行本检查）。
-    $all = @(Get-CimInstance -ClassName Win32_Process)
+    $all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate, Name, CommandLine)
     $byId = @{}
     foreach ($process in $all) { $byId[[int]$process.ProcessId] = $process }
     $excluded = Get-ProcessAncestorIds -ProcessesById $byId -StartProcessId ([int]$PID)
@@ -163,9 +163,20 @@ Add-Condition 'main-tree-clean' {
     # --no-optional-locks：检查本身不刷新 index、不碰 index.lock。
     $entries = @(& git -C $RepositoryRoot --no-optional-locks status --porcelain 2>$null)
     if ($LASTEXITCODE -ne 0) { throw ('git status failed with exit code {0}' -f $LASTEXITCODE) }
-    $gitDirectory = @(& git -C $RepositoryRoot rev-parse --absolute-git-dir 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $gitDirectory.Count -ne 1) { throw 'git rev-parse --absolute-git-dir failed' }
-    $indexLockPresent = [IO.File]::Exists((Join-Path ([string]$gitDirectory[0]) 'index.lock'))
+    $resolvedGitDir = $null
+    if ([string]::IsNullOrEmpty($env:GIT_DIR)) {
+        $dotGit = Join-Path $RepositoryRoot '.git'
+        if ([IO.Directory]::Exists($dotGit) -and
+            (([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            $resolvedGitDir = $dotGit
+        }
+    }
+    if ($null -eq $resolvedGitDir) {
+        $gitDirectory = @(& git -C $RepositoryRoot rev-parse --absolute-git-dir 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $gitDirectory.Count -ne 1) { throw 'git rev-parse --absolute-git-dir failed' }
+        $resolvedGitDir = [string]$gitDirectory[0]
+    }
+    $indexLockPresent = [IO.File]::Exists((Join-Path $resolvedGitDir 'index.lock'))
     $changed = @($entries | Where-Object { ([string]$_).Length -gt 0 })
     @{
         ok = ($changed.Count -eq 0 -and -not $indexLockPresent)

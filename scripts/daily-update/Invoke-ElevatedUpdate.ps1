@@ -15,9 +15,9 @@ $step=Join-Path $PSScriptRoot 'daily-update-step.py'
 $process=$null
 try{
  if(-not [IO.Path]::IsPathFullyQualified($Spec) -or -not [IO.Path]::IsPathFullyQualified($Receipt)){throw 'absolute-spec-and-receipt-required'}
- # This validates JSON, paths, typed Mode/phase and business predicates before UAC.
+ # This validates JSON, paths, typed Mode/phase, receipt run binding and business predicates before UAC.
  $pwshHost=Join-Path $PSHOME 'pwsh.exe'
- $raw=& $Python -B $step validate --spec $Spec --require-phase --pwsh $pwshHost
+ $raw=& $Python -B $step validate --spec $Spec --receipt $Receipt --require-phase --pwsh $pwshHost
  if($LASTEXITCODE -ne 0){
   $rejection=@{ok=$false;status='rejected';error_code='pre-elevation-contract-rejected'}
   $reason=(($raw|Out-String)|ConvertFrom-Json -ErrorAction SilentlyContinue).error_code
@@ -32,10 +32,7 @@ try{
  $receiptParent=[IO.Path]::GetDirectoryName($receiptPath)
  if(-not (Test-Path -LiteralPath $receiptParent -PathType Container)){throw 'receipt-parent-required'}
  if($Mode -ne 'Worker' -and ((Test-Path -LiteralPath ($receiptPath+'.launch.json')) -or (Test-Path -LiteralPath ($receiptPath+'.launched.json')))){throw 'launch-evidence-already-exists'}
- # RunEvidence supplies the same run/path check used by the eventual worker, without writes.
- $probe='import importlib.util,pathlib,sys; s=importlib.util.spec_from_file_location("step",sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);w=m.receipt_run(pathlib.Path(sys.argv[2]),None);w.output_path(sys.argv[3])'
- & $Python -B -c $probe $step $Spec $Receipt
- if($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $receiptPath)){throw 'receipt-path-not-new-in-current-run'}
+ if(-not $validated.receipt_path_valid -or (Test-Path -LiteralPath $receiptPath)){throw 'receipt-path-not-new-in-current-run'}
  if($Mode -eq 'Validate'){
   @{ok=$true;status='validated-not-elevated';phase=$validated.phase;spec_sha256=$validated.spec_sha256;pwsh_sha256=$validated.pwsh_sha256}|ConvertTo-Json -Compress
   return

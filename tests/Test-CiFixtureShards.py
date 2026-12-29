@@ -130,6 +130,32 @@ class FixtureShardTests(unittest.TestCase):
             'skill-supply-chain Prepare managed Python runtime must not use a Junction or SymbolicLink',
         )
 
+    def test_host_safety_python_diagnostics_no_overlap_with_fixture_profile(self):
+        step = self.steps['fixtures']
+        m = re.search(r"'--skip',\s*'([^']+)'", step['run'])
+        self.assertIsNotNone(m, 'fixtures Run module fixture tests must skip overlapping diagnostics.python suites')
+        skip_pattern = m.group(1)
+        code, diag_all, err = list_manifest_suites()
+        self.assertEqual(code, 0, err)
+        fixture_set = set(diag_all)
+        res_all = subprocess.run(
+            ['node', str(MANIFEST_RUNNER), '--list', '--module', 'host-safety', '--profile', 'diagnostics', '--kind', 'python'],
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=120,
+        )
+        self.assertEqual(res_all.returncode, 0, res_all.stderr)
+        diag_py = [line for line in res_all.stdout.splitlines() if line.strip()]
+        res_sel = subprocess.run(
+            ['node', str(MANIFEST_RUNNER), '--list', '--module', 'host-safety', '--profile', 'diagnostics', '--kind', 'python', '--skip', skip_pattern],
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=120,
+        )
+        self.assertEqual(res_sel.returncode, 0, res_sel.stderr)
+        selected = [line for line in res_sel.stdout.splitlines() if line.strip()]
+        # Every diagnostics.python suite must run in either python-node-fixtures or diagnostics (remote), never both or neither.
+        overlap = sorted(set(selected) & fixture_set)
+        missing = sorted(set(diag_py) - (set(selected) | fixture_set))
+        self.assertEqual(overlap, [], f'Overlapping diagnostics.python suites run twice: {overlap}')
+        self.assertEqual(missing, [], f'Uncovered diagnostics.python suites: {missing}')
+
 
 if __name__ == '__main__':
     unittest.main()

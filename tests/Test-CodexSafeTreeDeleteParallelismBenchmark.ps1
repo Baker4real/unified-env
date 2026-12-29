@@ -315,7 +315,8 @@ Assert-AllowedFixturePath -LiteralPath $evidenceHome
 Assert-AllowedFixturePath -LiteralPath $rawRoot
 
 if (-not ('CodexSafeTreeDelete.ParallelPurgeCoordinator' -as [type])) {
-    Add-Type -Path $identitySourcePath, $hashCacheSourcePath, $threadJournalSourcePath, $parallelPurgeSourcePath -ErrorAction Stop
+    . (Join-Path $projectRoot 'scripts\lib\CodexHostSafetyNativeLoader.ps1')
+    [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
 }
 if (-not ('CodexSafeTreeDeleteIssue40.FixtureTrees' -as [type])) {
     Add-Type -TypeDefinition @'

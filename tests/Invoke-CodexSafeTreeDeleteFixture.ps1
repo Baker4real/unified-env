@@ -24,6 +24,7 @@ param(
     [scriptblock]$FixtureLeafRetryElapsedMilliseconds,
     [scriptblock]$FixtureLeafRetryDelay,
     [scriptblock]$FixtureAfterBatchHistoryScan,
+    [scriptblock]$FixtureAbsentRecheckDelay,
     [switch]$Json,
     [Nullable[datetimeoffset]]$FixtureTrustedNowUtc,
     [Nullable[long]]$FixtureTrustedElapsedNowMilliseconds,
@@ -104,6 +105,9 @@ if ($null -ne $FixtureFileSystemCapabilities) {
 
 $batchPurgeTestArguments = @{
     AfterBatchHistoryScanForTest = $FixtureAfterBatchHistoryScan
+}
+if ($null -ne $FixtureAbsentRecheckDelay) {
+    $batchPurgeTestArguments.AbsentRecheckDelayForTest = $FixtureAbsentRecheckDelay
 }
 
 $result = Invoke-CodexSafeTreeDeleteMode `

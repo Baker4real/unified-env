@@ -114,7 +114,8 @@ Assert-True (Test-Path -LiteralPath $parallelPurgeSourcePath -PathType Leaf) 'RE
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
 
 if (-not ('CodexSafeTreeDelete.ParallelPurgeCoordinator' -as [type])) {
-    Add-Type -Path $identitySourcePath, $hashCacheSourcePath, $threadJournalSourcePath, $parallelPurgeSourcePath -ErrorAction Stop
+    . (Join-Path $projectRoot 'scripts\lib\CodexHostSafetyNativeLoader.ps1')
+    [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
 }
 
 $coordinatorType = 'CodexSafeTreeDelete.ParallelPurgeCoordinator' -as [type]

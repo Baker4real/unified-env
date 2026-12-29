@@ -13,7 +13,9 @@ param(
     [string]$BackupDir = 'D:\Apps\Google.Antigravity.Local',
     [string]$StateDir = '',
     [string]$EvidenceRoot = '',
-    [string]$MutexName = 'Local\AntigravityAddonsReconcileMutex'
+    [string]$MutexName = 'Local\AntigravityAddonsReconcileMutex',
+    [ValidateRange(-1, 600000)]
+    [int]$MutexWaitTimeoutMsForTest = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -611,6 +613,18 @@ function Repair-AntigravityUninstallRegistration {
     }
 }
 
+function Get-AntigravityMutexWaitTimeoutMs {
+    param(
+        [string]$SyncMode = $Mode,
+        [switch]$Relaunch = $RelaunchAfterUpdate,
+        [int]$OverrideMs = $MutexWaitTimeoutMsForTest
+    )
+    if ($OverrideMs -ge 0) { return $OverrideMs }
+    if ($Relaunch) { return 120000 }
+    if ($SyncMode -eq 'PostQuit') { return 0 }
+    return 120000
+}
+
 function Save-LastSync {
     param([object]$Payload)
     if (-not (Test-Path -LiteralPath $StateDir -PathType Container)) {
@@ -657,7 +671,7 @@ try {
     # Non-silent NSIS updates invoke Start Menu Antigravity.lnk -> LaunchAntigravity.exe (-Mode Apply)
     # while PostQuit holds the mutex building the new version's ASAR (~15-30s). Apply/Rebuild/Rollback
     # must wait up to 120s for the mutex rather than timing out at 5s and launching unpatched Antigravity.
-    $waitMs = if ($RelaunchAfterUpdate) { 120000 } elseif ($Mode -eq 'PostQuit') { 0 } else { 120000 }
+    $waitMs = Get-AntigravityMutexWaitTimeoutMs -SyncMode $Mode -Relaunch:$RelaunchAfterUpdate -OverrideMs $MutexWaitTimeoutMsForTest
     try {
         $acquired = $mutex.WaitOne($waitMs)
     } catch [Threading.AbandonedMutexException] {

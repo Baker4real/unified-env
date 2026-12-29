@@ -362,20 +362,31 @@ function Invoke-BatchPurge {
         [Parameter(Mandatory)][object]$Fixture,
         [Parameter(Mandatory)][string[]]$TargetPaths,
         [AllowNull()][string]$KillSwitchValue,
-        [scriptblock]$AfterScan
+        [scriptblock]$AfterScan,
+        [switch]$UseProductionAbsentRecheckDelay,
+        [scriptblock]$AbsentRecheckDelay
     )
 
     try {
         [Environment]::SetEnvironmentVariable($killSwitchName, $KillSwitchValue)
-        return & $entryPath `
-            -Mode BatchPurge `
-            -TargetPaths $TargetPaths `
-            -CapabilityRoot $Fixture.root `
-            -ConfirmApply `
-            -ConfirmPurge `
-            -FixturePolicyPath $Fixture.policyPath `
-            -FixtureEvidenceRoot $Fixture.evidenceRoot `
-            -FixtureAfterBatchHistoryScan $AfterScan
+        $invokeArguments = @{
+            Mode = 'BatchPurge'
+            TargetPaths = $TargetPaths
+            CapabilityRoot = $Fixture.root
+            ConfirmApply = $true
+            ConfirmPurge = $true
+            FixturePolicyPath = $Fixture.policyPath
+            FixtureEvidenceRoot = $Fixture.evidenceRoot
+            FixtureAfterBatchHistoryScan = $AfterScan
+        }
+        if (-not $UseProductionAbsentRecheckDelay) {
+            $invokeArguments.FixtureAbsentRecheckDelay = if ($null -ne $AbsentRecheckDelay) {
+                $AbsentRecheckDelay
+            } else {
+                { param($probeIndex) }
+            }
+        }
+        return & $entryPath @invokeArguments
     } finally {
         [Environment]::SetEnvironmentVariable($killSwitchName, $originalKillSwitch)
     }
@@ -490,7 +501,9 @@ try {
     New-TerminalHistoryRecord -Fixture $switchFixture -RelativePath 'run-b\transaction.json' -TargetPath $switchTargets[1]
     New-TerminalHistoryRecord -Fixture $switchFixture -RelativePath 'legacy\deep\transaction.json' -TargetPath $switchTargets[2]
 
-    $singleFast = Invoke-BatchPurge -Fixture $switchFixture -TargetPaths @($switchTargets[0]) -KillSwitchValue $null
+    # 首个缺席目标调用显式走真实生产默认 2×200ms 退避路径（不注入 AbsentRecheckDelayForTest），
+    # 其余重复缺席调用通过 fixture delay seam 验证 3 次探测而不叠加冗余等待。
+    $singleFast = Invoke-BatchPurge -Fixture $switchFixture -TargetPaths @($switchTargets[0]) -KillSwitchValue $null -UseProductionAbsentRecheckDelay
     Assert-HistoryScanShape -Result $singleFast -Scope '单目标 fast'
     Assert-True ($singleFast.completed -eq $true -and $singleFast.alreadyAbsentCount -eq 1) `
         '单目标 fast 批次必须照常报告 already-absent'
@@ -503,7 +516,14 @@ try {
     Assert-True ([long]$singleFast.historyScan.fullyAuthenticated -eq 1) '只有回退的文件需要在扫描阶段完整参考认证'
     Assert-True ($null -eq $singleFast.historyScan.PSObject.Properties['failure']) '成功扫描不得带 failure'
 
-    $multiFast = Invoke-BatchPurge -Fixture $switchFixture -TargetPaths $switchTargets -KillSwitchValue $null
+    $recheckDelayProbes = [Collections.Generic.List[int]]::new()
+    $multiFast = Invoke-BatchPurge `
+        -Fixture $switchFixture `
+        -TargetPaths $switchTargets `
+        -KillSwitchValue $null `
+        -AbsentRecheckDelay ({ param($probeIndex) [void]$recheckDelayProbes.Add([int]$probeIndex) }.GetNewClosure())
+    Assert-True (($recheckDelayProbes.ToArray() -join ',') -ceq '1,2,1,2,1,2') `
+        "三目标缺席复核必须仍对每个目标完整执行 3 次探测（2 次退避）：$($recheckDelayProbes.ToArray() -join ',')"
     Assert-HistoryScanShape -Result $multiFast -Scope '三目标 fast'
     Assert-True ($multiFast.targetCount -eq 3 -and $multiFast.alreadyAbsentCount -eq 3) `
         '三目标 fast 批次必须逐目标 already-absent'
@@ -749,6 +769,8 @@ try {
         "生产入口不得暴露 fixture 或测试钩子参数：$($exposedTestParameters -join ',')"
     Assert-True (-not [IO.File]::ReadAllText($productionEntryPath).Contains('AfterBatchHistoryScan')) `
         '生产入口不得把 BatchPurge 扫描后钩子传给库函数'
+    Assert-True (-not [IO.File]::ReadAllText($productionEntryPath).Contains('AbsentRecheckDelay')) `
+        '生产入口不得把 BatchPurge 缺席复核退避测试钩子传给库函数'
 
     # --- 切片 8：预筛的三种裁决（全部位于规范位置，目标都不存在，批处理不写任何东西）---
     # 排除：v3 终态、targetPath 不在本批的 live 记录、带 BOM 的终态。候选：targetPath 只差

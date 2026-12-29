@@ -76,7 +76,10 @@ function Invoke-DeployTool {
         [string]$PreviousClosureSha256,
         [int]$StopAfterPhase = 0,
         [int]$GateWaitSeconds = 0,
-        [int]$InstalledShimGateWaitSeconds = 0
+        [int]$InstalledShimGateWaitSeconds = 0,
+        [int]$DrainPollIntervalMs = 200,
+        [int]$GateProofWaitMs = 200,
+        [switch]$UseProductionTimings
     )
     $arguments = @{
         Mode = $Mode
@@ -97,6 +100,14 @@ function Invoke-DeployTool {
     }
     if ($InstalledShimGateWaitSeconds -gt 0) {
         $arguments.InstalledShimGateWaitSecondsForTest = $InstalledShimGateWaitSeconds
+    }
+    if (-not $UseProductionTimings) {
+        if ($DrainPollIntervalMs -gt 0) {
+            $arguments.DrainPollIntervalMsForTest = $DrainPollIntervalMs
+        }
+        if ($GateProofWaitMs -gt 0) {
+            $arguments.GateProofWaitMsForTest = $GateProofWaitMs
+        }
     }
     & $deployTool @arguments
 }
@@ -366,10 +377,10 @@ try {
     [void][IO.Directory]::CreateDirectory($fixtureRoot)
 
     if ($Slice -ceq 'S1-S4') {
-    # ---- S1：BootstrapGate → Deploy 全路径 ----
+    # ---- S1：BootstrapGate → Deploy 全路径（不传轮询/proof 覆盖，保留生产默认路径回归）----
     $s1 = New-ScenarioRoot -Name 's1'
     Write-Output 'STEP s1-bootstrap'
-    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'full-run' -Scenario $s1 -PreviousClosureSha256 $currentClosure | Out-Null
+    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'full-run' -Scenario $s1 -PreviousClosureSha256 $currentClosure -UseProductionTimings | Out-Null
     Assert-True (-not [IO.File]::Exists((Join-Path $s1.StateRoot 'maintenance.json'))) 'BootstrapGate 后 marker 不得存在'
     $gateShimText = [IO.File]::ReadAllText($s1.ShimPath)
     Assert-True ($gateShimText -cmatch 'CodexSafeTreeDeleteDeployment' -or
@@ -377,7 +388,7 @@ try {
     # #93：不传 InstalledShimGateWaitSecondsForTest 时，安装的 shim 保持生产默认等锁 2 分钟。
     Assert-True ($gateShimText.Contains('[TimeSpan]::FromMinutes(2)')) '未传等锁覆盖时安装的 shim 必须保持生产默认 2 分钟'
     Write-Output 'STEP s1-deploy'
-    Invoke-DeployTool -Mode Deploy -DeploymentId 'full-run' -Scenario $s1 | Out-Null
+    Invoke-DeployTool -Mode Deploy -DeploymentId 'full-run' -Scenario $s1 -UseProductionTimings | Out-Null
     Assert-True (-not [IO.File]::Exists((Join-Path $s1.StateRoot 'maintenance.json'))) 'complete 后 marker 必须删除'
     $receipt = Get-Content -Raw -LiteralPath (Join-Path $s1.StateRoot 'deployments\full-run\final-receipt.json') | ConvertFrom-Json
     Assert-True ([string]$receipt.outcome -ceq 'complete') 'happy path final receipt 必须 complete'
@@ -495,7 +506,7 @@ try {
         $process = Start-Process -FilePath 'pwsh' `
             -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $s9.ShimPath, '-Mode', 'Status') `
             -PassThru -WindowStyle Hidden
-        Start-Sleep -Seconds 4
+        Start-Sleep -Milliseconds 1200
         Assert-True (-not $process.HasExited) '外部持锁时 shim 调用必须被 gate 等待'
         if (-not $process.HasExited) { [void]$process.Kill() }
     } finally {
@@ -526,6 +537,14 @@ try {
         & $deployTool -Mode Deploy -DeploymentId 'seam-misuse' -InstalledShimGateWaitSecondsForTest 5 | Out-Null
     }
     Assert-True ($misuseShimWait -match '测试 seam') "shim 等锁覆盖 seam 滥用拒绝必须指向测试 seam：$misuseShimWait"
+    $misuseDrainPoll = Assert-Throws -Message 'DrainPollIntervalMsForTest 不带测试 seam 必须拒绝' -Action {
+        & $deployTool -Mode Deploy -DeploymentId 'seam-misuse' -DrainPollIntervalMsForTest 200 | Out-Null
+    }
+    Assert-True ($misuseDrainPoll -match '测试 seam') "drain 轮询 seam 滥用拒绝必须指向测试 seam：$misuseDrainPoll"
+    $misuseGateProof = Assert-Throws -Message 'GateProofWaitMsForTest 不带测试 seam 必须拒绝' -Action {
+        & $deployTool -Mode Deploy -DeploymentId 'seam-misuse' -GateProofWaitMsForTest 200 | Out-Null
+    }
+    Assert-True ($misuseGateProof -match '测试 seam') "gate proof seam 滥用拒绝必须指向测试 seam：$misuseGateProof"
     $gateProject = New-GateHolderProjectRoot
     $gateLive = New-GateHolderScenario -Name 'gh-live' -GateProjectRoot $gateProject
     $gateStale = New-GateHolderScenario -Name 'gh-stale' -GateProjectRoot $gateProject
@@ -561,7 +580,7 @@ exit 3
         Assert-True (-not $poller.Process.HasExited -and [datetime]::UtcNow -lt $pollerDeadline) '面包屑观察进程未就绪'
         Start-Sleep -Milliseconds 100
     }
-    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateLive -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 10 | Out-Null
+    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateLive -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 3 -GateProofWaitMs 1200 | Out-Null
     [IO.File]::WriteAllText($pollerStop, '')
     [void](Complete-FixturePwsh -Call $poller -TimeoutSeconds 60)
     Assert-True ([IO.File]::Exists($deployObserved)) '部署工具持锁期间必须写面包屑'
@@ -575,10 +594,10 @@ exit 3
     Assert-True ($installedShimText.Contains($holderLibText.TrimEnd()) -and
         -not $installedShimText.Contains("'lib\CodexSafeTreeDeleteGateHolder.ps1'")) '安装的 gate shim 必须内联同源 gate holder lib 且不再 dot-source'
     # #93：经 InstalledShimGateWaitSecondsForTest 安装的 shim 等锁上限被重写为测试值。
-    Assert-True ($installedShimText.Contains('[TimeSpan]::FromSeconds(10)') -and
-        -not $installedShimText.Contains('[TimeSpan]::FromMinutes(2)')) '经测试 seam 安装的 shim 等锁上限必须重写为 10 秒'
-    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateStale -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 10 | Out-Null
-    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateUnwritable -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 10 | Out-Null
+    Assert-True ($installedShimText.Contains('[TimeSpan]::FromSeconds(3)') -and
+        -not $installedShimText.Contains('[TimeSpan]::FromMinutes(2)')) '经测试 seam 安装的 shim 等锁上限必须重写为 3 秒'
+    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateStale -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 3 | Out-Null
+    Invoke-DeployTool -Mode BootstrapGate -DeploymentId 'gate-holder' -Scenario $gateUnwritable -PreviousClosureSha256 ('0' * 64) -InstalledShimGateWaitSeconds 3 | Out-Null
 
     # 存活持锁者：面包屑只含四个字段，mode 来自 -Mode，不记录其它参数值。
     Write-Output 'STEP s10-holders'
@@ -625,13 +644,13 @@ exit 3
     Wait-GateShimEntered -Scenario $gateUnwritable -Call $unwritableHolder
     Assert-True (@([IO.Directory]::GetFiles($gateUnwritable.StateRoot)).Count -eq 0) '不可写目录下不得留下面包屑或临时文件'
 
-    # 三路 shim 等待者（经 #93 seam 安装为 10 秒超时）与进程内部署工具（6 秒超时）并行等锁。
+    # 三路 shim 等待者（经 #93 seam 安装为 3 秒超时）与进程内部署工具（2 秒超时）并行等锁。
     Write-Output 'STEP s10-waiters'
     $liveWaiter = Start-FixturePwsh -File $gateLive.ShimPath -Arguments @('-Mode', 'Status', '-SignalRoot', $gateLive.SignalRoot)
     $staleWaiter = Start-FixturePwsh -File $gateStale.ShimPath -Arguments @('-Mode', 'Status', '-SignalRoot', $gateStale.SignalRoot)
     $unknownWaiter = Start-FixturePwsh -File $gateUnwritable.ShimPath -Arguments @('-Mode', 'Status', '-SignalRoot', $gateUnwritable.SignalRoot)
     $deployTimeout = Assert-Throws -Message '外部持锁时部署工具必须等锁超时' -Action {
-        Invoke-DeployTool -Mode Deploy -DeploymentId 'gate-holder-wait' -Scenario $gateLive -GateWaitSeconds 6 | Out-Null
+        Invoke-DeployTool -Mode Deploy -DeploymentId 'gate-holder-wait' -Scenario $gateLive -GateWaitSeconds 2 | Out-Null
     }
     Assert-True ($deployTimeout.StartsWith('deployment mutex acquire timeout', [StringComparison]::Ordinal)) `
         "部署工具超时消息前缀不得改变：$deployTimeout"
@@ -646,7 +665,7 @@ exit 3
     Assert-True ([int]$liveTimeoutHolder.pid -eq $liveHolder.ProcessId -and [string]$liveTimeoutHolder.mode -ceq 'Purge') `
         'holder 必须指向持锁 shim 及其 -Mode'
     Assert-True ([string]$liveTimeoutHolder.acquiredAtUtc -ceq [string]$liveBreadcrumb.acquiredAtUtc) 'holder.acquiredAtUtc 必须来自面包屑'
-    Assert-True ([long]$liveTimeoutHolder.heldSeconds -ge 8) "heldSeconds 必须反映持锁时长：$($liveTimeoutHolder.heldSeconds)"
+    Assert-True ([long]$liveTimeoutHolder.heldSeconds -ge 2) "heldSeconds 必须反映持锁时长：$($liveTimeoutHolder.heldSeconds)"
     Assert-True ($liveTimeoutHolder.stale -eq $false) '存活持锁者 stale 必须为 false'
 
     $staleTimeoutHolder = Get-GateTimeoutHolder -Result (Complete-FixturePwsh -Call $staleWaiter) -Label 'gh-stale'
@@ -703,7 +722,8 @@ exit 0
         return Start-FixturePwsh -File $deployTool -Arguments @(
             '-Mode', 'Deploy', '-DeploymentId', $DeploymentId,
             '-StateRootForTest', $Scenario.StateRoot, '-ShimPathForTest', $Scenario.ShimPath,
-            '-ProjectRootForTest', $Scenario.ProjectRoot, '-MutexNameForTest', $Scenario.MutexName)
+            '-ProjectRootForTest', $Scenario.ProjectRoot, '-MutexNameForTest', $Scenario.MutexName,
+            '-DrainPollIntervalMsForTest', '250', '-GateProofWaitMsForTest', '200')
     }
 
     if ($Slice -ceq 'S11a-S12') {
@@ -744,9 +764,9 @@ exit 0
         if ([datetime]::UtcNow -gt $drainDeadline) { throw 's11b 部署 90s 内未进入 drain（30-marker-active 缺失）' }
         Start-Sleep -Milliseconds 100
     }
-    # 三个 drain 轮次窗口（每轮 = 一次全机进程枚举 + 5s 间隔）：seam 若失效（标记进程被
-    # 忽略），两轮稳定零清单约 10s 内就会写出 40-legacy-drained。
-    Start-Sleep -Seconds 18
+    # 六个以上 drain 轮次窗口（每轮 250ms 间隔）：seam 若失效（标记进程被忽略），
+    # 两轮稳定零清单约 0.5-1s 内就会写出 40-legacy-drained。
+    Start-Sleep -Milliseconds 1800
     Assert-True (-not [IO.File]::Exists($drainedPath)) '带 state root 标记的进程必须仍然阻塞 legacy drain'
     [IO.File]::WriteAllText((Join-Path $s11bSignals 'sim-release'), '')
     $deployMarkedResult = Complete-FixturePwsh -Call $deployMarked -TimeoutSeconds 150

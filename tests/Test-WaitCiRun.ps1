@@ -10,12 +10,13 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $waitScript = Join-Path $projectRoot 'scripts\Wait-CiRun.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
+$nodeExe = (Get-Command -Name node -CommandType Application | Select-Object -First 1).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
 # 子进程按 UTF-8 输出中文，捕获时按 UTF-8 解码。
 [Console]::OutputEncoding = $utf8
 $FixtureRoot = [IO.Path]::GetFullPath($FixtureRoot)
 [void][IO.Directory]::CreateDirectory($FixtureRoot)
-$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.ps1'
+$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.cjs'
 $statePath = Join-Path $FixtureRoot 'state.json'
 $logPath = Join-Path $FixtureRoot 'log-failed.txt'
 $pathGhRoot = Join-Path $FixtureRoot 'path-gh'
@@ -28,34 +29,45 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 [IO.File]::WriteAllText($fakeGhPath, @'
-$ErrorActionPreference = 'Stop'
-# 替身 gh：run list --commit <sha> 按顺序输出 lists，run view 9001 --json … 输出 runJson，--log-failed 输出 logPath 的内容。
-$utf8 = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = $utf8
-$state = [IO.File]::ReadAllText($env:FAKE_GH_WAIT_STATE, $utf8) | ConvertFrom-Json -AsHashtable
-$route = 'unsupported'
-if ($args.Count -ge 2 -and [string]$args[0] -ceq 'run' -and [string]$args[1] -ceq 'list') {
-    $commit = [array]::IndexOf([string[]]$args, '--commit')
-    if ($commit -ge 0 -and $commit + 1 -lt $args.Count -and [string]$args[$commit + 1] -ceq $state['sha']) { $route = 'list' }
-} elseif ($args.Count -ge 4 -and [string]$args[0] -ceq 'run' -and [string]$args[1] -ceq 'view' -and [string]$args[2] -ceq '9001') {
-    if ([string]$args[3] -ceq '--json') { $route = 'view' } elseif ([string]$args[3] -ceq '--log-failed') { $route = 'log' }
+'use strict';
+const fs = require('node:fs');
+// 替身 gh：run list --commit <sha> 按顺序输出 lists，run view 9001 --json … 输出 runJson，--log-failed 输出 logPath 的内容。
+const statePath = process.env.FAKE_GH_WAIT_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const args = process.argv.slice(2);
+let route = 'unsupported';
+if (args.length >= 2 && args[0] === 'run' && args[1] === 'list') {
+  const commitIdx = args.indexOf('--commit');
+  if (commitIdx >= 0 && commitIdx + 1 < args.length && args[commitIdx + 1] === state.sha) route = 'list';
+} else if (args.length >= 4 && args[0] === 'run' && args[1] === 'view' && args[2] === '9001') {
+  if (args[3] === '--json') route = 'view';
+  else if (args[3] === '--log-failed') route = 'log';
 }
-$state['calls'] = @($state['calls']) + @($route)
-$lists = @($state['lists'])
-$listIndex = [Math]::Min(@($state['calls'] | Where-Object { $_ -ceq 'list' }).Count, $lists.Count) - 1
-[IO.File]::WriteAllText($env:FAKE_GH_WAIT_STATE, ($state | ConvertTo-Json -Depth 4), $utf8)
-if ($state['failing']) {
-    [Console]::Error.WriteLine('Get "https://api.github.com/repos/fixture/repo/actions/runs": EOF')
-    exit 1
+state.calls.push(route);
+const listCount = state.calls.filter((c) => c === 'list').length;
+const listIndex = Math.min(listCount, state.lists.length) - 1;
+fs.writeFileSync(statePath, JSON.stringify(state), 'utf8');
+if (state.failing) {
+  fs.writeSync(2, 'Get "https://api.github.com/repos/fixture/repo/actions/runs": EOF\n');
+  process.exit(1);
 }
-if ($route -ceq 'list') { [Console]::Out.WriteLine($lists[$listIndex]) }
-elseif ($route -ceq 'view') { [Console]::Out.WriteLine($state['runJson']) }
-elseif ($route -ceq 'log') { [Console]::Out.Write([IO.File]::ReadAllText($state['logPath'], $utf8)) }
-else { [Console]::Error.WriteLine('fake gh: unsupported call ' + ($args -join ' ')); exit 2 }
-exit 0
+if (route === 'list') {
+  fs.writeSync(1, state.lists[listIndex] + '\n');
+  process.exit(0);
+}
+if (route === 'view') {
+  fs.writeSync(1, state.runJson + '\n');
+  process.exit(0);
+}
+if (route === 'log') {
+  fs.writeSync(1, fs.readFileSync(state.logPath));
+  process.exit(0);
+}
+fs.writeSync(2, 'fake gh: unsupported call ' + args.join(' ') + '\n');
+process.exit(2);
 '@, $utf8)
 [void][IO.Directory]::CreateDirectory($pathGhRoot)
-[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" -NoProfile -NonInteractive -File `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $pwsh, $fakeGhPath), $utf8)
+[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $nodeExe, $fakeGhPath), $utf8)
 
 function Get-ListJson([string]$Status, [string]$Conclusion) {
     $run = [ordered]@{ databaseId = 9001; status = $Status; conclusion = $Conclusion; displayTitle = 'fix: 演示'; url = $runUrl }
@@ -81,8 +93,46 @@ function Get-FakeCall {
     ([IO.File]::ReadAllText($statePath, $utf8) | ConvertFrom-Json -AsHashtable)['calls']
 }
 
+function Invoke-WaitInProcess([hashtable]$Params) {
+    $previousState = $env:FAKE_GH_WAIT_STATE
+    $previousPath = $env:PATH
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $env:FAKE_GH_WAIT_STATE = $statePath
+    $env:PATH = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
+    $output = @()
+    $caughtErr = ''
+    try {
+        $resolvedGh = Get-Command -Name gh | Select-Object -First 1
+        Assert-True ($resolvedGh.Source -eq $pathGhCmd) ('gh 应解析到替身 {0}，实际是 {1}' -f $pathGhCmd, $resolvedGh.Source)
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        try {
+            $output = @(& $waitScript @Params 2>&1)
+            $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        } catch {
+            $exitCode = 1
+            $caughtErr = $_.Exception.Message
+        }
+        $consoleErr = $errWriter.ToString().Trim()
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $env:FAKE_GH_WAIT_STATE = $previousState
+        $env:PATH = $previousPath
+    }
+    $errParts = @($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+    if ($consoleErr) { $errParts += $consoleErr }
+    if ($caughtErr) { $errParts += $caughtErr }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = @($output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+        stderr = ($errParts -join ' ')
+    }
+}
+
 # 用 -File 运行：脚本的 exit 码就是进程退出码（-Command 会把非零的 exit 码都折成 1）。
-function Invoke-Wait([string[]]$Arguments) {
+function Invoke-WaitProcess([string[]]$Arguments) {
     $previousState = $env:FAKE_GH_WAIT_STATE
     $previousPath = $env:PATH
     $env:FAKE_GH_WAIT_STATE = $statePath
@@ -111,12 +161,12 @@ Set-FakeState @('[]', (Get-ListJson 'in_progress' ''), (Get-ListJson 'completed'
     (New-Job 'lint' 'success' '2026-10-29T02:38:18Z' '2026-10-29T02:39:33Z' @())
     (New-Job 'shared fixtures' 'skipped' $null $null @())
 ))
-$result = Invoke-Wait ($poll + @('-TimeoutMinutes', '5'))
+$result = Invoke-WaitInProcess @{ Sha = $sha; PollSeconds = 0; TimeoutMinutes = 5 }
 $expected = @("run 9001 success: fix: 演示 $runUrl", 'success 75s lint', 'skipped - shared fixtures')
 Assert-True ($result.exitCode -eq 0 -and ($result.stdout -join "`n") -ceq ($expected -join "`n")) ("通过的 run 应退出 0 并列出 job：{0} {1}`n{2}" -f $result.exitCode, $result.stderr, ($result.stdout -join "`n"))
 Assert-True ((@(Get-FakeCall) -join ',') -ceq 'list,list,list,view') ('应查到 run 跑完才读 job：{0}' -f (@(Get-FakeCall) -join ','))
 
-# 跑完但没通过：job 列表后面附失败摘要，退出 1。
+# 跑完但没通过：job 列表后面附失败摘要，退出 1（保留真实外层 pwsh -File 子进程端到端冒烟）。
 $logLines = @(
     "shared fixtures`tRun module fixture tests`t2026-10-29T02:40:01.1234567Z Running Test-Beta.ps1"
     "shared fixtures`tRun module fixture tests`t2026-10-29T02:40:02.1234567Z Exception: 部署源有未提交的改动"
@@ -127,7 +177,7 @@ Set-FakeState @((Get-ListJson 'completed' 'failure')) (Get-RunJson 'failure' @(
     (New-Job 'lint' 'success' '2026-10-29T02:38:18Z' '2026-10-29T02:39:33Z' @())
     (New-Job 'shared fixtures' 'failure' '2026-10-29T02:38:18Z' '2026-10-29T02:40:04Z' @([ordered]@{ number = 4; name = 'Run module fixture tests'; status = 'completed'; conclusion = 'failure' }))
 ))
-$result = Invoke-Wait ($poll + @('-TimeoutMinutes', '5'))
+$result = Invoke-WaitProcess ($poll + @('-TimeoutMinutes', '5'))
 $expected = @(
     "run 9001 failure: fix: 演示 $runUrl"
     'success 75s lint'
@@ -145,18 +195,18 @@ Assert-True ((@(Get-FakeCall) -join ',') -ceq 'list,view,view,log') ('应读 job
 
 # 等满时间 run 仍在跑：至少查一次，不输出 job，stderr 说明 run 的状态，退出 2。
 Set-FakeState @((Get-ListJson 'in_progress' ''))
-$result = Invoke-Wait ($poll + @('-TimeoutMinutes', '0'))
+$result = Invoke-WaitInProcess @{ Sha = $sha; PollSeconds = 0; TimeoutMinutes = 0 }
 Assert-True ($result.exitCode -eq 2 -and $result.stdout.Count -eq 0 -and $result.stderr -match "run 仍是 in_progress：$([regex]::Escape($runUrl))") ('仍在跑的 run 应退出 2 并说明：{0} {1}' -f $result.exitCode, $result.stderr)
 Assert-True ((@(Get-FakeCall) -join ',') -ceq 'list') '超时为 0 时只查一次'
 
 # 查询一直失败：不算结论，等满时间后 stderr 给出 gh 的报错，退出 2。
 Set-FakeState @('[]') -Failing
-$result = Invoke-Wait ($poll + @('-TimeoutMinutes', '0'))
+$result = Invoke-WaitInProcess @{ Sha = $sha; PollSeconds = 0; TimeoutMinutes = 0 }
 Assert-True ($result.exitCode -eq 2 -and $result.stdout.Count -eq 0 -and $result.stderr -match '最后一次查询失败（gh 退出码 1：.*EOF') ('查询失败时应退出 2 并带上 gh 的报错：{0} {1}' -f $result.exitCode, $result.stderr)
 
 # 短 SHA 在 gh 里什么也查不到：参数校验直接拒绝，不调用 gh。
 Set-FakeState @('[]')
-$result = Invoke-Wait @('-Sha', '0123456', '-PollSeconds', '0', '-TimeoutMinutes', '0')
+$result = Invoke-WaitInProcess @{ Sha = '0123456'; PollSeconds = 0; TimeoutMinutes = 0 }
 Assert-True ($result.exitCode -ne 0 -and $result.stderr -match 'Sha') ('短 SHA 应被参数校验拒绝：{0} {1}' -f $result.exitCode, $result.stderr)
 Assert-True (@(Get-FakeCall).Count -eq 0) '短 SHA 不应调用 gh'
 

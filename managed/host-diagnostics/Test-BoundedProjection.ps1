@@ -14,7 +14,7 @@ $pwsh = (Get-Command pwsh).Source
 $checks = [System.Collections.Generic.List[object]]::new()
 $sourceHashes = @{}
 
-function Invoke-Case([string]$Name, [object[]]$Sources, [int]$Budget) {
+function Invoke-Case([string]$Name, [object[]]$Sources, [int]$Budget, [switch]$Subprocess) {
     foreach ($source in $Sources) {
         if (-not $sourceHashes.ContainsKey($source.path) -and (Test-Path -LiteralPath $source.path -PathType Leaf)) {
             $sourceHashes[$source.path] = (Get-FileHash -LiteralPath $source.path).Hash
@@ -22,27 +22,53 @@ function Invoke-Case([string]$Name, [object[]]$Sources, [int]$Budget) {
     }
     $specPath = Join-Path $runRoot ($Name + '.spec.json')
     @{ sources = $Sources } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $specPath -Encoding utf8
-    $start = [Diagnostics.ProcessStartInfo]::new($pwsh)
-    $start.UseShellExecute = $false; $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $script, '-InputSpecPath', $specPath, '-MaxTotalBytes', [string]$Budget)) {
-        $start.ArgumentList.Add($argument)
+    if ($Subprocess) {
+        $start = [Diagnostics.ProcessStartInfo]::new($pwsh)
+        $start.UseShellExecute = $false; $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+        $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $script, '-InputSpecPath', $specPath, '-MaxTotalBytes', [string]$Budget)) {
+            $start.ArgumentList.Add($argument)
+        }
+        $child = [Diagnostics.Process]::Start($start)
+        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
+        $stderrTask = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        $output = $stdoutTask.GetAwaiter().GetResult()
+        $errors = $stderrTask.GetAwaiter().GetResult()
+        $code = $child.ExitCode
+        $child.Dispose()
+    } else {
+        $global:LASTEXITCODE = 0
+        $raw = @(& $script -InputSpecPath $specPath -MaxTotalBytes $Budget 2>&1)
+        $code = [int]$global:LASTEXITCODE
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $errLines = [Collections.Generic.List[string]]::new()
+        $outLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        $output = if ($outLines.Count -gt 0) { ($outLines -join "`r`n") + "`r`n" } else { '' }
+        $errors = $errLines -join "`r`n"
     }
-    $child = [Diagnostics.Process]::Start($start)
-    $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-    $stderrTask = $child.StandardError.ReadToEndAsync()
-    $child.WaitForExit()
-    $output = $stdoutTask.GetAwaiter().GetResult()
-    $errors = $stderrTask.GetAwaiter().GetResult()
-    $code = $child.ExitCode
-    $child.Dispose()
     if ($errors.Length -gt 0) { throw "$Name wrote unexpected stderr; raw diagnostics are withheld." }
     if ([Text.Encoding]::UTF8.GetByteCount($output) -gt $Budget) { throw "$Name exceeded total output budget." }
     $json = $output.TrimEnd([char[]]"`r`n")
     $json | Set-Content -LiteralPath (Join-Path $runRoot ($Name + '.result.json')) -Encoding utf8
     return @{ result = ($json | ConvertFrom-Json -AsHashtable); json = $json; exitCode = $code }
+}
+
+function Invoke-DirectInProcess([hashtable]$Parameters) {
+    $global:LASTEXITCODE = 0
+    $raw = @(& $script @Parameters 2>&1)
+    $code = [int]$global:LASTEXITCODE
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $errLines = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+    if ($errLines.Count -gt 0) { throw 'Direct projection wrote unexpected stderr.' }
+    $json = (@($raw | ForEach-Object { [string]$_ }) -join [Environment]::NewLine)
+    return @{ json = $json; exitCode = $code }
 }
 
 $markdownPath = Join-Path $runRoot 'sections.md'
@@ -140,9 +166,9 @@ if ($missingSection.exitCode -ne 1 -or $missingSection.result.sources[0].status 
     $missingSection.result.sources[0].sectionEndLine -ne 0) { throw 'A missing or fence-only Markdown title fell back to whole-file text.' }
 $checks.Add(@{ name = 'markdown-missing-and-ambiguous-titles-fail-without-content'; status = 'pass' })
 
-$directSectionOutput = @(& $pwsh -NoProfile -NonInteractive -File $script -LiteralPath $markdownPath -MarkdownSection '目标章节' -StartLine 4 -Contains '正文' -MaxRows 1 -MaxTotalBytes 1000)
-$directSectionCode = $LASTEXITCODE
-$directSectionJson = $directSectionOutput -join [Environment]::NewLine
+$directSectionCall = Invoke-DirectInProcess @{ LiteralPath = $markdownPath; MarkdownSection = '目标章节'; StartLine = 4; Contains = '正文'; MaxRows = 1; MaxTotalBytes = 1000 }
+$directSectionCode = $directSectionCall.exitCode
+$directSectionJson = $directSectionCall.json
 if ($directSectionCode -ne 0) { throw 'Direct Markdown section entry failed.' }
 $directSection = $directSectionJson | ConvertFrom-Json -AsHashtable
 if ([Text.Encoding]::UTF8.GetByteCount($directSectionJson) + 2 -gt 1000 -or $directSection.sources.Count -ne 1 -or
@@ -154,8 +180,9 @@ $checks.Add(@{ name = 'direct-markdown-section-composes-with-existing-window-fil
 $containsHelp = Get-Help $script -Parameter Contains
 $containsHelpText = $containsHelp.description | Out-String
 if ($containsHelpText -notmatch 'fixed substring|固定子串') { throw 'Contains help does not declare fixed-substring semantics.' }
-$regexLookingContainsJson = @(& $pwsh -NoProfile -NonInteractive -File $script -LiteralPath $markdownPath -Contains '正文|子节' -MaxRows 10 -MaxTotalBytes 1000) -join "`n"
-$regexLookingContainsCode = $LASTEXITCODE
+$regexLookingContainsCall = Invoke-DirectInProcess @{ LiteralPath = $markdownPath; Contains = '正文|子节'; MaxRows = 10; MaxTotalBytes = 1000 }
+$regexLookingContainsJson = $regexLookingContainsCall.json
+$regexLookingContainsCode = $regexLookingContainsCall.exitCode
 $regexLookingContains = $regexLookingContainsJson | ConvertFrom-Json -AsHashtable
 if ($regexLookingContainsCode -ne 0 -or $regexLookingContains.sources[0].matchedRows -ne 0 -or $regexLookingContains.sources[0].rows.Count -ne 0) {
     throw 'Contains treated a regular expression as a fixed substring.'
@@ -185,8 +212,9 @@ if ($psCase.exitCode -ne 0 -or $psSelection.functionMatches -ne 1 -or $psSelecti
     $psCase.json -match 'decoy|OUTSIDE_FUNCTION|AFTER_FUNCTION|SYNTH_POWERSHELL_(?:MULTILINE_)?SECRET_') {
     throw 'PowerShell lookup did not project only the exact AST function with original lines and redaction.'
 }
-$directPsJson = @(& $pwsh -NoProfile -NonInteractive -File $script -LiteralPath $psSourcePath -PowerShellFunction 'Get-Target' -Contains '中文正文' -MaxRows 1 -MaxTotalBytes 800) -join "`n"
-$directPsCode = $LASTEXITCODE
+$directPsCall = Invoke-DirectInProcess @{ LiteralPath = $psSourcePath; PowerShellFunction = 'Get-Target'; Contains = '中文正文'; MaxRows = 1; MaxTotalBytes = 800 }
+$directPsJson = $directPsCall.json
+$directPsCode = $directPsCall.exitCode
 $directPs = $directPsJson | ConvertFrom-Json -AsHashtable
 if ($directPsCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($directPsJson) + 2 -gt 800 -or
     $directPs.sources[0].rows[0].line -ne 5 -or $directPs.sources[0].omittedRows -ne 1) {
@@ -257,7 +285,7 @@ if ($window.exitCode -ne 0 -or $window.result.sources[0].rows[0].line -ne 249 -o
     $window.result.sources[0].emittedRows -ne 1 -or -not $window.json.Contains('[value clipped]')) { throw 'Line window failed.' }
 $checks.Add(@{ name = 'line-window-value-limit'; status = 'pass' })
 
-$missing = Invoke-Case 'missing-source' @(@{ path = (Join-Path $runRoot 'missing.txt'); format = 'text' }) 1500
+$missing = Invoke-Case 'missing-source' @(@{ path = (Join-Path $runRoot 'missing.txt'); format = 'text' }) 1500 -Subprocess
 if ($missing.exitCode -ne 1 -or $missing.result.sources[0].status -ne 'read-failed') { throw 'Missing source failed open.' }
 $checks.Add(@{ name = 'missing-source-nonzero'; status = 'pass' })
 
@@ -300,22 +328,15 @@ $checks.Add(@{ name = 'json-size-limit'; status = 'pass' })
 $unicodePath = Join-Path $runRoot 'unicode.txt'
 $unicodeValue = ([string][char]0x4E2D + [char]::ConvertFromUtf32(0x1F680)) * 100
 1..10 | ForEach-Object { $unicodeValue } | Set-Content -LiteralPath $unicodePath -Encoding utf8
-$unicode = Invoke-Case 'unicode-byte-budget' @(@{ path = $unicodePath; format = 'text'; maxValueChars = 200 }) 1600
+$unicode = Invoke-Case 'unicode-byte-budget' @(@{ path = $unicodePath; format = 'text'; maxValueChars = 200 }) 1600 -Subprocess
 if ($unicode.exitCode -ne 0 -or $unicode.result.sources[0].emittedRows -lt 1 -or $unicode.result.sources[0].omittedRows -lt 1) { throw 'Unicode byte budget projection failed.' }
 if (-not $unicode.result.sources[0].rows[0].text.StartsWith([string][char]0x4E2D + [char]::ConvertFromUtf32(0x1F680))) { throw 'CLI corrupted UTF-8 text.' }
 $checks.Add(@{ name = 'unicode-byte-budget'; status = 'pass'; outputBytes = [Text.Encoding]::UTF8.GetByteCount($unicode.json) + 2; budget = 1600 })
 
 # The direct path entry shares the same batch budget without creating a spec file.
-$directDriver = Join-Path $runRoot 'direct-paths.ps1'
-@'
-param($Tool, $First, $Second)
-$ErrorActionPreference = 'Stop'
-& $Tool -LiteralPath @($First, $Second) -Contains 'line-' -StartLine 2 -MaxRows 2 -MaxValueChars 30 -MaxTotalBytes 1400
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath $directDriver -Encoding utf8
-$directOutput = @(& $pwsh -NoProfile -NonInteractive -File $directDriver $script $textPath $textPath)
-$directCode = $LASTEXITCODE
-$directJson = $directOutput -join [Environment]::NewLine
+$directCall = Invoke-DirectInProcess @{ LiteralPath = @($textPath, $textPath); Contains = 'line-'; StartLine = 2; MaxRows = 2; MaxValueChars = 30; MaxTotalBytes = 1400 }
+$directCode = $directCall.exitCode
+$directJson = $directCall.json
 if ($directCode -ne 0) { throw 'Direct paths entry failed.' }
 $direct = $directJson | ConvertFrom-Json -AsHashtable
 if ([Text.Encoding]::UTF8.GetByteCount($directJson) + 2 -gt 1400 -or $direct.sources.Count -ne 2) { throw 'Direct paths bypassed aggregate budget.' }
@@ -419,16 +440,9 @@ if ($http.json.Contains('SYNTH_') -or $httpSource.emittedRows -ne 7 -or $httpSou
     $httpSource.rows[6].url -ne 'https://download.example.test/driver.exe') { throw 'HTTP allowlist exposed unknown content or lost NVIDIA status evidence.' }
 $checks.Add(@{ name = 'http-log-nvidia-status-url-and-unknown-withholding'; status = 'pass' })
 
-$directHttpDriver = Join-Path $runRoot 'direct-http.ps1'
-@'
-param($Tool, $Source)
-$ErrorActionPreference = 'Stop'
-& $Tool -LiteralPath @($Source, $Source) -HttpLog -MaxRows 20 -MaxTotalBytes 1500
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath $directHttpDriver -Encoding utf8
-$directHttpOutput = @(& $pwsh -NoProfile -NonInteractive -File $directHttpDriver $script $httpPath)
-$directHttpCode = $LASTEXITCODE
-$directHttpJson = $directHttpOutput -join [Environment]::NewLine
+$directHttpCall = Invoke-DirectInProcess @{ LiteralPath = @($httpPath, $httpPath); HttpLog = $true; MaxRows = 20; MaxTotalBytes = 1500 }
+$directHttpCode = $directHttpCall.exitCode
+$directHttpJson = $directHttpCall.json
 $directHttpJson | Set-Content -LiteralPath (Join-Path $runRoot 'direct-http.result.json') -Encoding utf8
 $directHttp = $directHttpJson | ConvertFrom-Json -AsHashtable
 if ($directHttpCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($directHttpJson) + 2 -gt 1500 -or
@@ -499,17 +513,10 @@ $null = New-Item -ItemType Directory -Path $gitRoot
 $manyRoot = Join-Path $gitRoot 'many'
 $null = New-Item -ItemType Directory -Path $manyRoot
 1..80 | ForEach-Object { 'untracked' | Set-Content -LiteralPath (Join-Path $manyRoot ('file-' + $_ + '.txt')) -Encoding utf8 }
-$gitStatusDriver = Join-Path $runRoot 'git-status.ps1'
-@'
-param($Tool, $Repository, $Evidence)
-$ErrorActionPreference = 'Stop'
-& $Tool -GitRepository $Repository -GitStatusEvidencePath $Evidence -GitStatusPath @('target.txt', 'many') -MaxTotalBytes 1800
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath $gitStatusDriver -Encoding utf8
 $gitStatusEvidence = Join-Path $runRoot 'git-status-full.txt'
-$gitStatusOutput = @(& $pwsh -NoProfile -NonInteractive -File $gitStatusDriver $script $gitRoot $gitStatusEvidence)
-$gitStatusCode = $LASTEXITCODE
-$gitStatusJson = $gitStatusOutput -join [Environment]::NewLine
+$gitStatusCall = Invoke-DirectInProcess @{ GitRepository = $gitRoot; GitStatusEvidencePath = $gitStatusEvidence; GitStatusPath = @('target.txt', 'many'); MaxTotalBytes = 1800 }
+$gitStatusCode = $gitStatusCall.exitCode
+$gitStatusJson = $gitStatusCall.json
 $gitStatusJson | Set-Content -LiteralPath (Join-Path $runRoot 'git-status.result.json') -Encoding utf8
 $gitStatus = $gitStatusJson | ConvertFrom-Json -AsHashtable
 if ($gitStatusCode -ne 0) {

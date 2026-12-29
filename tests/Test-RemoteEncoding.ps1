@@ -117,18 +117,37 @@ foreach ($failure in @('success','exit7','exception')) {
     if ($failure -eq 'exit7') { $source += "print('错误信号', file=sys.stderr)`nsys.exit(7)`n" }
     if ($failure -eq 'exception') { $source += "raise RuntimeError('fixture failure')`n" }
     [IO.File]::WriteAllText($pythonScript, $source, $utf8)
-    $outer = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($arg in @('-NoProfile','-NonInteractive','-File',(Join-Path $fixture 'Invoke-RemotePython.ps1'),'-Target','study','-PythonScriptPath',$pythonScript,'-PythonExecutable',$pythonExe,'-EvidenceRoot',$evidence,'-IncludeOutput')) { $outer.ArgumentList.Add($arg) }
-    $outer.UseShellExecute = $false; $outer.RedirectStandardOutput = $true; $outer.RedirectStandardError = $true
-    $outer.StandardOutputEncoding = $utf8; $outer.StandardErrorEncoding = $utf8
-    $proc = [Diagnostics.Process]::Start($outer)
-    $outTask = $proc.StandardOutput.ReadToEndAsync(); $errTask = $proc.StandardError.ReadToEndAsync()
-    if (-not $proc.WaitForExit(20000)) { $proc.Kill($true); throw 'Remote Python caller timed out' }
-    $text = $outTask.GetAwaiter().GetResult(); $errorText = $errTask.GetAwaiter().GetResult()
+    if ($failure -eq 'exit7') {
+        # Real outer subprocess smoke: verifies UTF-8 stdout/stderr pipe and non-zero exit propagation end-to-end.
+        $outer = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($arg in @('-NoProfile','-NonInteractive','-File',(Join-Path $fixture 'Invoke-RemotePython.ps1'),'-Target','study','-PythonScriptPath',$pythonScript,'-PythonExecutable',$pythonExe,'-EvidenceRoot',$evidence,'-IncludeOutput')) { $outer.ArgumentList.Add($arg) }
+        $outer.UseShellExecute = $false; $outer.RedirectStandardOutput = $true; $outer.RedirectStandardError = $true
+        $outer.StandardOutputEncoding = $utf8; $outer.StandardErrorEncoding = $utf8
+        $proc = [Diagnostics.Process]::Start($outer)
+        $outTask = $proc.StandardOutput.ReadToEndAsync(); $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(20000)) { $proc.Kill($true); throw 'Remote Python caller timed out' }
+        $text = $outTask.GetAwaiter().GetResult(); $errorText = $errTask.GetAwaiter().GetResult()
+        $outerExitCode = $proc.ExitCode
+        $proc.Dispose()
+    } else {
+        $global:LASTEXITCODE = 0
+        $rawOut = @(& (Join-Path $fixture 'Invoke-RemotePython.ps1') -Target study -PythonScriptPath $pythonScript -PythonExecutable $pythonExe -EvidenceRoot $evidence -IncludeOutput 2>&1)
+        $outerExitCode = [int]$global:LASTEXITCODE
+        [Console]::OutputEncoding = $utf8
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $rawOut) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        $text = $outLines -join "`r`n"
+        $errorText = $errLines -join "`r`n"
+        $global:LASTEXITCODE = 0
+    }
     if (-not $text.Trim()) { throw "No business summary for $failure : $errorText" }
     $result = $text | ConvertFrom-Json
     $expectedCode = switch ($failure) { 'success' {0} 'exit7' {7} 'exception' {1} }
-    if ($result.exitCode -ne $expectedCode -or (($proc.ExitCode -eq 0) -ne ($expectedCode -eq 0))) { throw "Python exit was swallowed for $failure" }
+    if ($result.exitCode -ne $expectedCode -or (($outerExitCode -eq 0) -ne ($expectedCode -eq 0))) { throw "Python exit was swallowed for $failure" }
     if (($result.status -eq 'ok') -ne ($failure -eq 'success')) { throw "Wrong summary status for $failure" }
     if ($result.output.Replace("`r`n", "`n") -cne "中文 🧪`n") { throw "UTF-8 stdout damaged for $failure" }
     $nativeError = [IO.File]::ReadAllText("$($result.outputPath).err", $utf8)

@@ -95,96 +95,212 @@ jobs:
 
   fixtures:
     name: ${{ matrix.name || format('{0} fixtures', matrix.module) }}
-    needs: changes
     runs-on: windows-latest
-    # Per-suite timings put the slowest shard near 4 minutes after sharding/parallelism; 30 stops a hung suite early.
+    # Per-suite timings put the slowest shard near 2 minutes after sharding/parallelism; 30 stops a hung suite early.
     timeout-minutes: 30
-    env:
-      CODEX_SKIP_SCALE_BASELINE: ${{ needs.changes.outputs.skip_scale_baseline == 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - module: shared
             profile: fixture
+            checkout_mode: sparse-ps1
           - module: dev-environment
             profile: ci
+            checkout_mode: sparse-reports
           - module: skill-supply-chain
             profile: fixture
-          # The host-safety fixture suites split by name into shards across two jobs. The 10k-file scale suites take
-          # most of the time, so each runs in its own heavy shard; rest A-C and rest D-Q take Test-CodexSafeTreeDelete.ps1
-          # and Test-CodexSafeTreeDelete[A-Q]*.ps1 except the dedicated shards. Those six shards make up the safe-delete-fixtures
-          # job below. rest, here, skips those names so a new suite lands in exactly one shard, and stays in this job
-          # (which a docs-only change still runs) because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1 reads docs/specs.
+            checkout_mode: sparse
+          # The host-safety fixture suites split by name into shards across two jobs. Dedicated heavy shards and
+          # rest A-C / D-Q / Status & Restore live in safe-delete-fixtures below (skipped on docs-only changes).
+          # rest stays here (runs on every change) because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1 reads docs/specs.
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (rest)
-            skip: '^Test-CodexSafeTreeDelete([A-Q]\w*)?\.ps1$'
-          # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish in ~2 minutes.
+            checkout_mode: sparse-reports
+            skip: '^Test-CodexSafeTreeDelete(([A-Q]\w*)?|(Restore|Status\w*))\.ps1(\s|$)'
+          # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish quickly.
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics
+            checkout_mode: sparse
             only: '^Test-HostDiagnostics\.ps1$'
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics (remote)
+            checkout_mode: sparse
             skip: '^Test-HostDiagnostics\.ps1$'
     steps:
-      - uses: actions/checkout@v6
+      - name: Prepare canonical project path and Node 24
+        id: prepare
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_MODE: ${{ matrix.checkout_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $projectRoot = $env:CI_PROJECT_ROOT
+          New-Item -ItemType Directory -Path (Split-Path -Parent $projectRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $projectRoot) { Remove-Item -LiteralPath $projectRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $projectRoot -Force | Out-Null
+
+          $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+          Write-Output "::add-mask::$basicAuth"
+          $authHeader = "http.$($env:GITHUB_SERVER_URL)/.extraheader=AUTHORIZATION: basic $basicAuth"
+          $remoteUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY).git"
+          $fetchRef = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $env:GITHUB_REF } else { $env:GITHUB_SHA }
+
+          & git -C $projectRoot init -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot config core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot remote add origin $remoteUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $fetchArgs = @('-C', $projectRoot, '-c', $authHeader, 'fetch', '--no-tags', '--depth', '1')
+          if ($env:CHECKOUT_MODE -ne 'full') {
+            $fetchArgs += '--filter=blob:none'
+            & git -C $projectRoot sparse-checkout init --no-cone
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $patterns = @('/*', '!/reports/')
+            if ($env:CHECKOUT_MODE -eq 'sparse-ps1') {
+              $patterns += @('reports/**/*.ps1', 'reports/**/*.psm1')
+            } elseif ($env:CHECKOUT_MODE -eq 'sparse-reports') {
+              $patterns += @(
+                '/reports/env-inventory/',
+                '/reports/safe-tree-delete-issue21-20260816/',
+                '/reports/safe-tree-delete-issue32-20260819/',
+                '/reports/safe-tree-delete-issue33-20260817/',
+                '/reports/safe-tree-delete-issue36-20260817/',
+                '/reports/safe-tree-delete-issue37-20260817/',
+                '/reports/safe-tree-delete-issue39-20260817/',
+                '/reports/safe-tree-delete-issue40-20260817/',
+                '/reports/safe-tree-delete-issue41-20260817/',
+                '/reports/safe-tree-delete-issue42-20260819/',
+                '/reports/safe-tree-delete-issue55-20260816/',
+                '/reports/safe-tree-delete-parallelism-benchmark/'
+              )
+            }
+            & git -C $projectRoot sparse-checkout set @patterns
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $fetchArgs += @('origin', $fetchRef)
+          & git @fetchArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot -c $authHeader checkout --force FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path (Join-Path $projectRoot 'reports') -Force | Out-Null
+
+          $toolCacheRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { 'C:\hostedtoolcache\windows' }
+          $nodeDir = $null
+          $nodeRoot = Join-Path $toolCacheRoot 'node'
+          if (Test-Path -LiteralPath $nodeRoot) {
+            foreach ($cand in @(Get-ChildItem -LiteralPath $nodeRoot -Directory -Filter '24.*' | Sort-Object -Property Name -Descending)) {
+              $x64 = Join-Path $cand.FullName 'x64'
+              if (Test-Path -LiteralPath (Join-Path $x64 'node.exe') -PathType Leaf) { $nodeDir = $x64; break }
+            }
+          }
+          if ($nodeDir) {
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $nodeDir
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=true'
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=false'
+          }
+
+          $libDir = Join-Path $projectRoot 'scripts\lib'
+          $hashFiles = @(Get-ChildItem -LiteralPath $libDir -Filter 'Codex*.cs' -File | Sort-Object -Property Name)
+          $loaderFile = Get-Item -LiteralPath (Join-Path $libDir 'CodexHostSafetyNativeLoader.ps1')
+          $hashLines = foreach ($f in ($hashFiles + $loaderFile)) {
+            $hex = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($f.FullName))).ToLowerInvariant()
+            "$($f.Name)=$hex"
+          }
+          $nativeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($hashLines -join "`n")))).ToLowerInvariant()
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "native_hash=$nativeHash"
 
       - uses: actions/setup-node@v6
+        if: steps.prepare.outputs.node_found != 'true'
         with:
           node-version: '24'
 
-      - uses: actions/setup-python@v6
+      - name: Set up Python 3.15
+        id: setup-python
+        uses: actions/setup-python@v6
         if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared' || matrix.profile == 'diagnostics'
         with:
           python-version: '3.15'
 
-      - uses: actions/cache@v6
-        if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared'
+      - name: Cache PyYAML site-packages
+        id: pyyaml-cache
+        uses: actions/cache@v6
+        if: matrix.module == 'shared'
         with:
-          path: ~\AppData\Local\pip\Cache
-          key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
+          path: D:\Codex\temp\pyyaml-site
+          key: ${{ runner.os }}-pyyaml-6.0.3-py${{ steps.setup-python.outputs.python-version }}-v1
 
-      - uses: actions/cache@v6
+      - name: Cache slim managed Python 3.15 runtime
+        id: managed-python-cache
+        uses: actions/cache@v6
+        if: matrix.module == 'skill-supply-chain'
+        with:
+          path: D:\Dev\runtimes\python\3.15
+          key: ${{ runner.os }}-managed-python-${{ steps.setup-python.outputs.python-version }}-pyyaml-6.0.3-slim-v1
+
+      - name: Cache host-safety native DLL
+        id: native-cache
+        uses: actions/cache@v6
         if: matrix.module == 'host-safety' && matrix.profile == 'fixture'
         with:
           path: D:\Codex\temp\unified-env-addtype
-          key: ${{ runner.os }}-host-safety-native-${{ hashFiles('scripts/lib/Codex*.cs', 'scripts/lib/CodexHostSafetyNativeLoader.ps1') }}
+          key: ${{ runner.os }}-host-safety-native-${{ steps.prepare.outputs.native_hash }}
 
-      - name: Prepare canonical project path
+      - name: Precompile host-safety native DLL on cache miss
+        if: matrix.module == 'host-safety' && matrix.profile == 'fixture' && steps.native-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
-          New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
-          New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          Set-Location -LiteralPath $env:CI_PROJECT_ROOT
+          . .\scripts\lib\CodexHostSafetyNativeLoader.ps1
+          [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant 'default')
 
       - name: Prepare managed Python runtime
         if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared'
         shell: pwsh
+        env:
+          PYYAML_CACHE_HIT: ${{ steps.pyyaml-cache.outputs.cache-hit }}
+          MANAGED_PYTHON_CACHE_HIT: ${{ steps.managed-python-cache.outputs.cache-hit }}
         run: |
           $sourcePython = Join-Path $env:pythonLocation 'python.exe'
-          & $sourcePython -I -m pip install --disable-pip-version-check --no-input 'PyYAML==6.0.3'
-          $pipExit = $LASTEXITCODE
-          if ($pipExit -ne 0) { exit $pipExit }
-          if ('${{ matrix.module }}' -eq 'shared') { exit 0 }
+          if ('${{ matrix.module }}' -eq 'shared') {
+            $pyyamlCacheDir = 'D:\Codex\temp\pyyaml-site'
+            if ($env:PYYAML_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath (Join-Path $pyyamlCacheDir 'yaml'))) {
+              New-Item -ItemType Directory -Path $pyyamlCacheDir -Force | Out-Null
+              & $sourcePython -I -m pip install --disable-pip-version-check --no-input --no-deps --target $pyyamlCacheDir 'PyYAML==6.0.3'
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $sitePackages = Join-Path $env:pythonLocation 'Lib\site-packages'
+            Copy-Item -Path (Join-Path $pyyamlCacheDir '*') -Destination $sitePackages -Recurse -Force
+            & $sourcePython -I -c 'import yaml; assert callable(yaml.safe_load)'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            exit 0
+          }
 
           $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
-          New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
-          # install-skill-guarded.ps1 rejects any reparse point ancestor of the managed Python runtime, so copy a real directory here.
-          # Exclude docs, tests, Tcl/Tk and bytecode caches not needed by skill-supply-chain fixtures to cut copy time.
-          & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /XD Doc tcl Tools test idlelib tkinter __pycache__ /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
-
           $managedPython = Join-Path $managedPythonRoot 'python.exe'
+          if ($env:MANAGED_PYTHON_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $managedPython -PathType Leaf)) {
+            & $sourcePython -I -m pip install --disable-pip-version-check --no-input 'PyYAML==6.0.3'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Path $managedPythonRoot -Force | Out-Null
+            # install-skill-guarded.ps1 rejects any reparse point ancestor of the managed Python runtime, so copy a real directory here.
+            # Exclude docs, headers, libs, tests, Tcl/Tk and bytecode caches not needed by skill-supply-chain fixtures.
+            & robocopy $env:pythonLocation $managedPythonRoot /E /MT:8 /XD Doc include libs tcl Tools test idlelib tkinter __pycache__ /NFL /NDL /NJH /NJS /NP
+            if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+            $global:LASTEXITCODE = 0
+          }
+          if (([IO.File]::GetAttributes($managedPythonRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+              ([IO.File]::GetAttributes($managedPython) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Managed Python runtime must be a real directory without reparse points: $managedPythonRoot"
+          }
           & $managedPython -I -c 'import yaml; assert callable(yaml.safe_load)'
-          $probeExit = $LASTEXITCODE
-          if ($probeExit -ne 0) { exit $probeExit }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run module fixture tests
         shell: pwsh
@@ -196,9 +312,40 @@ jobs:
           $selection = @()
           if ($env:FIXTURE_ONLY) { $selection += '--only', $env:FIXTURE_ONLY }
           if ($env:FIXTURE_SKIP) { $selection += '--skip', $env:FIXTURE_SKIP }
+          $diagPyProc = $null
+          $diagPyOut = $null
+          $diagPyErr = $null
+          if ('${{ matrix.name }}' -eq 'host-safety diagnostics (remote)') {
+            # Run diagnostics-only Python suites concurrently with PowerShell diagnostics, skipping the 3 suites already executed by python-node-fixtures.
+            $psi = [Diagnostics.ProcessStartInfo]::new('node')
+            $psi.WorkingDirectory = $env:CI_PROJECT_ROOT
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($arg in @(
+              '.\scripts\Run-ManifestTests.cjs', '--module', 'host-safety', '--profile', 'diagnostics', '--kind', 'python', '--jobs', '2',
+              '--skip', '^managed/host-diagnostics/(native-gui\.test\.py|test_asar_extract\.py|test_runtime_migration_audit\.py)$'
+            )) { $psi.ArgumentList.Add($arg) }
+            $diagPyProc = [Diagnostics.Process]::Start($psi)
+            $diagPyOut = $diagPyProc.StandardOutput.ReadToEndAsync()
+            $diagPyErr = $diagPyProc.StandardError.ReadToEndAsync()
+          }
           node .\scripts\Run-PowerShellTests.cjs --jobs 4 --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
           $testExit = $LASTEXITCODE
+          $diagPyExit = 0
+          if ($null -ne $diagPyProc) {
+            $diagPyProc.WaitForExit()
+            $diagPyExit = $diagPyProc.ExitCode
+            $outText = $diagPyOut.GetAwaiter().GetResult()
+            $errText = $diagPyErr.GetAwaiter().GetResult()
+            if (-not [string]::IsNullOrEmpty($outText)) { [Console]::Out.Write($outText) }
+            if (-not [string]::IsNullOrEmpty($errText)) { [Console]::Error.Write($errText) }
+            $diagPyProc.Dispose()
+          }
           if ($testExit -ne 0) { exit $testExit }
+          if ($diagPyExit -ne 0) { exit $diagPyExit }
 
   python-node-fixtures:
     name: ${{ matrix.name }}
@@ -209,45 +356,104 @@ jobs:
       matrix:
         include:
           - name: Python and Node fixtures (heavy git)
+            checkout_mode: sparse
             only: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
+            checkout_mode: full
             skip: '^(tests/Test-SkillCandidateStaging\.py|modules/skill-supply-chain/tests/Test-CommitExactFiles\.py|tests/Test-CodexStatePolicy\.py)$'
             jobs: 4
     steps:
-      - uses: actions/checkout@v6
+      - name: Prepare canonical project path and Node 24
+        id: prepare
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_MODE: ${{ matrix.checkout_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $projectRoot = $env:CI_PROJECT_ROOT
+          New-Item -ItemType Directory -Path (Split-Path -Parent $projectRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $projectRoot) { Remove-Item -LiteralPath $projectRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $projectRoot -Force | Out-Null
+
+          $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+          Write-Output "::add-mask::$basicAuth"
+          $authHeader = "http.$($env:GITHUB_SERVER_URL)/.extraheader=AUTHORIZATION: basic $basicAuth"
+          $remoteUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY).git"
+          $fetchRef = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $env:GITHUB_REF } else { $env:GITHUB_SHA }
+
+          & git -C $projectRoot init -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot config core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot remote add origin $remoteUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $fetchArgs = @('-C', $projectRoot, '-c', $authHeader, 'fetch', '--no-tags', '--depth', '1')
+          if ($env:CHECKOUT_MODE -ne 'full') {
+            $fetchArgs += '--filter=blob:none'
+            & git -C $projectRoot sparse-checkout init --no-cone
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & git -C $projectRoot sparse-checkout set '/*' '!/reports/'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $fetchArgs += @('origin', $fetchRef)
+          & git @fetchArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot -c $authHeader checkout --force FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path (Join-Path $projectRoot 'reports') -Force | Out-Null
+
+          $toolCacheRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { 'C:\hostedtoolcache\windows' }
+          $nodeDir = $null
+          $nodeRoot = Join-Path $toolCacheRoot 'node'
+          if (Test-Path -LiteralPath $nodeRoot) {
+            foreach ($cand in @(Get-ChildItem -LiteralPath $nodeRoot -Directory -Filter '24.*' | Sort-Object -Property Name -Descending)) {
+              $x64 = Join-Path $cand.FullName 'x64'
+              if (Test-Path -LiteralPath (Join-Path $x64 'node.exe') -PathType Leaf) { $nodeDir = $x64; break }
+            }
+          }
+          if ($nodeDir) {
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $nodeDir
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=true'
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=false'
+          }
 
       - uses: actions/setup-node@v6
+        if: steps.prepare.outputs.node_found != 'true'
         with:
           node-version: '24'
 
-      - uses: actions/setup-python@v6
+      - name: Set up Python 3.15
+        id: setup-python
+        uses: actions/setup-python@v6
         with:
           python-version: '3.15'
 
-      - uses: actions/cache@v6
+      - name: Cache PyYAML site-packages
+        id: pyyaml-cache
+        uses: actions/cache@v6
         with:
-          path: ~\AppData\Local\pip\Cache
-          key: ${{ runner.os }}-pip-py315-pyyaml-6.0.3
-
-      - name: Prepare canonical project path
-        shell: pwsh
-        run: |
-          $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
-          New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
-          New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          path: D:\Codex\temp\pyyaml-site
+          key: ${{ runner.os }}-pyyaml-6.0.3-py${{ steps.setup-python.outputs.python-version }}-v1
 
       # The tests pin the managed Python and pwsh entrypoints and use D:\Codex\tmp as their fixture parent.
       - name: Prepare managed host paths
         shell: pwsh
+        env:
+          PYYAML_CACHE_HIT: ${{ steps.pyyaml-cache.outputs.cache-hit }}
         run: |
           $sourcePython = Join-Path $env:pythonLocation 'python.exe'
-          & $sourcePython -I -m pip install --disable-pip-version-check --no-input 'PyYAML==6.0.3'
-          $pipExit = $LASTEXITCODE
-          if ($pipExit -ne 0) { exit $pipExit }
+          $pyyamlCacheDir = 'D:\Codex\temp\pyyaml-site'
+          if ($env:PYYAML_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath (Join-Path $pyyamlCacheDir 'yaml'))) {
+            New-Item -ItemType Directory -Path $pyyamlCacheDir -Force | Out-Null
+            & $sourcePython -I -m pip install --disable-pip-version-check --no-input --no-deps --target $pyyamlCacheDir 'PyYAML==6.0.3'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $sitePackages = Join-Path $env:pythonLocation 'Lib\site-packages'
+          Copy-Item -Path (Join-Path $pyyamlCacheDir '*') -Destination $sitePackages -Recurse -Force
 
           $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
           New-Item -ItemType Directory -Path (Split-Path -Parent $managedPythonRoot) -Force | Out-Null
@@ -268,9 +474,6 @@ jobs:
           New-Item -ItemType Directory -Path (Split-Path -Parent $managedPwshRoot) -Force | Out-Null
           if (Test-Path -LiteralPath $managedPwshRoot) { Remove-Item -LiteralPath $managedPwshRoot -Force }
           New-Item -ItemType Junction -Path $managedPwshRoot -Target $PSHOME | Out-Null
-          & (Join-Path $managedPwshRoot 'pwsh.exe') -NoProfile -NonInteractive -Command '"Managed pwsh stand-in: PowerShell $($PSVersionTable.PSVersion)"'
-          $pwshExit = $LASTEXITCODE
-          if ($pwshExit -ne 0) { exit $pwshExit }
 
           New-Item -ItemType Directory -Path 'D:\Codex\tmp' -Force | Out-Null
           New-Item -ItemType Directory -Path 'D:\Codex\temp' -Force | Out-Null
@@ -294,7 +497,7 @@ jobs:
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
-  # The heavy host-safety shards and rest A-C / D-Q (see the fixtures matrix). Their suites read no docs/ file
+  # The heavy host-safety shards and rest A-C / D-Q / ControlPlane / Status & Restore. Their suites read no docs/ file
   # (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
   safe-delete-fixtures:
     name: ${{ matrix.name }}
@@ -311,49 +514,143 @@ jobs:
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (HashReuse & Purge)
+            checkout_mode: sparse-reports
             only: '^Test-CodexSafeTreeDelete(HashReuse|PurgeBatch|PurgeHashReuse)\.ps1$'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (Phase1)
+            checkout_mode: sparse-reports
             only: '^Test-CodexSafeTreeDeletePhase1Integration\.ps1$'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (Phase3)
+            checkout_mode: sparse-reports
             only: '^Test-CodexSafeTreeDeletePhase3Integration\.ps1$'
           - module: host-safety
             profile: fixture
+            name: host-safety fixtures (ControlPlane)
+            checkout_mode: sparse
+            only: '^Test-CodexSafeTreeDeleteControlPlane\.ps1(\s|$)'
+          - module: host-safety
+            profile: fixture
             name: host-safety fixtures (rest A-C)
-            only: '^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1$'
+            checkout_mode: sparse
+            only: '^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)'
+            skip: '^Test-CodexSafeTreeDeleteControlPlane\.ps1(\s|$)'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (Deployment)
+            checkout_mode: sparse
             only: '^Test-CodexSafeTreeDeleteDeployment\.ps1$'
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (rest D-Q)
+            checkout_mode: sparse-reports
             only: '^Test-CodexSafeTreeDelete[D-Q]\w*\.ps1$'
             skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse|PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$'
+          - module: host-safety
+            profile: fixture
+            name: host-safety fixtures (Status & Restore)
+            checkout_mode: sparse
+            only: '^Test-CodexSafeTreeDelete(Restore|Status\w*)\.ps1$'
     steps:
-      - uses: actions/checkout@v6
+      - name: Prepare canonical project path and Node 24
+        id: prepare
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_MODE: ${{ matrix.checkout_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $projectRoot = $env:CI_PROJECT_ROOT
+          New-Item -ItemType Directory -Path (Split-Path -Parent $projectRoot) -Force | Out-Null
+          if (Test-Path -LiteralPath $projectRoot) { Remove-Item -LiteralPath $projectRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $projectRoot -Force | Out-Null
+
+          $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$($env:GITHUB_TOKEN)"))
+          Write-Output "::add-mask::$basicAuth"
+          $authHeader = "http.$($env:GITHUB_SERVER_URL)/.extraheader=AUTHORIZATION: basic $basicAuth"
+          $remoteUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY).git"
+          $fetchRef = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $env:GITHUB_REF } else { $env:GITHUB_SHA }
+
+          & git -C $projectRoot init -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot config core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot remote add origin $remoteUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & git -C $projectRoot sparse-checkout init --no-cone
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patterns = @('/*', '!/reports/')
+          if ($env:CHECKOUT_MODE -eq 'sparse-reports') {
+            $patterns += @(
+              '/reports/safe-tree-delete-issue21-20260816/',
+              '/reports/safe-tree-delete-issue32-20260819/',
+              '/reports/safe-tree-delete-issue33-20260817/',
+              '/reports/safe-tree-delete-issue36-20260817/',
+              '/reports/safe-tree-delete-issue37-20260817/',
+              '/reports/safe-tree-delete-issue39-20260817/',
+              '/reports/safe-tree-delete-issue40-20260817/',
+              '/reports/safe-tree-delete-issue41-20260817/',
+              '/reports/safe-tree-delete-issue42-20260819/',
+              '/reports/safe-tree-delete-issue55-20260816/',
+              '/reports/safe-tree-delete-parallelism-benchmark/'
+            )
+          }
+          & git -C $projectRoot sparse-checkout set @patterns
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot -c $authHeader fetch --no-tags --depth 1 --filter=blob:none origin $fetchRef
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & git -C $projectRoot -c $authHeader checkout --force FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path (Join-Path $projectRoot 'reports') -Force | Out-Null
+
+          $toolCacheRoot = if ($env:RUNNER_TOOL_CACHE) { $env:RUNNER_TOOL_CACHE } else { 'C:\hostedtoolcache\windows' }
+          $nodeDir = $null
+          $nodeRoot = Join-Path $toolCacheRoot 'node'
+          if (Test-Path -LiteralPath $nodeRoot) {
+            foreach ($cand in @(Get-ChildItem -LiteralPath $nodeRoot -Directory -Filter '24.*' | Sort-Object -Property Name -Descending)) {
+              $x64 = Join-Path $cand.FullName 'x64'
+              if (Test-Path -LiteralPath (Join-Path $x64 'node.exe') -PathType Leaf) { $nodeDir = $x64; break }
+            }
+          }
+          if ($nodeDir) {
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value $nodeDir
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=true'
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'node_found=false'
+          }
+
+          $libDir = Join-Path $projectRoot 'scripts\lib'
+          $hashFiles = @(Get-ChildItem -LiteralPath $libDir -Filter 'Codex*.cs' -File | Sort-Object -Property Name)
+          $loaderFile = Get-Item -LiteralPath (Join-Path $libDir 'CodexHostSafetyNativeLoader.ps1')
+          $hashLines = foreach ($f in ($hashFiles + $loaderFile)) {
+            $hex = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($f.FullName))).ToLowerInvariant()
+            "$($f.Name)=$hex"
+          }
+          $nativeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($hashLines -join "`n")))).ToLowerInvariant()
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "native_hash=$nativeHash"
 
       - uses: actions/setup-node@v6
+        if: steps.prepare.outputs.node_found != 'true'
         with:
           node-version: '24'
 
-      - uses: actions/cache@v6
+      - name: Cache host-safety native DLL
+        id: native-cache
+        uses: actions/cache@v6
         with:
           path: D:\Codex\temp\unified-env-addtype
-          key: ${{ runner.os }}-host-safety-native-${{ hashFiles('scripts/lib/Codex*.cs', 'scripts/lib/CodexHostSafetyNativeLoader.ps1') }}
+          key: ${{ runner.os }}-host-safety-native-${{ steps.prepare.outputs.native_hash }}
 
-      - name: Prepare canonical project path
+      - name: Precompile host-safety native DLL on cache miss
+        if: steps.native-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $projectParent = Split-Path -Parent $env:CI_PROJECT_ROOT
-          New-Item -ItemType Directory -Path $projectParent -Force | Out-Null
-          New-Item -ItemType Directory -Path $env:CI_PROJECT_ROOT -Force | Out-Null
-          & robocopy $env:GITHUB_WORKSPACE $env:CI_PROJECT_ROOT /E /MT:8 /NFL /NDL /NJH /NJS /NP
-          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
-          $global:LASTEXITCODE = 0
+          Set-Location -LiteralPath $env:CI_PROJECT_ROOT
+          . .\scripts\lib\CodexHostSafetyNativeLoader.ps1
+          [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant 'default')
 
       - name: Run module fixture tests
         shell: pwsh

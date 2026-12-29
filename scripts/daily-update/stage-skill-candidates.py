@@ -208,8 +208,23 @@ def run_tree_listing(argv, options, timeout):
                 process.kill()
 
 
+def _read_exact(stream, size):
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            raise EOFError('unexpected EOF from git cat-file')
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b''.join(chunks)
+
+
 class Git:
     def __init__(self, repo):
+        self._batch_check_proc = None
+        self._batch_proc = None
+        self._blob_cache = {}
         # Address a clone itself, so Git cannot discover an unrelated parent repository.
         git_dir = repo / '.git'
         info = ordinary_stat(git_dir)
@@ -224,10 +239,132 @@ class Git:
                         GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_CONFIG_NOSYSTEM='1',
                         GIT_CONFIG_GLOBAL=os.devnull)
         self.deadline = time.monotonic() + 120
-        object_format = self.run('rev-parse', '--show-object-format').strip()
-        if object_format not in (b'sha1', b'sha256'):
-            raise StageError('unsupported-git-object-format')
-        self.oid = re.compile('[0-9a-f]{' + ('40' if object_format == b'sha1' else '64') + '}')
+        try:
+            object_format = self._detect_object_format()
+            if object_format not in (b'sha1', b'sha256'):
+                raise StageError('unsupported-git-object-format')
+            self.oid = re.compile('[0-9a-f]{' + ('40' if object_format == b'sha1' else '64') + '}')
+        except BaseException:
+            self.close()
+            raise
+
+    def _detect_object_format(self):
+        # GIT_CONFIG_NOSYSTEM=1 and GIT_CONFIG_GLOBAL=devnull confine format config to <git_dir>/config.
+        cfg = self.git_dir / 'config'
+        info = ordinary_stat(cfg)
+        if info is not None and stat.S_ISREG(info.st_mode) and info.st_size <= 65536:
+            with disk(cfg).open('rb') as stream:
+                raw = stream.read(65537)
+            if len(raw) <= 65536:
+                lowered = raw.lower()
+                if (b'repositoryformatversion' in lowered
+                        and b'objectformat' not in lowered
+                        and b'include' not in lowered
+                        and b'worktreeconfig' not in lowered):
+                    return b'sha1'
+        return self.run('rev-parse', '--show-object-format').strip()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def _close_proc(self, attr):
+        proc = getattr(self, attr, None)
+        if proc is None:
+            return
+        setattr(self, attr, None)
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        else:
+            try:
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def close(self):
+        self._close_proc('_batch_check_proc')
+        self._close_proc('_batch_proc')
+        self._blob_cache.clear()
+
+    def _ensure_batch_proc(self, attr, *cat_args):
+        proc = getattr(self, attr, None)
+        if proc is not None and proc.poll() is None:
+            return proc
+        self._close_proc(attr)
+        try:
+            proc = subprocess.Popen(
+                [*self.argv, 'cat-file', *cat_args],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=self.env,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except FileNotFoundError as exc:
+            raise StageError('git-not-found') from exc
+        setattr(self, attr, proc)
+        return proc
+
+    def batch_check(self, expr):
+        if '\n' in expr or '\r' in expr or '\x00' in expr:
+            raise StageError('git-failed', git_operation='rev-parse', git_exit_code=128)
+        proc = self._ensure_batch_proc('_batch_check_proc', '--batch-check')
+        timeout = max(0.01, min(45, self.deadline - time.monotonic()))
+        expired = threading.Event()
+
+        def expire():
+            expired.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            proc.stdin.write(expr.encode('utf-8') + b'\n')
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+        except OSError as exc:
+            self._close_proc('_batch_check_proc')
+            if expired.is_set():
+                raise StageError('git-timeout', git_operation='cat-file') from exc
+            raise StageError('git-failed', git_operation='cat-file', git_exit_code=128) from exc
+        finally:
+            timer.cancel()
+        if expired.is_set():
+            self._close_proc('_batch_check_proc')
+            raise StageError('git-timeout', git_operation='cat-file')
+        if not line or not line.endswith(b'\n'):
+            self._close_proc('_batch_check_proc')
+            raise StageError('git-failed', git_operation='cat-file', git_exit_code=128)
+        trimmed = line.rstrip(b'\r\n')
+        parts = trimmed.rsplit(b' ', 2)
+        if len(parts) == 3 and parts[1] in (b'blob', b'tree', b'commit', b'tag') and parts[2].isdigit():
+            oid_str = parts[0].decode('ascii', errors='replace')
+            if self.oid.fullmatch(oid_str):
+                return oid_str, parts[1].decode('ascii'), int(parts[2])
+        return None
 
     def run(self, operation, *args, data=None, merge_path=None):
         argv = [*self.argv, operation, *args]
@@ -254,12 +391,18 @@ class Git:
     def subtree(self, commit, path):
         if not isinstance(commit, str) or not self.oid.fullmatch(commit):
             raise StageError('full-commit-id-required')
-        resolved = self.run('rev-parse', '--verify', '--end-of-options', f'{commit}^{{commit}}').strip()
-        if resolved != commit.encode('ascii'):
+        commit_info = self.batch_check(f'{commit}^{{commit}}')
+        if commit_info is None:
+            raise StageError('git-failed', git_operation='rev-parse', git_exit_code=128)
+        resolved, resolved_kind, _ = commit_info
+        if resolved_kind != 'commit' or resolved != commit:
             raise StageError('commit-object-id-required')
         expr = f'{commit}^{{tree}}' if path == '.' else f'{commit}:{path}'
-        tree = self.run('rev-parse', '--verify', '--end-of-options', expr).strip().decode('ascii')
-        if not self.oid.fullmatch(tree) or self.run('cat-file', '-t', tree).strip() != b'tree':
+        tree_info = self.batch_check(expr)
+        if tree_info is None:
+            raise StageError('git-failed', git_operation='rev-parse', git_exit_code=128)
+        tree, tree_kind, _ = tree_info
+        if not self.oid.fullmatch(tree) or tree_kind != 'tree':
             raise StageError('upstream-path-is-not-tree')
         return tree
 
@@ -307,18 +450,59 @@ class Git:
         return payload
 
     def read_blobs(self, objects):
-        raw = self.run('cat-file', '--batch', data=('\n'.join(objects) + '\n').encode('ascii'))
-        offset, blobs = 0, {}
+        blobs = {}
+        missing = []
         for oid, size in objects.items():
-            header = f'{oid} blob {size}\n'.encode('ascii')
-            start = offset + len(header)
-            end = start + size
-            if raw[offset:start] != header or raw[end:end + 1] != b'\n':
-                raise StageError('invalid-git-blob')
-            blobs[oid] = raw[start:end]
-            offset = end + 1
-        if offset != len(raw):
-            raise StageError('invalid-git-blob')
+            cached = self._blob_cache.get((oid, size))
+            if cached is not None:
+                blobs[oid] = cached
+            else:
+                missing.append((oid, size))
+        # Chunk stdin writes to stay well below Windows' 4 KiB pipe buffer so bidirectional pipes never deadlock.
+        for offset in range(0, len(missing), 32):
+            chunk = missing[offset:offset + 32]
+            proc = self._ensure_batch_proc('_batch_proc', '--batch')
+            timeout = max(0.01, min(45, self.deadline - time.monotonic()))
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+            try:
+                proc.stdin.write(('\n'.join(oid for oid, _ in chunk) + '\n').encode('ascii'))
+                proc.stdin.flush()
+                for oid, size in chunk:
+                    header = proc.stdout.readline()
+                    expected = f'{oid} blob {size}\n'.encode('ascii')
+                    if header != expected:
+                        raise StageError('invalid-git-blob')
+                    body = _read_exact(proc.stdout, size + 1)
+                    if body[-1:] != b'\n':
+                        raise StageError('invalid-git-blob')
+                    data = body[:-1]
+                    blobs[oid] = data
+                    self._blob_cache[(oid, size)] = data
+            except StageError:
+                self._close_proc('_batch_proc')
+                if expired.is_set():
+                    raise StageError('git-timeout', git_operation='cat-file')
+                raise
+            except (EOFError, OSError) as exc:
+                self._close_proc('_batch_proc')
+                if expired.is_set():
+                    raise StageError('git-timeout', git_operation='cat-file') from exc
+                raise StageError('invalid-git-blob') from exc
+            finally:
+                timer.cancel()
+            if expired.is_set():
+                self._close_proc('_batch_proc')
+                raise StageError('git-timeout', git_operation='cat-file')
         return blobs
 
     def merge(self, path, attempt, local, base, incoming):
@@ -557,20 +741,49 @@ def reference_body(raw, source):
 
 def project_references(git, binding, targets, before, incoming, active):
     # Only the mapped siblings participate. Feed their bodies into the owner's normal three-way merge.
+    same_siblings = binding['old_commit'] == binding['new_commit']
+    if not same_siblings:
+        same_siblings = True
+        for source in targets:
+            old_info = git.batch_check(f"{binding['old_commit']}:{source}")
+            new_info = git.batch_check(f"{binding['new_commit']}:{source}")
+            if old_info is None or new_info is None or old_info[1] != 'tree' or old_info != new_info:
+                same_siblings = False
+                break
     resources = []
-    for key, payload in (('old_commit', before), ('new_commit', incoming)):
+    if same_siblings:
         modes = {}
-        siblings = git.read_tree(binding[key], *targets, modes=modes)
-        if REFERENCE_MAP in payload:
-            raise StageError('reference-target-collision', path=REFERENCE_MAP)
+        siblings = git.read_tree(binding['old_commit'], *targets, modes=modes)
+        for payload in (before, incoming):
+            if REFERENCE_MAP in payload:
+                raise StageError('reference-target-collision', path=REFERENCE_MAP)
+        projected = {}
         for source, target in targets.items():
             path = f'{source}/{SKILL}'
-            if target in payload:
+            if target in before or target in incoming:
                 raise StageError('reference-target-collision', path=target)
             if not isinstance(siblings.get(path), bytes):
                 raise StageError('missing-reference-source', path=path)
-            payload[target] = reference_body(siblings.pop(path), source)
-        resources.append({path: (mode, siblings.get(path)) for path, mode in modes.items()})
+            projected[target] = reference_body(siblings.pop(path), source)
+        for payload in (before, incoming):
+            payload.update(projected)
+        res_map = {path: (mode, siblings.get(path)) for path, mode in modes.items()}
+        resources.append(res_map)
+        resources.append(res_map)
+    else:
+        for key, payload in (('old_commit', before), ('new_commit', incoming)):
+            modes = {}
+            siblings = git.read_tree(binding[key], *targets, modes=modes)
+            if REFERENCE_MAP in payload:
+                raise StageError('reference-target-collision', path=REFERENCE_MAP)
+            for source, target in targets.items():
+                path = f'{source}/{SKILL}'
+                if target in payload:
+                    raise StageError('reference-target-collision', path=target)
+                if not isinstance(siblings.get(path), bytes):
+                    raise StageError('missing-reference-source', path=path)
+                payload[target] = reference_body(siblings.pop(path), source)
+            resources.append({path: (mode, siblings.get(path)) for path, mode in modes.items()})
     old, new = resources
     for path in sorted(old.keys() | new.keys()):
         if old.get(path) != new.get(path):
@@ -698,7 +911,10 @@ def bro_projection(git, binding, active):
                 p not in (SKILL, 'LICENSE', 'README.md', 'install.sh', 'examples')
                 and not re.fullmatch(r'examples/[^/]+\.md', p) for p in payload)):
             raise StageError('single-file-scope-changed')
-        binding[side + '_blob'] = git.run('rev-parse', '--verify', f'{tree}:{SKILL}').decode('ascii').strip()
+        blob_info = git.batch_check(f'{tree}:{SKILL}')
+        if blob_info is None or blob_info[1] != 'blob':
+            raise StageError('git-failed', git_operation='rev-parse', git_exit_code=128)
+        binding[side + '_blob'] = blob_info[0]
         trees.append((modes, payload))
     (old_modes, before), (new_modes, incoming) = trees
     if old_modes != new_modes or any(before[p] != incoming[p] for p in before if p not in
@@ -786,114 +1002,117 @@ def stage_or_verify(action, config_path, reviewed_path=None):
                 or overlaps(reviewed, writer.root / 'skills' / 'staging')
                 or any(overlaps(reviewed, root) for root in (repo, active_path.parent))):
             raise StageError('invalid-reviewed-candidate-path')
-    git = Git(repo)
-    single_file = config['upstream_path'] == SKILL
-    if single_file and (config['mode'] != 'update' or config['name'] != 'bro'):
-        raise StageError('invalid-single-file-update')
-    root = '.' if single_file else config['upstream_path']
-    old_tree = git.subtree(config['old_commit'], root) if config['mode'] == 'update' else None
-    new_tree = git.subtree(config['new_commit'], root)
-    binding = dict(config, old_tree=old_tree, new_tree=new_tree)
-    scope = Path('skills/staging') / config['name']
-    receipt = evidence_path(writer, scope / 'receipt.json')
-    receipt_exists = ordinary_stat(receipt) is not None
-    active = read_disk_tree(active_path, active=True)
-    active_seal = seal(active)
-    targets = mapped_references(config, active)
-    if single_file:
-        before, incoming = bro_projection(git, binding, active)
-    else:
-        before = git.read_tree(old_tree) if old_tree is not None else None
-        incoming = git.read_tree(new_tree)
-    if targets:
-        project_references(git, binding, targets, before, incoming, active)
-    footers = emil_footer(git, binding, active, targets, incoming)
+    with Git(repo) as git:
+        single_file = config['upstream_path'] == SKILL
+        if single_file and (config['mode'] != 'update' or config['name'] != 'bro'):
+            raise StageError('invalid-single-file-update')
+        root = '.' if single_file else config['upstream_path']
+        old_tree = git.subtree(config['old_commit'], root) if config['mode'] == 'update' else None
+        new_tree = git.subtree(config['new_commit'], root)
+        binding = dict(config, old_tree=old_tree, new_tree=new_tree)
+        scope = Path('skills/staging') / config['name']
+        receipt = evidence_path(writer, scope / 'receipt.json')
+        receipt_exists = ordinary_stat(receipt) is not None
+        active = read_disk_tree(active_path, active=True)
+        active_seal = seal(active)
+        targets = mapped_references(config, active)
+        if single_file:
+            before, incoming = bro_projection(git, binding, active)
+        else:
+            before = git.read_tree(old_tree) if old_tree is not None else None
+            if old_tree is not None and new_tree == old_tree:
+                incoming = dict(before)
+            else:
+                incoming = git.read_tree(new_tree)
+        if targets:
+            project_references(git, binding, targets, before, incoming, active)
+        footers = emil_footer(git, binding, active, targets, incoming)
 
-    def verify(status):
-        record = read_json(receipt)
-        if record.get('binding') != binding:
-            raise StageError('receipt-input-drift')
-        if record.get('active_payload') != active_seal:
-            raise StageError('active-payload-drift')
-        number = record.get('attempt')
-        if type(number) is not int or not 1 <= number <= MAX_ATTEMPTS:
-            raise StageError('invalid-receipt')
-        candidate = evidence_path(writer, scope / f'attempt-{number:02}' / 'candidate')
-        payload = read_disk_tree(candidate)
-        candidate_seal = seal(payload)
-        if payload is None or record.get('candidate_payload') != candidate_seal:
-            raise StageError('candidate-payload-drift')
-        require_file(payload, SKILL, 'invalid-candidate')
-        if config['mode'] == 'update':
-            require_file(active, SOURCE, 'invalid-update-baseline')
-            if payload.get(SOURCE) != active[SOURCE]:
+        def verify(status):
+            record = read_json(receipt)
+            if record.get('binding') != binding:
+                raise StageError('receipt-input-drift')
+            if record.get('active_payload') != active_seal:
+                raise StageError('active-payload-drift')
+            number = record.get('attempt')
+            if type(number) is not int or not 1 <= number <= MAX_ATTEMPTS:
+                raise StageError('invalid-receipt')
+            candidate = evidence_path(writer, scope / f'attempt-{number:02}' / 'candidate')
+            payload = read_disk_tree(candidate)
+            candidate_seal = seal(payload)
+            if payload is None or record.get('candidate_payload') != candidate_seal:
+                raise StageError('candidate-payload-drift')
+            require_file(payload, SKILL, 'invalid-candidate')
+            if config['mode'] == 'update':
+                require_file(active, SOURCE, 'invalid-update-baseline')
+                if payload.get(SOURCE) != active[SOURCE]:
+                    raise StageError('candidate-provenance-drift')
+            elif active is not None:
+                raise StageError('active-skill-already-exists')
+            expected_record = receipt_record(binding, number, active_seal, candidate_seal)
+            if json.dumps(record, sort_keys=True) != json.dumps(expected_record, sort_keys=True):
+                raise StageError('invalid-receipt')
+            check_references(payload, active, targets, footers)
+            unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
+            validate_line_endings(payload, incoming, active, unchanged)
+            if reviewed is None:
+                return candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal)
+            review_payload = read_disk_tree(reviewed)
+            require_file(review_payload, SKILL, 'invalid-reviewed-candidate')
+            if review_payload.get(SOURCE) != payload.get(SOURCE):
                 raise StageError('candidate-provenance-drift')
+            if single_file:
+                lines, eol = bro_parts(review_payload[SKILL])
+                staged_lines, staged_eol = bro_parts(payload[SKILL])
+                lines[2] = staged_lines[2]
+                if set(review_payload) != {SKILL, SOURCE} or eol != staged_eol or lines != staged_lines:
+                    raise StageError('single-file-review-drift')
+            check_references(review_payload, active, targets, footers, staged=payload)
+            validate_line_endings(review_payload, incoming, payload, unchanged)
+            result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload, seal(review_payload))
+            result['skill_md_sha256'] = hashlib.sha256(review_payload[SKILL]).hexdigest()
+            return result
+
+        if receipt_exists:
+            return verify('reused' if action == 'stage' else 'verified')
+        if action == 'verify':
+            raise StageError('receipt-not-found')
+
+        require_file(incoming, SKILL, 'upstream-skill-missing')
+        if config['mode'] == 'update':
+            require_file(active, SKILL, 'active-skill-missing')
+            require_file(active, SOURCE, 'active-source-missing')
+            require_file(before, SKILL, 'upstream-baseline-missing')
         elif active is not None:
             raise StageError('active-skill-already-exists')
-        expected_record = receipt_record(binding, number, active_seal, candidate_seal)
-        if json.dumps(record, sort_keys=True) != json.dumps(expected_record, sort_keys=True):
-            raise StageError('invalid-receipt')
+
+        number, attempt = take_attempt(writer, scope)
+        candidate = evidence_path(writer, attempt.relative_to(writer.root) / 'candidate')
+        payload = replay_overlay(git, attempt, before, active, incoming) if old_tree is not None else incoming
+        require_file(payload, SKILL, 'candidate-skill-missing')
         check_references(payload, active, targets, footers)
         unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
         validate_line_endings(payload, incoming, active, unchanged)
-        if reviewed is None:
-            return candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal)
-        review_payload = read_disk_tree(reviewed)
-        require_file(review_payload, SKILL, 'invalid-reviewed-candidate')
-        if review_payload.get(SOURCE) != payload.get(SOURCE):
-            raise StageError('candidate-provenance-drift')
-        if single_file:
-            lines, eol = bro_parts(review_payload[SKILL])
-            staged_lines, staged_eol = bro_parts(payload[SKILL])
-            lines[2] = staged_lines[2]
-            if set(review_payload) != {SKILL, SOURCE} or eol != staged_eol or lines != staged_lines:
-                raise StageError('single-file-review-drift')
-        check_references(review_payload, active, targets, footers, staged=payload)
-        validate_line_endings(review_payload, incoming, payload, unchanged)
-        result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload, seal(review_payload))
-        result['skill_md_sha256'] = hashlib.sha256(review_payload[SKILL]).hexdigest()
-        return result
-
-    if receipt_exists:
-        return verify('reused' if action == 'stage' else 'verified')
-    if action == 'verify':
-        raise StageError('receipt-not-found')
-
-    require_file(incoming, SKILL, 'upstream-skill-missing')
-    if config['mode'] == 'update':
-        require_file(active, SKILL, 'active-skill-missing')
-        require_file(active, SOURCE, 'active-source-missing')
-        require_file(before, SKILL, 'upstream-baseline-missing')
-    elif active is not None:
-        raise StageError('active-skill-already-exists')
-
-    number, attempt = take_attempt(writer, scope)
-    candidate = evidence_path(writer, attempt.relative_to(writer.root) / 'candidate')
-    payload = replay_overlay(git, attempt, before, active, incoming) if old_tree is not None else incoming
-    require_file(payload, SKILL, 'candidate-skill-missing')
-    check_references(payload, active, targets, footers)
-    unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
-    validate_line_endings(payload, incoming, active, unchanged)
-    candidate_seal = seal(payload)
-    materialize(candidate, payload)
-    if seal(read_disk_tree(candidate)) != candidate_seal:
-        raise StageError('candidate-payload-drift')
-    if seal(read_disk_tree(active_path, active=True)) != active_seal:
-        raise StageError('active-payload-drift')
-
-    # Windows rename publishes an already written receipt and refuses any existing destination.
-    # Interrupted attempts are never traversed for reuse without a valid published receipt.
-    prepared = attempt / 'receipt-prepared.json'
-    writer.write_json_new(prepared, receipt_record(binding, number, active_seal, candidate_seal))
-    receipt = evidence_path(writer, scope / 'receipt.json')
-    checked_path(prepared)
-    try:
-        os.rename(disk(prepared), disk(receipt))
-    except FileExistsError:
+        candidate_seal = seal(payload)
+        materialize(candidate, payload)
+        if seal(read_disk_tree(candidate)) != candidate_seal:
+            raise StageError('candidate-payload-drift')
         if seal(read_disk_tree(active_path, active=True)) != active_seal:
             raise StageError('active-payload-drift')
-        return verify('reused')
-    return candidate_result('staged', binding, receipt, candidate, active, payload, candidate_seal)
+
+        # Windows rename publishes an already written receipt and refuses any existing destination.
+        # Interrupted attempts are never traversed for reuse without a valid published receipt.
+        prepared = attempt / 'receipt-prepared.json'
+        writer.write_json_new(prepared, receipt_record(binding, number, active_seal, candidate_seal))
+        receipt = evidence_path(writer, scope / 'receipt.json')
+        checked_path(prepared)
+        try:
+            os.rename(disk(prepared), disk(receipt))
+        except FileExistsError:
+            if seal(read_disk_tree(active_path, active=True)) != active_seal:
+                raise StageError('active-payload-drift')
+            return verify('reused')
+        return candidate_result('staged', binding, receipt, candidate, active, payload, candidate_seal)
 
 
 def receipt_record(binding, number, active, candidate):

@@ -48,8 +48,30 @@ $seamArguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stateRoot, '-
 
 function Reset-Fixture {
     foreach ($path in @($markerPath, $holderPath, $untrackedPath, $indexLockPath)) { Remove-FileIfPresent $path }
-    git -C $repo checkout -q -- tracked.txt
-    Assert-True ($LASTEXITCODE -eq 0) '夹具仓库还原失败。'
+    [IO.File]::WriteAllText($trackedPath, "base`n", $utf8)
+}
+
+function Invoke-CheckInProcess([string]$Name, [string[]]$Arguments = $seamArguments, [string]$GitCeiling = $null) {
+    $paramMap = @{}
+    for ($i = 0; $i -lt $Arguments.Count; $i += 2) {
+        $paramMap[$Arguments[$i].TrimStart('-')] = $Arguments[$i + 1]
+    }
+    $savedCeiling = [Environment]::GetEnvironmentVariable('GIT_CEILING_DIRECTORIES')
+    try {
+        if ($null -ne $GitCeiling) {
+            [Environment]::SetEnvironmentVariable('GIT_CEILING_DIRECTORIES', $GitCeiling)
+        }
+        $global:LASTEXITCODE = 0
+        $rawOut = & $checkScript @paramMap 2>&1
+        $exitCode = [int]$LASTEXITCODE
+    } finally {
+        if ($null -ne $GitCeiling) {
+            [Environment]::SetEnvironmentVariable('GIT_CEILING_DIRECTORIES', $savedCeiling)
+        }
+    }
+    $lines = @($rawOut | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+    Assert-True ($lines.Count -eq 1) ('检查应只输出一行 JSON（{0}）：out={1}' -f $Name, ($lines -join ' | '))
+    return [pscustomobject]@{ exitCode = $exitCode; result = ($lines[0] | ConvertFrom-Json -AsHashtable); text = $lines[0] }
 }
 
 function Start-CheckProcess([string]$Name, [string[]]$Arguments = $seamArguments, [string]$Command, [string]$GitCeiling = $null) {
@@ -224,7 +246,7 @@ $outsider = $null
 $heldMutex = $null
 Reset-Fixture
 
-# Prepare isolated per-case state roots & dirty repos so independent scenarios run concurrently (max 4 workers).
+# Prepare isolated per-case state roots while reusing the single fixture git repo in-process (zero extra git init/pwsh overhead).
 $stMutex = New-IsolatedState 'mutex'
 $stHolderLive = New-IsolatedState 'holder-live'
 $stHolderStale = New-IsolatedState 'holder-stale'
@@ -232,9 +254,6 @@ $stMarker = New-IsolatedState 'marker'
 $stBlocker = New-IsolatedState 'blocker'
 $stOutsider = New-IsolatedState 'outsider'
 $stNested = New-IsolatedState 'nested'
-$repoTracked = New-IsolatedRepo 'tracked'
-$repoUntracked = New-IsolatedRepo 'untracked'
-$repoLock = New-IsolatedRepo 'lock'
 
 try {
     $heldMutex = [Threading.Mutex]::new($false, $stMutex.mutexName)
@@ -244,80 +263,61 @@ try {
     [IO.File]::WriteAllText($stMarker.markerPath, '{}', [Text.Encoding]::ASCII)
     $blocker = Start-MarkerProcess ('Run-PowerShellTests.cjs ' + $stBlocker.stateRoot)
     $outsider = Start-MarkerProcess 'Invoke-CodexSafeTreeDelete.ps1 -Mode Status'
-    [IO.File]::WriteAllText($repoTracked.trackedPath, "changed`n", $utf8)
-    [IO.File]::WriteAllText($repoUntracked.untrackedPath, "probe`n", $utf8)
-    [IO.File]::WriteAllText($repoLock.indexLockPath, '', [Text.Encoding]::ASCII)
 
     $nestedCmd = '& ''{0}'' -NoProfile -NonInteractive -File ''{1}'' -RepositoryRoot ''{2}'' -StateRootForTest ''{3}'' -MutexNameForTest ''{4}''; exit $LASTEXITCODE # Run-PowerShellTests.cjs {3}' -f @(
         $pwsh, $checkScript, $repo, $stNested.stateRoot, $stNested.mutexName)
 
-    $runnerParallelJobs = 1
-    if (-not [string]::IsNullOrWhiteSpace($env:CODEX_TEST_RUNNER_PARALLEL_JOBS)) {
-        [void][int]::TryParse($env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$runnerParallelJobs)
-    }
-    $waveParallel = if ($runnerParallelJobs -gt 1 -and ([Environment]::ProcessorCount -le 4 -or $runnerParallelJobs -ge [Environment]::ProcessorCount)) { 2 } else { 4 }
+    # Start the 2 real external subprocess boundary checks (baseline CLI exit/stdout smoke + nested-ancestor) while running the 14 non-ancestor scenarios in-process.
+    $baselineProc = Start-CheckProcess 'baseline' $seamArguments '' $null
+    $nestedProc = Start-CheckProcess 'nested-ancestor' $seamArguments $nestedCmd $null
 
-    $wave1 = Invoke-CheckBatch @(
-        @{ name = 'baseline'; arguments = $seamArguments }
-        @{ name = 'mutex-held'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName) }
-        @{ name = 'holder-live'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stHolderLive.stateRoot, '-MutexNameForTest', $stHolderLive.mutexName) }
-        @{ name = 'holder-stale'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stHolderStale.stateRoot, '-MutexNameForTest', $stHolderStale.mutexName) }
-        @{ name = 'maintenance-marker'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stMarker.stateRoot, '-MutexNameForTest', $stMarker.mutexName) }
-        @{ name = 'blocker-running'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stBlocker.stateRoot, '-MutexNameForTest', $stBlocker.mutexName) }
-        @{ name = 'outsider-running'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stOutsider.stateRoot, '-MutexNameForTest', $stOutsider.mutexName) }
-        @{ name = 'nested-ancestor'; command = $nestedCmd }
-        @{ name = 'tracked-modified'; arguments = @('-RepositoryRoot', $repoTracked.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
-        @{ name = 'untracked-file'; arguments = @('-RepositoryRoot', $repoUntracked.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
-        @{ name = 'index-lock'; arguments = @('-RepositoryRoot', $repoLock.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
-        @{ name = 'non-git'; arguments = @('-RepositoryRoot', $stateRoot, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName); gitCeiling = $FixtureRoot }
-        @{ name = 'half-seam'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stateRoot) }
-    ) $waveParallel
+    Assert-OnlyFailing (Invoke-CheckInProcess 'mutex-held' @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName)) 'gate-idle' 'deployment mutex 存在'
+    Assert-OnlyFailing (Invoke-CheckInProcess 'holder-live' @('-RepositoryRoot', $repo, '-StateRootForTest', $stHolderLive.stateRoot, '-MutexNameForTest', $stHolderLive.mutexName)) 'gate-idle' '面包屑描述存活进程'
+    Assert-Quiet (Invoke-CheckInProcess 'holder-stale' @('-RepositoryRoot', $repo, '-StateRootForTest', $stHolderStale.stateRoot, '-MutexNameForTest', $stHolderStale.mutexName)) 'stale 面包屑'
+    Assert-OnlyFailing (Invoke-CheckInProcess 'maintenance-marker' @('-RepositoryRoot', $repo, '-StateRootForTest', $stMarker.stateRoot, '-MutexNameForTest', $stMarker.mutexName)) 'no-maintenance-marker' 'maintenance marker 在场'
 
-    Assert-Quiet $wave1['baseline'] '基线'
-    Assert-OnlyFailing $wave1['mutex-held'] 'gate-idle' 'deployment mutex 存在'
-    Assert-OnlyFailing $wave1['holder-live'] 'gate-idle' '面包屑描述存活进程'
-    Assert-Quiet $wave1['holder-stale'] 'stale 面包屑'
-    Assert-OnlyFailing $wave1['maintenance-marker'] 'no-maintenance-marker' 'maintenance marker 在场'
-
-    $checkBlocker = $wave1['blocker-running']
+    $checkBlocker = Invoke-CheckInProcess 'blocker-running' @('-RepositoryRoot', $repo, '-StateRootForTest', $stBlocker.stateRoot, '-MutexNameForTest', $stBlocker.mutexName)
     Assert-OnlyFailing $checkBlocker 'no-managed-delete-or-test-runner-process' '测试 runner 进程'
     $processes = @(@($checkBlocker.result['conditions'] | Where-Object { $_['name'] -eq 'no-managed-delete-or-test-runner-process' })[0]['detail']['processes'])
     Assert-True ($processes.Count -eq 1 -and $processes[0]['processId'] -eq $blocker.Id -and $processes[0]['marker'] -eq 'Run-PowerShellTests.cjs') ('应只报出这个 runner 进程：{0}' -f $checkBlocker.text)
     Assert-True (-not $checkBlocker.text.Contains('Start-Sleep')) '输出不应回显命令行。'
 
-    Assert-Quiet $wave1['outsider-running'] '范围外的入口进程'
-    Assert-Quiet $wave1['nested-ancestor'] '祖先链里带标记的父进程'
-    Assert-OnlyFailing $wave1['tracked-modified'] 'main-tree-clean' '已跟踪文件被修改'
-    Assert-OnlyFailing $wave1['untracked-file'] 'main-tree-clean' '未跟踪文件'
-    Assert-OnlyFailing $wave1['index-lock'] 'main-tree-clean' 'index.lock 在场'
+    Assert-Quiet (Invoke-CheckInProcess 'outsider-running' @('-RepositoryRoot', $repo, '-StateRootForTest', $stOutsider.stateRoot, '-MutexNameForTest', $stOutsider.mutexName)) '范围外的入口进程'
 
-    $checkNonGit = $wave1['non-git']
+    $checkNonGit = Invoke-CheckInProcess 'non-git' @('-RepositoryRoot', $stateRoot, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) $FixtureRoot
     Assert-True ($checkNonGit.exitCode -eq 2 -and $checkNonGit.result['quiet'] -eq $false) ('非 git 目录应以 2 退出：{0}' -f $checkNonGit.text)
     Assert-True ($null -eq (Get-ConditionOk $checkNonGit 'main-tree-clean')) ('非 git 目录时 main-tree-clean 应为 null：{0}' -f $checkNonGit.text)
 
-    $checkHalfSeam = $wave1['half-seam']
+    $checkHalfSeam = Invoke-CheckInProcess 'half-seam' @('-RepositoryRoot', $repo, '-StateRootForTest', $stateRoot)
     Assert-True ($checkHalfSeam.exitCode -eq 2 -and $checkHalfSeam.result['quiet'] -eq $false) ('测试 seam 只给一半时应以 2 退出：{0}' -f $checkHalfSeam.text)
 
-    # Wave 2: verify quiet recovery after releasing mutex, stopping blocker, and restoring dirty repo.
+    # Complete the 2 external subprocess checks before mutating the shared fixture repo.
+    Assert-Quiet (Complete-CheckProcess $baselineProc) '基线'
+    Assert-Quiet (Complete-CheckProcess $nestedProc) '祖先链里带标记的父进程'
+
+    [IO.File]::WriteAllText($trackedPath, "changed`n", $utf8)
+    Assert-OnlyFailing (Invoke-CheckInProcess 'tracked-modified' $seamArguments) 'main-tree-clean' '已跟踪文件被修改'
+    [IO.File]::WriteAllText($trackedPath, "base`n", $utf8)
+
+    [IO.File]::WriteAllText($untrackedPath, "probe`n", $utf8)
+    Assert-OnlyFailing (Invoke-CheckInProcess 'untracked-file' $seamArguments) 'main-tree-clean' '未跟踪文件'
+    Remove-FileIfPresent $untrackedPath
+
+    [IO.File]::WriteAllText($indexLockPath, '', [Text.Encoding]::ASCII)
+    Assert-OnlyFailing (Invoke-CheckInProcess 'index-lock' $seamArguments) 'main-tree-clean' 'index.lock 在场'
+    Remove-FileIfPresent $indexLockPath
+
+    # Verify quiet recovery after releasing mutex, stopping blocker, and restoring dirty repo.
     $heldMutex.Dispose()
     $heldMutex = $null
     Stop-MarkerProcess $blocker
     $blocker = $null
     Stop-MarkerProcess $outsider
     $outsider = $null
-    git -C $repoTracked.repo checkout -q -- tracked.txt
-    Assert-True ($LASTEXITCODE -eq 0) '夹具仓库 tracked 还原失败。'
-    Remove-FileIfPresent $repoUntracked.untrackedPath
-    Remove-FileIfPresent $repoLock.indexLockPath
 
-    $wave2 = Invoke-CheckBatch @(
-        @{ name = 'mutex-released'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName) }
-        @{ name = 'blocker-stopped'; arguments = @('-RepositoryRoot', $repo, '-StateRootForTest', $stBlocker.stateRoot, '-MutexNameForTest', $stBlocker.mutexName) }
-        @{ name = 'repo-restored'; arguments = @('-RepositoryRoot', $repoTracked.repo, '-StateRootForTest', $stateRoot, '-MutexNameForTest', $mutexName) }
-    ) ([Math]::Min(3, $waveParallel))
-    Assert-Quiet $wave2['mutex-released'] 'mutex 关闭后'
-    Assert-Quiet $wave2['blocker-stopped'] 'runner 进程退出后'
-    Assert-Quiet $wave2['repo-restored'] '工作树还原后'
+    Assert-Quiet (Invoke-CheckInProcess 'mutex-released' @('-RepositoryRoot', $repo, '-StateRootForTest', $stMutex.stateRoot, '-MutexNameForTest', $stMutex.mutexName)) 'mutex 关闭后'
+    Assert-Quiet (Invoke-CheckInProcess 'blocker-stopped' @('-RepositoryRoot', $repo, '-StateRootForTest', $stBlocker.stateRoot, '-MutexNameForTest', $stBlocker.mutexName)) 'runner 进程退出后'
+    Assert-Quiet (Invoke-CheckInProcess 'repo-restored' $seamArguments) '工作树还原后'
 } finally {
     if ($null -ne $heldMutex) { $heldMutex.Dispose() }
     Stop-MarkerProcess $blocker
@@ -326,9 +326,8 @@ try {
         Remove-FileIfPresent $st.holderPath
         Remove-FileIfPresent $st.markerPath
     }
-    Remove-FileIfPresent $repoUntracked.untrackedPath
-    Remove-FileIfPresent $repoLock.indexLockPath
-    git -C $repoTracked.repo checkout -q -- tracked.txt 2>$null
+    Remove-FileIfPresent $untrackedPath
+    Remove-FileIfPresent $indexLockPath
     Reset-Fixture
 }
 

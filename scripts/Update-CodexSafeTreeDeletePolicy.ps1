@@ -586,8 +586,14 @@ try {
             Stop-WithRefusal -RefusalReason 'deployment-maintenance-marker-present'
         }
         # 库在持锁且确认无 maintenance marker 之后才加载（与 shim 委托 repo entry 的时机一致）。
-        . (Join-Path $PSScriptRoot 'lib\CodexHostSafety.ps1')
-        . (Join-Path $PSScriptRoot 'lib\CodexSafeTreeDelete.ps1')
+        # 测试进程内复用已加载库时，仍通过 native loader 验证 SHA-256 与变体合同；生产调用始终完整重新加载。
+        if (-not $testSeamActive -or
+            $null -eq (Get-Command -Name 'Invoke-CodexSafeTreeDeleteMode' -CommandType Function -ErrorAction SilentlyContinue)) {
+            . (Join-Path $PSScriptRoot 'lib\CodexHostSafety.ps1')
+            . (Join-Path $PSScriptRoot 'lib\CodexSafeTreeDelete.ps1')
+        } else {
+            [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
+        }
         Stop-IfRequested -Sequence 20
 
         # 3. 读取并校验现役 policy：加载器校验（含三条结构规则，现役有违例也拒绝），同时取同一份原始字节

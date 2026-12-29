@@ -1,5 +1,7 @@
 """Behaviour tests for transcripts.py against the JSONL fixtures in testdata/."""
 import datetime
+import importlib.util
+import io
 import subprocess
 import sys
 import unittest
@@ -14,17 +16,48 @@ BLOB_FIXTURE = HERE / "testdata" / "claude-api-request-blob.jsonl"
 TEMP_ROOT = Path(os.environ.get('RETRO_TEST_TEMP', 'D:/Codex/tmp/retro-transcripts-tests'))
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
 
+_TRANSCRIPTS_SPEC = importlib.util.spec_from_file_location("retro_transcripts_for_test", SCRIPT)
+_TRANSCRIPTS = importlib.util.module_from_spec(_TRANSCRIPTS_SPEC)
+_TRANSCRIPTS_SPEC.loader.exec_module(_TRANSCRIPTS)
+
+
+def run_subprocess(*args, env=None):
+    return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env)
+
 
 def run(*args):
-    return subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), *args], capture_output=True, text=True,
-                          encoding="utf-8")
+    argv = [str(a) for a in args]
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    old_argv, old_stdout, old_stderr = sys.argv, sys.stdout, sys.stderr
+    try:
+        sys.argv = [str(SCRIPT), *argv]
+        sys.stdout = out_buf
+        sys.stderr = err_buf
+        code = _TRANSCRIPTS.main(argv)
+        if code is None:
+            code = 0
+    except SystemExit as exc:
+        if exc.code is None:
+            code = 0
+        elif isinstance(exc.code, int):
+            code = exc.code
+        else:
+            err_buf.write(str(exc.code))
+            code = 1
+    finally:
+        sys.argv, sys.stdout, sys.stderr = old_argv, old_stdout, old_stderr
+    return subprocess.CompletedProcess([sys.executable, "-X", "utf8", str(SCRIPT), *argv],
+                                       code, out_buf.getvalue(), err_buf.getvalue())
 
 
 class ApiRequestBlobTests(unittest.TestCase):
     """Claude Code api-request-blob records copy request content; one call and its result count once."""
 
     def test_audit_counts_each_call_and_result_once(self):
-        result = run("audit", str(BLOB_FIXTURE), "--sizes")
+        # Keep one real CLI subprocess smoke for audit alongside the subprocess find tests below.
+        result = run_subprocess("audit", str(BLOB_FIXTURE), "--sizes")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("tool calls: Read=1\n", result.stdout)
         self.assertIn("tool result characters: 5 in 1 results", result.stdout)

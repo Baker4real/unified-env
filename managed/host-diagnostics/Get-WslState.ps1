@@ -39,8 +39,7 @@ $result = [ordered]@{
 }
 
 $result['wslProcesses'] = @(
-    Get-CimInstance Win32_Process |
-        Where-Object Name -eq 'wsl.exe' |
+    Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" |
         Select-Object ProcessId, ParentProcessId, CreationDate
 )
 $appxPackages = if ($AppxPackagesForTest) {
@@ -62,22 +61,33 @@ $featureNames = @(
     'Microsoft-Hyper-V-All',
     'Containers-DisposableClientVM'
 )
+$onlineFeaturesByName = @{}
+if (-not $ForceFeatureFallbackForTest) {
+    try {
+        foreach ($onlineFeature in @(Get-WindowsOptionalFeature -Online -ErrorAction Stop)) {
+            if ($null -ne $onlineFeature -and -not [string]::IsNullOrWhiteSpace([string]$onlineFeature.FeatureName)) {
+                $onlineFeaturesByName[[string]$onlineFeature.FeatureName] = $onlineFeature
+            }
+        }
+    }
+    catch {
+        $onlineFeaturesByName = @{}
+    }
+}
+$cimFeaturesByName = $null
+$cimQueryError = $null
 $result['windowsFeatures'] = @(
     foreach ($featureName in $featureNames) {
         $featureResult = $null
-        if (-not $ForceFeatureFallbackForTest) {
-            try {
-                $feature = Get-WindowsOptionalFeature -Online -FeatureName $featureName -ErrorAction Stop
-                $featureResult = [pscustomobject]@{
-                    FeatureName = $featureName
-                    State = [string]$feature.State
-                    InstallState = $feature.InstallState
-                    Source = 'Get-WindowsOptionalFeature'
-                    Error = $null
-                }
-            }
-            catch {
-                $featureResult = $null
+        if (-not $ForceFeatureFallbackForTest -and $onlineFeaturesByName.ContainsKey($featureName)) {
+            $feature = $onlineFeaturesByName[$featureName]
+            $installState = if ($feature.PSObject.Properties['InstallState']) { $feature.InstallState } else { $null }
+            $featureResult = [pscustomobject]@{
+                FeatureName = $featureName
+                State = [string]$feature.State
+                InstallState = $installState
+                Source = 'Get-WindowsOptionalFeature'
+                Error = $null
             }
         }
         if ($null -eq $featureResult) {
@@ -86,7 +96,22 @@ $result['windowsFeatures'] = @(
                     @($featureStates | Where-Object Name -EQ $featureName)[0]
                 }
                 else {
-                    Get-CimInstance Win32_OptionalFeature -Filter "Name='$featureName'" -ErrorAction Stop
+                    if ($null -eq $cimFeaturesByName -and $null -eq $cimQueryError) {
+                        $cimFeaturesByName = @{}
+                        try {
+                            $missingFilter = (@($featureNames | Where-Object { -not $onlineFeaturesByName.ContainsKey($_) } | ForEach-Object { "Name='$_'" }) -join ' OR ')
+                            foreach ($cimFeature in @(Get-CimInstance Win32_OptionalFeature -Filter $missingFilter -ErrorAction Stop)) {
+                                if ($null -ne $cimFeature -and -not [string]::IsNullOrWhiteSpace([string]$cimFeature.Name)) {
+                                    $cimFeaturesByName[[string]$cimFeature.Name] = $cimFeature
+                                }
+                            }
+                        }
+                        catch {
+                            $cimQueryError = $_.Exception.Message
+                        }
+                    }
+                    if ($null -ne $cimQueryError) { throw $cimQueryError }
+                    if ($cimFeaturesByName.ContainsKey($featureName)) { $cimFeaturesByName[$featureName] } else { $null }
                 }
                 if ($null -eq $feature) { throw "Feature is absent from Win32_OptionalFeature: $featureName" }
                 $state = switch ([int]$feature.InstallState) {

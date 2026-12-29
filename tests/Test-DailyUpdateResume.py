@@ -1,5 +1,7 @@
 """Resume uses the existing reader and binds its scope, never guesses the newest directory."""
 import hashlib
+import importlib.util
+import io
 import json
 import pathlib
 import shutil
@@ -11,6 +13,36 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLI = ROOT / 'scripts/daily-update/daily-update-resume.py'
 WRAPPER = ROOT / 'scripts/daily-update/Resume-DailyUpdate.ps1'
+
+_CLI_SPEC = importlib.util.spec_from_file_location('daily_update_resume_for_test', CLI)
+_CLI_MOD = importlib.util.module_from_spec(_CLI_SPEC)
+_CLI_SPEC.loader.exec_module(_CLI_MOD)
+
+
+def _invoke_cli(*args):
+    argv = [str(a) for a in args]
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    old_argv, old_stdout, old_stderr = sys.argv, sys.stdout, sys.stderr
+    try:
+        sys.argv = [str(CLI), *argv]
+        sys.stdout = out_buf
+        sys.stderr = err_buf
+        code = _CLI_MOD.main(argv)
+        if code is None:
+            code = 0
+    except SystemExit as exc:
+        if exc.code is None:
+            code = 0
+        elif isinstance(exc.code, int):
+            code = exc.code
+        else:
+            err_buf.write(str(exc.code))
+            code = 1
+    finally:
+        sys.argv, sys.stdout, sys.stderr = old_argv, old_stdout, old_stderr
+    return subprocess.CompletedProcess([sys.executable, '-B', str(CLI), *argv],
+                                       code, out_buf.getvalue(), err_buf.getvalue())
 
 
 class ResumeTests(unittest.TestCase):
@@ -30,19 +62,21 @@ class ResumeTests(unittest.TestCase):
             (run / 'RESULT.md').write_text('# 需要用户裁决\n\n需核对兼容映射。\n\n# 结果\n', encoding='utf-8')
 
     def create(self):
-        return subprocess.run([sys.executable, '-B', str(CLI), 'index', '--run-directory', str(self.root / 'current'),
-            '--previous-run-directory', str(self.root / 'previous'), '--index-path', str(self.index)],
-            capture_output=True, text=True, encoding='utf-8')
+        return _invoke_cli('index', '--run-directory', str(self.root / 'current'),
+                           '--previous-run-directory', str(self.root / 'previous'), '--index-path', str(self.index))
 
-    def resume(self, budget=6000):
-        return subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', str(WRAPPER),
-            '-IndexPath', str(self.index), '-MaxTotalBytes', str(budget)], capture_output=True, text=True,
-            encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
+    def resume(self, budget=6000, *, via_wrapper=False):
+        if via_wrapper:
+            return subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', str(WRAPPER),
+                '-IndexPath', str(self.index), '-MaxTotalBytes', str(budget)], capture_output=True, text=True,
+                encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
+        return _invoke_cli('resume', '--index-path', str(self.index), '--max-total-bytes', str(budget))
 
     def test_correct_run_and_decisions_within_budget(self):
         created = self.create()
         self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
-        result = self.resume()
+        # Keep real Resume-DailyUpdate.ps1 end-to-end contract smoke.
+        result = self.resume(via_wrapper=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         value = json.loads(result.stdout)
         self.assertTrue(value['ok'])
@@ -144,8 +178,8 @@ class ResumeTests(unittest.TestCase):
     def test_document_state_only_returns_reusable_pointer(self):
         state = self.root / 'document-state.json'
         state.write_text('{"schemaVersion":1,"documents":[]}', encoding='utf-8')
-        result = subprocess.run([sys.executable, '-B', str(CLI), 'index', '--run-directory', str(self.root / 'current'),
-            '--index-path', str(self.index), '--document-state', str(state)], capture_output=True)
+        result = _invoke_cli('index', '--run-directory', str(self.root / 'current'),
+                             '--index-path', str(self.index), '--document-state', str(state))
         self.assertEqual(result.returncode, 0)
         result = self.resume()
         value = json.loads(result.stdout)
@@ -154,19 +188,15 @@ class ResumeTests(unittest.TestCase):
 
     def test_index_surfaces_safe_reader_reason_when_result_lacks_decision_section(self):
         (self.root / 'current' / 'RESULT.md').write_text('# 结果\n\n无裁决小节。\n', encoding='utf-8')
-        result = subprocess.run([sys.executable, '-B', str(CLI), 'index', '--run-directory', str(self.root / 'current'),
-            '--index-path', str(self.index)], capture_output=True, text=True, encoding='utf-8')
+        result = _invoke_cli('index', '--run-directory', str(self.root / 'current'),
+                             '--index-path', str(self.index))
         self.assertEqual(result.returncode, 2)
         value = json.loads(result.stdout)
         self.assertEqual(value['status'], 'invalid-index-or-receipt')
         self.assertEqual(value['reason'], 'receipt-validation-failed:decision-section-projection-failed')
 
     def test_python_reader_matches_powershell_reader_contract(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('daily_resume_parity', CLI)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        py_out = mod.read_receipts(self.root / 'current', self.root / 'previous', 6000)
+        py_out = _CLI_MOD.read_receipts(self.root / 'current', self.root / 'previous', 6000)
         ps_proc = subprocess.run([
             shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
             str(ROOT / 'scripts/daily-update/Read-DailyUpdateEvidence.ps1'),

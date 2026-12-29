@@ -54,38 +54,92 @@ $line
 exit $exitCode
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'Invoke-OfficeRemote.ps1') -Encoding utf8
 
-function Invoke-Step([string]$Entry, [string[]]$Extra = @(), [hashtable]$Environment = @{}) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Entry, '-Target', 'study') + $Extra) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    foreach ($name in @('FAKE_REMOTE_MODE', 'FAKE_REMOTE_EXIT_CODE', 'FAKE_REMOTE_STDOUT', 'FAKE_REMOTE_TARGET')) { [void]$psi.Environment.Remove($name) }
-    foreach ($key in $Environment.Keys) { $psi.Environment[$key] = [string]$Environment[$key] }
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(15000)) { $process.Kill($true); throw 'Remote step test timed out' }
-    $text = $stdout.GetAwaiter().GetResult()
+function Invoke-Step([string]$Entry, [string[]]$Extra = @(), [hashtable]$Environment = @{}, [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Entry, '-Target', 'study') + $Extra) { $psi.ArgumentList.Add($argument) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        foreach ($name in @('FAKE_REMOTE_MODE', 'FAKE_REMOTE_EXIT_CODE', 'FAKE_REMOTE_STDOUT', 'FAKE_REMOTE_TARGET')) { [void]$psi.Environment.Remove($name) }
+        foreach ($key in $Environment.Keys) { $psi.Environment[$key] = [string]$Environment[$key] }
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(15000)) { $process.Kill($true); throw 'Remote step test timed out' }
+        $text = $stdout.GetAwaiter().GetResult()
+        $summary = $null
+        try { $summary = $text | ConvertFrom-Json -ErrorAction Stop } catch { }
+        return [pscustomobject]@{ exitCode = $process.ExitCode; stdout = $text; stderr = $stderr.GetAwaiter().GetResult(); summary = $summary }
+    }
+    $splat = @{ Target = 'study' }
+    for ($i = 0; $i -lt $Extra.Count; $i++) {
+        $tok = $Extra[$i]
+        if ($tok -in @('-WriteOperation', '-IncludeOutput')) {
+            $splat[$tok.Substring(1)] = $true
+        } elseif ($tok -in @('-ScriptPath', '-OutputPath', '-StdinScript', '-TimeoutSeconds', '-MaxOutputChars') -and ($i + 1) -lt $Extra.Count) {
+            $i++
+            $splat[$tok.Substring(1)] = $Extra[$i]
+        } else {
+            return Invoke-Step $Entry $Extra $Environment -Subprocess
+        }
+    }
+    $envNames = @('FAKE_REMOTE_MODE', 'FAKE_REMOTE_EXIT_CODE', 'FAKE_REMOTE_STDOUT', 'FAKE_REMOTE_TARGET')
+    $savedEnv = @{}
+    foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    foreach ($key in $Environment.Keys) {
+        if (-not $savedEnv.ContainsKey($key)) { $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+    }
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    $text = ''
+    $errText = ''
+    try {
+        foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+        foreach ($key in $Environment.Keys) { [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process') }
+        try {
+            $raw = @(& $Entry @splat 2>&1)
+            $exitCode = [int]$global:LASTEXITCODE
+            $outLines = [Collections.Generic.List[string]]::new()
+            $errLines = [Collections.Generic.List[string]]::new()
+            foreach ($item in $raw) {
+                if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+                elseif ($null -ne $item) { $outLines.Add([string]$item) }
+            }
+            $text = $outLines -join "`r`n"
+            $errText = $errLines -join "`r`n"
+        } catch {
+            $exitCode = 1
+            $errText = $_.Exception.Message
+        }
+    } finally {
+        foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
     $summary = $null
     try { $summary = $text | ConvertFrom-Json -ErrorAction Stop } catch { }
-    return [pscustomobject]@{ exitCode = $process.ExitCode; stdout = $text; stderr = $stderr.GetAwaiter().GetResult(); summary = $summary }
+    return [pscustomobject]@{ exitCode = $exitCode; stdout = $text; stderr = $errText; summary = $summary }
 }
 
 function Invoke-DirectPayload([string]$ScriptPath, [string]$Marker) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $ScriptPath)) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    if ($Marker) { $psi.Environment['CODEX_REMOTE_EXECUTION_TARGET'] = $Marker } else { [void]$psi.Environment.Remove('CODEX_REMOTE_EXECUTION_TARGET') }
-    $process = [Diagnostics.Process]::Start($psi)
-    if (-not $process.WaitForExit(15000)) { $process.Kill($true); throw 'Direct payload test timed out' }
-    return $process.ExitCode
+    $savedMarker = [Environment]::GetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', 'Process')
+    $global:LASTEXITCODE = 0
+    try {
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $(if ($Marker) { $Marker } else { $null }), 'Process')
+        try {
+            $null = & $ScriptPath
+            return [int]$global:LASTEXITCODE
+        } catch {
+            return 1
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('CODEX_REMOTE_EXECUTION_TARGET', $savedMarker, 'Process')
+        $global:LASTEXITCODE = 0
+    }
 }
 
 $remoteScript = Join-Path $evidence 'Noop.ps1'
@@ -98,7 +152,7 @@ $cases++
 $nativeFailure = Invoke-Step $entry @('-ScriptPath', $remoteScript) @{ FAKE_REMOTE_MODE = 'failed'; FAKE_REMOTE_EXIT_CODE = 1 }
 if ($nativeFailure.exitCode -eq 0) { throw 'Native remote failure was accepted' }
 $cases++
-$success = Invoke-Step $entry @('-ScriptPath', $remoteScript)
+$success = Invoke-Step $entry @('-ScriptPath', $remoteScript) -Subprocess
 if ($success.exitCode -ne 0) { throw "Successful step was rejected: $($success.stderr)" }
 if ($success.summary.status -ne 'ok' -or $success.summary.target -ne 'study' -or $success.summary.exitCode -ne 0) { throw 'Success summary is incomplete' }
 $cases++
@@ -131,7 +185,7 @@ if (-not ($write.summary.output | ConvertFrom-Json).requireRemoteContext) { thro
 $cases++
 
 # 仓库源码目录里没有 helper：入口必须报缺失，不能落到别处的线上 helper。
-$missing = Invoke-Step $source @('-ScriptPath', $remoteScript)
+$missing = Invoke-Step $source @('-ScriptPath', $remoteScript) -Subprocess
 if ($missing.exitCode -eq 0 -or $missing.stderr -notmatch 'Invoke-OfficeRemote\.ps1 is missing') { throw "A missing sibling helper was not reported: $($missing.stderr)" }
 $cases++
 

@@ -64,15 +64,21 @@ Assert-True ($clean.output -match 'AGENTS\.md 变更') "暂存 AGENTS.md 时必�
 git -C $repo reset -q --soft $base
 git -C $repo reset -q
 
-foreach ($bomProbeName in @('probe.ps1', 'NativeProbe.cs', 'workflow.yml')) {
+$bomProbeNames = @('probe.ps1', 'NativeProbe.cs', 'workflow.yml')
+foreach ($bomProbeName in $bomProbeNames) {
     [IO.File]::WriteAllText((Join-Path $repo $bomProbeName), "// probe`n", $utf8Bom)
-    git -C $repo add -- $bomProbeName
-    Assert-True ($LASTEXITCODE -eq 0) "git add $bomProbeName 失败。"
-    $bomDenied = Invoke-Commit $repo ''
-    Assert-True ($bomDenied.exitCode -ne 0) "暂存带 UTF-8 BOM 的 $bomProbeName 必须拒绝提交：$($bomDenied.output)"
-    Assert-True ($bomDenied.output -match ('UTF-8 BOM rejected in staged file\(s\): ' + [regex]::Escape($bomProbeName))) "BOM 拒绝理由必须点名 $bomProbeName：$($bomDenied.output)"
-    Assert-True ((git -C $repo rev-parse HEAD) -eq $base) "带 UTF-8 BOM 的 $bomProbeName 提交不能落地。"
-    git -C $repo reset -q
+}
+git -C $repo add -- @bomProbeNames
+Assert-True ($LASTEXITCODE -eq 0) "git add BOM probes 失败。"
+$bomDenied = Invoke-Commit $repo ''
+Assert-True ($bomDenied.exitCode -ne 0) "暂存带 UTF-8 BOM 的探针文件必须拒绝提交：$($bomDenied.output)"
+Assert-True ($bomDenied.output -match 'UTF-8 BOM rejected in staged file\(s\):') "BOM 拒绝理由缺少标准前缀：$($bomDenied.output)"
+foreach ($bomProbeName in $bomProbeNames) {
+    Assert-True ($bomDenied.output -match ('UTF-8 BOM rejected in staged file\(s\):[^\r\n]*' + [regex]::Escape($bomProbeName))) "BOM 拒绝理由必须同时点名 $bomProbeName：$($bomDenied.output)"
+}
+Assert-True ((git -C $repo rev-parse HEAD) -eq $base) '带 UTF-8 BOM 的提交不能落地。'
+git -C $repo reset -q
+foreach ($bomProbeName in $bomProbeNames) {
     Remove-Item -LiteralPath (Join-Path $repo $bomProbeName) -Force
 }
 

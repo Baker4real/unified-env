@@ -103,7 +103,8 @@ Assert-True (Test-Path -LiteralPath $identitySourcePath -PathType Leaf) 'CodexSa
 Assert-True (Test-Path -LiteralPath $hashCacheSourcePath -PathType Leaf) 'RED: CodexSafeTreeDeleteHashCache.cs 尚不存在'
 
 if (-not ('CodexSafeTreeDelete.SessionHashCache' -as [type])) {
-    Add-Type -Path $identitySourcePath, $hashCacheSourcePath -ErrorAction Stop
+    . (Join-Path $projectRoot 'scripts\lib\CodexHostSafetyNativeLoader.ps1')
+    [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
 }
 
 if (-not ('CodexSafeTreeDeleteHashCacheTests.NativeMethods' -as [type])) {

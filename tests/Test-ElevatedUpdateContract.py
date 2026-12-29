@@ -12,8 +12,118 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 STEP = ROOT / 'scripts/daily-update/daily-update-step.py'
 LAUNCHER = ROOT / 'scripts/daily-update/Invoke-ElevatedUpdate.ps1'
 
+_PWSH_WORKER_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$baseLocation = (Get-Location).Path
+$baseEnv = @{}
+foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+    $baseEnv[[string]$entry.Key] = [string]$entry.Value
+}
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ($line -eq '__QUIT__') { break }
+    $req = $line | ConvertFrom-Json -AsHashtable
+    $scriptPath = [string]$req['script']
+    $params = @{}
+    if ($req.ContainsKey('params') -and $null -ne $req['params']) {
+        foreach ($k in $req['params'].Keys) { $params[$k] = $req['params'][$k] }
+    }
+    $cwd = if ($req.ContainsKey('cwd') -and $req['cwd']) { [string]$req['cwd'] } else { $baseLocation }
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $outText = ''
+    $errText = ''
+    $exitCode = 0
+    try {
+        Set-Location -LiteralPath $cwd
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $raw = @(& {
+            param($targetScript, $targetParams)
+            & $targetScript @targetParams 2>&1
+        } $scriptPath $params)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [Management.Automation.ErrorRecord]) {
+                $errLines.Add($item.ToString())
+            } else {
+                $outLines.Add([string]$item)
+            }
+        }
+        $outText = if ($outLines.Count -gt 0) { ($outLines -join "`r`n") + "`r`n" } else { '' }
+        $ce = $errWriter.ToString()
+        if ($ce) { $errLines.Add($ce) }
+        $errText = ($errLines -join "`n")
+    } catch {
+        $exitCode = if ($global:LASTEXITCODE -and [int]$global:LASTEXITCODE -ne 0) { [int]$global:LASTEXITCODE } else { 1 }
+        $errText = ($errWriter.ToString() + $_.ToString())
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $global:LASTEXITCODE = 0
+        Set-Location -LiteralPath $baseLocation
+        $currentEnv = [Environment]::GetEnvironmentVariables()
+        foreach ($k in @($currentEnv.Keys)) {
+            if (-not $baseEnv.ContainsKey([string]$k)) { [Environment]::SetEnvironmentVariable([string]$k, $null) }
+        }
+        foreach ($kv in $baseEnv.GetEnumerator()) {
+            if ([Environment]::GetEnvironmentVariable($kv.Key) -cne $kv.Value) {
+                [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value)
+            }
+        }
+    }
+    $resp = [ordered]@{ returncode = $exitCode; stdout = $outText; stderr = $errText } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($resp)
+    [Console]::Out.Flush()
+}
+"""
+
 
 class ElevatedTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._worker = subprocess.Popen(
+            [shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', _PWSH_WORKER_SCRIPT],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        proc = getattr(cls, '_worker', None)
+        if proc is not None:
+            cls._worker = None
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    try:
+                        proc.stdin.write('__QUIT__\n')
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                    proc.stdin.close()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait(timeout=5)
+            finally:
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+        super().tearDownClass()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir='D:/agents/run-evidence', prefix='elevation-contract-')
         self.addCleanup(self.temp.cleanup)
@@ -26,11 +136,24 @@ class ElevatedTests(unittest.TestCase):
                      'parameters': {'Mode': 'Apply'}, 'phase': 'Apply', 'equals': {'ok': True, 'version': '1.2.3', 'status': 'activated'}}
         self.path = self.run / 'step.json'
 
-    def invoke(self):
+    def invoke(self, *, receipt=None, standalone=False):
         self.path.write_text(json.dumps(self.spec), encoding='utf-8')
-        return subprocess.run([shutil.which('pwsh'), '-NoProfile', '-NonInteractive', '-File', str(LAUNCHER),
-                               '-Mode', 'Validate', '-Spec', str(self.path), '-Receipt', str(self.run/'receipt.json'),
-                               '-Python', sys.executable], capture_output=True, text=True, encoding='utf-8')
+        receipt_arg = str(self.run / 'receipt.json') if receipt is None else str(receipt)
+        if standalone:
+            return subprocess.run([shutil.which('pwsh'), '-NoProfile', '-NonInteractive', '-File', str(LAUNCHER),
+                                   '-Mode', 'Validate', '-Spec', str(self.path), '-Receipt', receipt_arg,
+                                   '-Python', sys.executable], capture_output=True, text=True, encoding='utf-8',
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        params = {'Mode': 'Validate', 'Spec': str(self.path), 'Receipt': receipt_arg, 'Python': sys.executable}
+        req = json.dumps({'script': str(LAUNCHER), 'params': params, 'cwd': str(ROOT)}, ensure_ascii=False)
+        self._worker.stdin.write(req + '\n')
+        self._worker.stdin.flush()
+        line = self._worker.stdout.readline()
+        if not line:
+            err = self._worker.stderr.read() if self._worker.stderr else ''
+            raise RuntimeError(f'pwsh worker exited unexpectedly: {err}')
+        resp = json.loads(line)
+        return subprocess.CompletedProcess([str(LAUNCHER)], resp['returncode'], resp['stdout'], resp['stderr'])
 
     def test_missing_phase_is_refused_before_uac_or_update(self):
         self.spec.pop('phase')
@@ -94,15 +217,13 @@ class ElevatedTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_relative_receipt_is_refused_consistently(self):
-        self.path.write_text(json.dumps(self.spec), encoding='utf-8')
-        result = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-NonInteractive', '-File', str(LAUNCHER),
-                                 '-Mode', 'Validate', '-Spec', str(self.path), '-Receipt', 'review-receipt.json',
-                                 '-Python', sys.executable], capture_output=True, text=True, encoding='utf-8')
+        result = self.invoke(receipt='review-receipt.json')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((ROOT/'review-receipt.json.launch.json').exists())
 
     def test_explicit_apply_can_be_validated_without_executing_it(self):
-        result = self.invoke()
+        # Retain one standalone pwsh subprocess smoke covering the public CLI launcher contract.
+        result = self.invoke(standalone=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         value = json.loads(result.stdout)
         self.assertEqual(value['phase'], 'Apply')

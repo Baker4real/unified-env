@@ -10,8 +10,118 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/daily-update/Read-DailyUpdateEvidence.ps1'
 
+_PWSH_WORKER_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$baseLocation = (Get-Location).Path
+$baseEnv = @{}
+foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+    $baseEnv[[string]$entry.Key] = [string]$entry.Value
+}
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ($line -eq '__QUIT__') { break }
+    $req = $line | ConvertFrom-Json -AsHashtable
+    $scriptPath = [string]$req['script']
+    $params = @{}
+    if ($req.ContainsKey('params') -and $null -ne $req['params']) {
+        foreach ($k in $req['params'].Keys) { $params[$k] = $req['params'][$k] }
+    }
+    $cwd = if ($req.ContainsKey('cwd') -and $req['cwd']) { [string]$req['cwd'] } else { $baseLocation }
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $outText = ''
+    $errText = ''
+    $exitCode = 0
+    try {
+        Set-Location -LiteralPath $cwd
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $raw = @(& {
+            param($targetScript, $targetParams)
+            & $targetScript @targetParams 2>&1
+        } $scriptPath $params)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [Management.Automation.ErrorRecord]) {
+                $errLines.Add($item.ToString())
+            } else {
+                $outLines.Add([string]$item)
+            }
+        }
+        $outText = if ($outLines.Count -gt 0) { ($outLines -join "`r`n") + "`r`n" } else { '' }
+        $ce = $errWriter.ToString()
+        if ($ce) { $errLines.Add($ce) }
+        $errText = ($errLines -join "`n")
+    } catch {
+        $exitCode = if ($global:LASTEXITCODE -and [int]$global:LASTEXITCODE -ne 0) { [int]$global:LASTEXITCODE } else { 1 }
+        $errText = ($errWriter.ToString() + $_.ToString())
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $global:LASTEXITCODE = 0
+        Set-Location -LiteralPath $baseLocation
+        $currentEnv = [Environment]::GetEnvironmentVariables()
+        foreach ($k in @($currentEnv.Keys)) {
+            if (-not $baseEnv.ContainsKey([string]$k)) { [Environment]::SetEnvironmentVariable([string]$k, $null) }
+        }
+        foreach ($kv in $baseEnv.GetEnumerator()) {
+            if ([Environment]::GetEnvironmentVariable($kv.Key) -cne $kv.Value) {
+                [Environment]::SetEnvironmentVariable($kv.Key, $kv.Value)
+            }
+        }
+    }
+    $resp = [ordered]@{ returncode = $exitCode; stdout = $outText; stderr = $errText } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($resp)
+    [Console]::Out.Flush()
+}
+"""
+
 
 class EvidenceReaderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._worker = subprocess.Popen(
+            [shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', _PWSH_WORKER_SCRIPT],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        proc = getattr(cls, '_worker', None)
+        if proc is not None:
+            cls._worker = None
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    try:
+                        proc.stdin.write('__QUIT__\n')
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                    proc.stdin.close()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait(timeout=5)
+            finally:
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
+        super().tearDownClass()
+
     def setUp(self):
         parent = pathlib.Path('D:/agents/run-evidence')
         parent.mkdir(parents=True, exist_ok=True)
@@ -39,13 +149,26 @@ class EvidenceReaderTests(unittest.TestCase):
         (path / 'RESULT.md').write_text('# 需要用户裁决\n\n本次无新增裁决。\n\n# 结果\n\n通过\n'.replace('\\n', '\n'), encoding='utf-8')
         return path
 
-    def invoke(self, path, previous=None, budget=6000):
-        args = [shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
-                str(SCRIPT), '-RunDirectory', str(path), '-MaxTotalBytes', str(budget)]
+    def invoke(self, path, previous=None, budget=6000, *, standalone=False):
+        if standalone:
+            args = [shutil.which('pwsh'), '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                    str(SCRIPT), '-RunDirectory', str(path), '-MaxTotalBytes', str(budget)]
+            if previous:
+                args.extend(['-PreviousRunDirectory', str(previous)])
+            return subprocess.run(args, cwd=ROOT, capture_output=True, encoding='utf-8',
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+        params = {'RunDirectory': str(path), 'MaxTotalBytes': int(budget)}
         if previous:
-            args.extend(['-PreviousRunDirectory', str(previous)])
-        return subprocess.run(args, cwd=ROOT, capture_output=True, encoding='utf-8',
-                              creationflags=subprocess.CREATE_NO_WINDOW)
+            params['PreviousRunDirectory'] = str(previous)
+        req = json.dumps({'script': str(SCRIPT), 'params': params, 'cwd': str(ROOT)}, ensure_ascii=False)
+        self._worker.stdin.write(req + '\n')
+        self._worker.stdin.flush()
+        line = self._worker.stdout.readline()
+        if not line:
+            err = self._worker.stderr.read() if self._worker.stderr else ''
+            raise RuntimeError(f'pwsh worker exited unexpectedly: {err}')
+        resp = json.loads(line)
+        return subprocess.CompletedProcess([str(SCRIPT)], resp['returncode'], resp['stdout'], resp['stderr'])
 
     def test_only_changed_rows_and_fixed_budget(self):
         units = [{'id': 'item-' + str(i), 'status': 'complete', 'evidence': 'result.json'} for i in range(120)]
@@ -53,7 +176,8 @@ class EvidenceReaderTests(unittest.TestCase):
         units[-1] = {'id': 'item-119', 'status': 'blocked', 'evidence': 'blocked.json'}
         after = self.receipt('after', units)
         hashes = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob('*') if p.is_file()}
-        result = self.invoke(after, before)
+        # Retain one standalone pwsh subprocess smoke covering the full public CLI path.
+        result = self.invoke(after, before, standalone=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertLessEqual(len(result.stdout.encode('utf-8')), 6000)
         value = json.loads(result.stdout)

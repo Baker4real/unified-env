@@ -68,24 +68,60 @@ for ($index = 0; $index -lt 11; $index++) {
 }
 [IO.File]::WriteAllLines($logPath, $logLines, $utf8)
 
-function Invoke-MeshEntry([string]$DiagnosticLogPath, [string[]]$ExtraArgs = @()) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $entry, '-LogPath', $DiagnosticLogPath) + $ExtraArgs)) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $psi.Environment['PATH'] = $pathRoot + [IO.Path]::PathSeparator + $env:PATH
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Mesh diagnostic entry timed out' }
-    [pscustomobject]@{
-        exitCode = $process.ExitCode
-        stdout = $stdout.GetAwaiter().GetResult()
-        stderr = $stderr.GetAwaiter().GetResult()
+function Invoke-MeshEntry([string]$DiagnosticLogPath, [string[]]$ExtraArgs = @(), [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $entry, '-LogPath', $DiagnosticLogPath) + $ExtraArgs)) { $psi.ArgumentList.Add($argument) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $psi.Environment['PATH'] = $pathRoot + [IO.Path]::PathSeparator + $env:PATH
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Mesh diagnostic entry timed out' }
+        return [pscustomobject]@{
+            exitCode = $process.ExitCode
+            stdout = $stdout.GetAwaiter().GetResult()
+            stderr = $stderr.GetAwaiter().GetResult()
+        }
+    }
+    $splat = @{ LogPath = $DiagnosticLogPath }
+    for ($i = 0; $i -lt $ExtraArgs.Count; $i++) {
+        $tok = $ExtraArgs[$i]
+        if ($tok -eq '-Json') {
+            $splat.Json = $true
+        } elseif ($tok -eq '-TargetHost' -and ($i + 1) -lt $ExtraArgs.Count) {
+            $i++
+            $splat.TargetHost = $ExtraArgs[$i]
+        } else {
+            return Invoke-MeshEntry $DiagnosticLogPath $ExtraArgs -Subprocess
+        }
+    }
+    $savedPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+    $global:LASTEXITCODE = 0
+    try {
+        [Environment]::SetEnvironmentVariable('PATH', ($pathRoot + [IO.Path]::PathSeparator + $savedPath), 'Process')
+        $raw = @(& $entry @splat 2>&1)
+        $exitCode = [int]$global:LASTEXITCODE
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        [pscustomobject]@{
+            exitCode = $exitCode
+            stdout = ($outLines -join "`r`n")
+            stderr = ($errLines -join "`r`n")
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('PATH', $savedPath, 'Process')
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
     }
 }
 
@@ -96,7 +132,7 @@ try {
     if ($resolved.Source -ne $fakeTailscale) { throw "tailscale resolved to $($resolved.Source) instead of the fixture" }
 } finally { $env:PATH = $previousPath }
 
-$result = Invoke-MeshEntry $logPath
+$result = Invoke-MeshEntry $logPath -Subprocess
 if ($result.exitCode -ne 0) { throw "Mesh diagnostic failed: $($result.stderr)" }
 $report = $result.stdout | ConvertFrom-Json -ErrorAction Stop
 if ($report.status -ne 'completed' -or $report.peers.Count -ne 2) { throw 'Mesh diagnostic did not return both default peers' }

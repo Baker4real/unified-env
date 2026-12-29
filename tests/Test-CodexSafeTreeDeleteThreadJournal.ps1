@@ -111,7 +111,8 @@ Assert-True ($fixtureRoot.StartsWith($scratchPrefix, [StringComparison]::Ordinal
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
 
 if (-not ('CodexSafeTreeDelete.ThreadJournalWriter' -as [type])) {
-    Add-Type -Path $identitySourcePath, $hashCacheSourcePath, $threadJournalSourcePath -ErrorAction Stop
+    . (Join-Path $projectRoot 'scripts\lib\CodexHostSafetyNativeLoader.ps1')
+    [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant (Get-CodexHostSafetyNativeRequestedVariant))
 }
 
 $directPath = Join-Path $fixtureRoot 'direct.thread-42.jsonl'

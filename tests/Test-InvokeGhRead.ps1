@@ -9,12 +9,13 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $readScript = Join-Path $projectRoot 'scripts\Invoke-GhRead.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
+$nodeExe = (Get-Command -Name node -CommandType Application | Select-Object -First 1).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
 # 子进程按 UTF-8 输出中文，捕获时按 UTF-8 解码。
 [Console]::OutputEncoding = $utf8
 $FixtureRoot = [IO.Path]::GetFullPath($FixtureRoot)
 [void][IO.Directory]::CreateDirectory($FixtureRoot)
-$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.ps1'
+$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.cjs'
 $statePath = Join-Path $FixtureRoot 'state.json'
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -22,21 +23,24 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 [IO.File]::WriteAllText($fakeGhPath, @'
-$ErrorActionPreference = 'Stop'
-# 替身 gh：前 failuresLeft 次调用报 EOF 并退出 1，之后输出 stdout 并退出 0。每次调用的参数记成一行 [a][b]...。
-$utf8 = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = $utf8
-$state = [IO.File]::ReadAllText($env:FAKE_GH_READ_STATE, $utf8) | ConvertFrom-Json -AsHashtable
-$state['calls'] = @($state['calls']) + @((@($args | ForEach-Object { '[' + $_ + ']' }) -join ''))
-$failing = $state['failuresLeft'] -gt 0
-if ($failing) { $state['failuresLeft'] = $state['failuresLeft'] - 1 }
-[IO.File]::WriteAllText($env:FAKE_GH_READ_STATE, ($state | ConvertTo-Json -Depth 4), $utf8)
-if ($failing) {
-    [Console]::Error.WriteLine('Get "https://api.github.com/repos/fixture/repo/issues/7": EOF')
-    exit 1
+'use strict';
+const fs = require('node:fs');
+// 替身 gh：前 failuresLeft 次调用报 EOF 并退出 1，之后输出 stdout 并退出 0。每次调用的参数记成一行 [a][b]...。
+const statePath = process.env.FAKE_GH_READ_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const args = process.argv.slice(2);
+state.calls.push(args.map((a) => '[' + a + ']').join(''));
+const failing = state.failuresLeft > 0;
+if (failing) state.failuresLeft -= 1;
+fs.writeFileSync(statePath, JSON.stringify(state), 'utf8');
+if (failing) {
+  fs.writeSync(2, 'Get "https://api.github.com/repos/fixture/repo/issues/7": EOF\n');
+  process.exit(1);
 }
-foreach ($line in $state['stdout']) { [Console]::Out.WriteLine($line) }
-exit 0
+if (state.stdout.length > 0) {
+  fs.writeSync(1, state.stdout.join('\n') + '\n');
+}
+process.exit(0);
 '@, $utf8)
 
 function Set-FakeState([int]$FailuresLeft, [string[]]$Stdout) {
@@ -51,8 +55,37 @@ function Get-FakeCall {
 
 function Get-Quoted([string]$Text) { return "'" + ($Text -replace "'", "''") + "'" }
 
+function Invoke-ReadInProcess([string[]]$GhArgs) {
+    $previous = $env:FAKE_GH_READ_STATE
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $env:FAKE_GH_READ_STATE = $statePath
+    try {
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $output = if ($GhArgs.Count -gt 0) {
+            @(& $readScript -GhCommandForTest @($nodeExe, $fakeGhPath) -NoRetryDelayForTest -- @GhArgs 2>&1)
+        } else {
+            @(& $readScript -GhCommandForTest @($nodeExe, $fakeGhPath) -NoRetryDelayForTest -- 2>&1)
+        }
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+        $consoleErr = $errWriter.ToString().Trim()
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $env:FAKE_GH_READ_STATE = $previous
+    }
+    $errParts = @($output | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+    if ($consoleErr) { $errParts += $consoleErr }
+    return [pscustomobject]@{
+        exitCode = $exitCode
+        stdout = @($output | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+        stderr = ($errParts -join ' ')
+    }
+}
+
 # 在独立 pwsh 里像调用方那样用 & 调用，取退出码、stdout 和 stderr。$Seams 是 -- 之前的参数文本。
-function Invoke-Read([string]$Seams, [string]$GhArguments) {
+function Invoke-ReadProcess([string]$Seams, [string]$GhArguments) {
     $command = '& {0} {1} -- {2}' -f (Get-Quoted $readScript), $Seams, $GhArguments
     $previous = $env:FAKE_GH_READ_STATE
     $env:FAKE_GH_READ_STATE = $statePath
@@ -70,13 +103,12 @@ function Invoke-Read([string]$Seams, [string]$GhArguments) {
 }
 
 Assert-True (Test-Path -LiteralPath $readScript -PathType Leaf) "缺少 $readScript"
-$fakeSeam = '-GhCommandForTest @({0}) -NoRetryDelayForTest' -f ((@($pwsh, '-NoProfile', '-NonInteractive', '-File', $fakeGhPath) | ForEach-Object { Get-Quoted $_ }) -join ', ')
-$ghArguments = "api -X GET 'repos/{owner}/{repo}/issues/7' --jq '.[] | .name' -f 'labels[]=a,b'"
+$ghArgList = @('api', '-X', 'GET', 'repos/{owner}/{repo}/issues/7', '--jq', '.[] | .name', '-f', 'labels[]=a,b')
 $expectedCall = '[api][-X][GET][repos/{owner}/{repo}/issues/7][--jq][.[] | .name][-f][labels[]=a,b]'
 
 # 两次 EOF 后成功：输出第三次的 stdout，-- 之后的参数（含短参数、空格与逗号）原样到达 gh。
 Set-FakeState -FailuresLeft 2 -Stdout @('{"number":7,"title":"中文标题"}', 'second line')
-$result = Invoke-Read $fakeSeam $ghArguments
+$result = Invoke-ReadInProcess $ghArgList
 Assert-True ($result.exitCode -eq 0) ('两次 EOF 后应成功退出 0，实际 {0}：{1}' -f $result.exitCode, $result.stderr)
 Assert-True (($result.stdout -join "`n") -ceq ('{"number":7,"title":"中文标题"}' + "`n" + 'second line')) ('stdout 应原样输出：{0}' -f ($result.stdout -join ' | '))
 $calls = @(Get-FakeCall)
@@ -85,7 +117,7 @@ Assert-True (@($calls | Where-Object { $_ -cne $expectedCall }).Count -eq 0) ('g
 
 # 四次都失败：不输出 stdout，stderr 给出次数与最后一次的错误，退出 1。
 Set-FakeState -FailuresLeft 4 -Stdout @('不该输出')
-$result = Invoke-Read $fakeSeam $ghArguments
+$result = Invoke-ReadInProcess $ghArgList
 Assert-True ($result.exitCode -eq 1) ('四次失败应退出 1，实际 {0}' -f $result.exitCode)
 Assert-True ($result.stdout.Count -eq 0) ('失败时不应有 stdout：{0}' -f ($result.stdout -join ' | '))
 Assert-True ($result.stderr -match 'failed after 4 attempts' -and $result.stderr -match 'EOF') ('stderr 应说明失败次数与 EOF：{0}' -f $result.stderr)
@@ -93,7 +125,7 @@ Assert-True (@(Get-FakeCall).Count -eq 4) '四次失败应正好调用 4 次 gh'
 
 # 没给 gh 参数：直接失败，不调用 gh。
 Set-FakeState -FailuresLeft 0 -Stdout @('不该输出')
-$result = Invoke-Read $fakeSeam ''
+$result = Invoke-ReadInProcess @()
 Assert-True ($result.exitCode -eq 1 -and $result.stderr -match '--') ('没有 gh 参数时应退出 1 并提示放在 -- 之后：{0}' -f $result.stderr)
 Assert-True (@(Get-FakeCall).Count -eq 0) '没有 gh 参数时不应调用 gh'
 
@@ -102,14 +134,14 @@ Assert-True (@(Get-FakeCall).Count -eq 0) '没有 gh 参数时不应调用 gh'
 $pathGhRoot = Join-Path $FixtureRoot 'path-gh'
 [void][IO.Directory]::CreateDirectory($pathGhRoot)
 $pathGhCmd = Join-Path $pathGhRoot 'gh.cmd'
-[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" -NoProfile -NonInteractive -File `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $pwsh, $fakeGhPath), $utf8)
+[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $nodeExe, $fakeGhPath), $utf8)
 Set-FakeState -FailuresLeft 1 -Stdout @('[{"databaseId":1,"status":"completed"}]')
 $previousPath = $env:PATH
 $env:PATH = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
 try {
     $resolvedGh = Get-Command -Name gh | Select-Object -First 1
     Assert-True ($resolvedGh.Source -eq $pathGhCmd) ('gh 应解析到替身 {0}，实际是 {1}' -f $pathGhCmd, $resolvedGh.Source)
-    $result = Invoke-Read '' "run list --limit 1 --json 'databaseId,status'"
+    $result = Invoke-ReadProcess '' "run list --limit 1 --json 'databaseId,status'"
 } finally {
     $env:PATH = $previousPath
 }

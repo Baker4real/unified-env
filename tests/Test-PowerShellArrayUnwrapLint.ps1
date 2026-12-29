@@ -18,8 +18,17 @@ function Assert-True([bool]$Condition, [string]$Message) {
 
 $pwshPath = Join-Path $PSHOME 'pwsh.exe'
 
+function Invoke-LintInProcess([string[]]$File) {
+    $global:LASTEXITCODE = 0
+    $raw = if ($File) { @(& $scriptPath -Path $File) } else { @(& $scriptPath) }
+    $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    $lines = @($raw | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+    Assert-True ($lines.Count -eq 1) "Lint must print exactly one JSON line, got $($lines.Count)"
+    [pscustomobject]@{ exitCode = $exitCode; report = ($lines[0] | ConvertFrom-Json) }
+}
+
 function Start-LintProcess([string[]]$File) {
-    # Out of process, so the exit code and the single-JSON stdout contract are what callers see.
+    # Out of process CLI smoke: verify the exit code and single-JSON stdout contract callers see.
     $command = "& '{0}'" -f ($scriptPath -replace "'", "''")
     if ($File) { $command += ' -Path @({0})' -f (($File | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ',') }
     $psi = [Diagnostics.ProcessStartInfo]::new($pwshPath)
@@ -51,35 +60,6 @@ function Complete-LintProcess($Handle) {
     $lines = @($stdoutText -split "`r?`n" | Where-Object { $_ -ne '' })
     Assert-True ($lines.Count -eq 1) "Lint must print exactly one JSON line, got $($lines.Count)"
     [pscustomobject]@{ exitCode = $exitCode; report = ($lines[0] | ConvertFrom-Json) }
-}
-
-function Invoke-LintBatch([object[]]$Specs, [int]$MaxParallel = 4) {
-    $results = @{}
-    $active = [Collections.Generic.List[object]]::new()
-    $next = 0
-    try {
-        while ($next -lt $Specs.Count -or $active.Count -gt 0) {
-            while ($next -lt $Specs.Count -and $active.Count -lt $MaxParallel) {
-                $spec = $Specs[$next]
-                $active.Add([pscustomobject]@{ name = $spec.name; handle = (Start-LintProcess $spec.files) })
-                $next++
-            }
-            $done = -1
-            for ($i = 0; $i -lt $active.Count; $i++) {
-                if ($active[$i].handle.process.HasExited) { $done = $i; break }
-            }
-            if ($done -lt 0) { Start-Sleep -Milliseconds 15; continue }
-            $item = $active[$done]
-            $active.RemoveAt($done)
-            $results[$item.name] = Complete-LintProcess $item.handle
-        }
-    } finally {
-        foreach ($item in $active) {
-            try { if (-not $item.handle.process.HasExited) { $item.handle.process.Kill($true) } } catch {}
-            try { $item.handle.process.Dispose() } catch {}
-        }
-    }
-    return $results
 }
 
 function Get-Listing($Report) {
@@ -146,14 +126,25 @@ $safeBytes = $null
 if ($snapshot.probe.safeToRead) { $safeBytes = $snapshot.bytes }
 '@, $utf8)
 
-$runs = Invoke-LintBatch @(
-    @{ name = 'repo'; files = $null }
-    @{ name = 'unwraps'; files = @($unwraps, $clean) }
-    @{ name = 'clean'; files = @($clean) }
-    @{ name = 'broken'; files = @($broken) }
-    @{ name = 'comma'; files = @($commaCaller) }
-    @{ name = 'byte'; files = @($byteUnwrap) }
-) 4
+# Run the full repo check in 1 real outer pwsh CLI subprocess (verifying exit code + single-line JSON),
+# while running all fixture cases in-process so Add-Type compiles CodexLint.ArrayUnwrapScanner only once here.
+$repoHandle = Start-LintProcess $null
+$runs = @{}
+try {
+    $runs['unwraps'] = Invoke-LintInProcess @($unwraps, $clean)
+    $runs['clean'] = Invoke-LintInProcess @($clean)
+    $runs['broken'] = Invoke-LintInProcess @($broken)
+    $runs['comma'] = Invoke-LintInProcess @($commaCaller)
+    $runs['byte'] = Invoke-LintInProcess @($byteUnwrap)
+    $runs['repo'] = Complete-LintProcess $repoHandle
+} finally {
+    if ($null -ne $repoHandle -and -not $repoHandle.process.HasExited) {
+        try { $repoHandle.process.Kill($true) } catch {}
+    }
+    if ($null -ne $repoHandle) {
+        try { $repoHandle.process.Dispose() } catch {}
+    }
+}
 
 # Each value is listed once, in line order. Line 2 has the shape that made Publish-GitHubIssueComment.ps1 call
 # 'g' instead of 'gh' before 272fd4c.

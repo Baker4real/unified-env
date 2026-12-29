@@ -3102,6 +3102,7 @@ function Get-CodexSafeTreeDeleteApplyTreeSnapshot {
         }
     }
 
+    $script:CodexSafeTreeDeleteLastStreamCaptures = $null
     $streamCaptures = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $native = [CodexSafeTreeDelete.ApplyTreeSnapshotBuilder]::Build(
         [string]$fullPath,
@@ -6423,96 +6424,152 @@ $global:CodexHostSafetyNativeLoaderRegistry = [pscustomobject]@{
     assembly = $context.NativeRegistryAssembly
     requestedAlgorithm = $context.NativeRegistryRequestedAlgorithm
 }
-. (Join-Path $context.LibDirectory 'CodexHostSafety.ps1')
-. (Join-Path $context.LibDirectory 'CodexSafeTreeDelete.ps1')
-$metricsState = New-CodexSafeTreeDeleteMetricsState -Phase 'status'
-Add-Member -InputObject $metricsState -NotePropertyMembers @{
-    segmentDirectoryEnumerationMs = 0L
-    segmentPlanTransactionReadMs = 0L
-    segmentTerminalArchiveAuthMs = 0L
-    segmentTreeMaterializationMs = 0L
-    segmentSha256Ms = 0L
-    segmentActiveResolveMs = 0L
-    segmentArchivedResolveMs = 0L
-    segmentPrefetchMs = 0L
-    segmentFastScanMs = 0L
-    approvedPlanValidationReuseCount = 0L
-} -Force
-$treeMetricsObserver = New-CodexSafeTreeDeleteMetricsObserver -State $metricsState
-$statusTreeCache = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-$planManifestShaCache = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-$workerPolicy = Read-CodexSafeTreeDeletePolicy -PolicyPath $context.PolicyPath
-if ([string]$workerPolicy.sha256 -cne $context.CurrentPolicySha256) {
-    throw 'parallel fallback worker policy SHA-256 与主 runspace 不一致。'
+if ($null -eq (Get-Command -Name 'Resolve-CodexSafeTreeDeleteStatusOperation' -CommandType Function -ErrorAction SilentlyContinue)) {
+    . (Join-Path $context.LibDirectory 'CodexHostSafety.ps1')
+    . (Join-Path $context.LibDirectory 'CodexSafeTreeDelete.ps1')
 }
-$results = [Collections.Generic.List[object]]::new()
-foreach ($item in $chunk) {
-    $runItem = [pscustomobject][ordered]@{
-        Name = [string]$item.Name
-        FullName = [string]$item.FullName
-        PSIsContainer = [bool]$item.PSIsContainer
-        Attributes = [IO.FileAttributes]([long]$item.Attributes)
+& {
+    param($chunk, $context)
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $metricsState = New-CodexSafeTreeDeleteMetricsState -Phase 'status'
+    Add-Member -InputObject $metricsState -NotePropertyMembers @{
+        segmentDirectoryEnumerationMs = 0L
+        segmentPlanTransactionReadMs = 0L
+        segmentTerminalArchiveAuthMs = 0L
+        segmentTreeMaterializationMs = 0L
+        segmentSha256Ms = 0L
+        segmentActiveResolveMs = 0L
+        segmentArchivedResolveMs = 0L
+        segmentPrefetchMs = 0L
+        segmentFastScanMs = 0L
+        approvedPlanValidationReuseCount = 0L
+    } -Force
+    $treeMetricsObserver = New-CodexSafeTreeDeleteMetricsObserver -State $metricsState
+    $statusTreeCache = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $planManifestShaCache = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $workerPolicy = Read-CodexSafeTreeDeletePolicy -PolicyPath $context.PolicyPath
+    if ([string]$workerPolicy.sha256 -cne $context.CurrentPolicySha256) {
+        throw 'parallel fallback worker policy SHA-256 与主 runspace 不一致。'
     }
-    $activeWatch = [Diagnostics.Stopwatch]::StartNew()
-    $operationStatus = $null
-    $receiptFast = $false
-    if (-not $context.CandidatePolicyRequested) {
-        # N3：receipt 门控快路径；$null = 回退参考路径重放（无副作用，永远安全）。
-        $operationStatus = Resolve-CodexSafeTreeDeleteStatusReceiptFastOperation `
-            -RunItem $runItem `
-            -CurrentPolicySha256 $context.CurrentPolicySha256 `
-            -FullEvidenceRoot $context.FullEvidenceRoot `
-            -MetricsState $metricsState `
-            -TreeMetricsObserver $treeMetricsObserver `
-            -StatusTreeCache $statusTreeCache `
-            -LoadedPolicy $context.LoadedPolicy `
-            -StatusPlanPrefetch $context.PrefetchCache `
-            -PlanManifestShaCache $planManifestShaCache
-        $receiptFast = $null -ne $operationStatus
+    $results = [Collections.Generic.List[object]]::new()
+    foreach ($item in $chunk) {
+        $runItem = [pscustomobject][ordered]@{
+            Name = [string]$item.Name
+            FullName = [string]$item.FullName
+            PSIsContainer = [bool]$item.PSIsContainer
+            Attributes = [IO.FileAttributes]([long]$item.Attributes)
+        }
+        $activeWatch = [Diagnostics.Stopwatch]::StartNew()
+        $operationStatus = $null
+        $receiptFast = $false
+        if (-not $context.CandidatePolicyRequested) {
+            # N3：receipt 门控快路径；$null = 回退参考路径重放（无副作用，永远安全）。
+            $operationStatus = Resolve-CodexSafeTreeDeleteStatusReceiptFastOperation `
+                -RunItem $runItem `
+                -CurrentPolicySha256 $context.CurrentPolicySha256 `
+                -FullEvidenceRoot $context.FullEvidenceRoot `
+                -MetricsState $metricsState `
+                -TreeMetricsObserver $treeMetricsObserver `
+                -StatusTreeCache $statusTreeCache `
+                -LoadedPolicy $context.LoadedPolicy `
+                -StatusPlanPrefetch $context.PrefetchCache `
+                -PlanManifestShaCache $planManifestShaCache
+            $receiptFast = $null -ne $operationStatus
+        }
+        if ($null -eq $operationStatus) {
+            $operationStatus = Resolve-CodexSafeTreeDeleteStatusOperation `
+                -RunItem $runItem `
+                -PolicyPath $context.PolicyPath `
+                -CurrentPolicySha256 $context.CurrentPolicySha256 `
+                -FullEvidenceRoot $context.FullEvidenceRoot `
+                -CandidatePolicyRequested $context.CandidatePolicyRequested `
+                -CandidatePolicy $context.CandidatePolicy `
+                -MetricsState $metricsState `
+                -TreeMetricsObserver $treeMetricsObserver `
+                -StatusTreeCache $statusTreeCache `
+                -LoadedPolicy $context.LoadedPolicy `
+                -StatusPlanPrefetch $context.PrefetchCache `
+                -PlanManifestShaCache $planManifestShaCache
+        }
+        $activeWatch.Stop()
+        $results.Add([pscustomobject][ordered]@{
+            index = [int]$item.Index
+            archived = [bool]$item.IsArchived
+            elapsedMs = [long]$activeWatch.ElapsedMilliseconds
+            complete = [bool]$operationStatus.complete
+            operation = $operationStatus.operation
+            receiptFast = $receiptFast
+        })
     }
-    if ($null -eq $operationStatus) {
-        $operationStatus = Resolve-CodexSafeTreeDeleteStatusOperation `
-            -RunItem $runItem `
-            -PolicyPath $context.PolicyPath `
-            -CurrentPolicySha256 $context.CurrentPolicySha256 `
-            -FullEvidenceRoot $context.FullEvidenceRoot `
-            -CandidatePolicyRequested $context.CandidatePolicyRequested `
-            -CandidatePolicy $context.CandidatePolicy `
-            -MetricsState $metricsState `
-            -TreeMetricsObserver $treeMetricsObserver `
-            -StatusTreeCache $statusTreeCache `
-            -LoadedPolicy $context.LoadedPolicy `
-            -StatusPlanPrefetch $context.PrefetchCache `
-            -PlanManifestShaCache $planManifestShaCache
+    [pscustomobject][ordered]@{
+        results = $results.ToArray()
+        metrics = [pscustomobject][ordered]@{
+            entriesScanned = [long]$metricsState.entriesScanned
+            logicalBytes = [long]$metricsState.logicalBytes
+            bytesHashed = [long]$metricsState.bytesHashed
+            segmentPlanTransactionReadMs = [long]$metricsState.segmentPlanTransactionReadMs
+            segmentTerminalArchiveAuthMs = [long]$metricsState.segmentTerminalArchiveAuthMs
+            segmentTreeMaterializationMs = [long]$metricsState.segmentTreeMaterializationMs
+            segmentSha256Ms = [long]$metricsState.segmentSha256Ms
+            approvedPlanValidationReuseCount = [long]$metricsState.approvedPlanValidationReuseCount
+            statusTreeCacheEntries = [long]$statusTreeCache.Count
+            planManifestShaCacheEntries = [long]$planManifestShaCache.Count
+        }
     }
-    $activeWatch.Stop()
-    $results.Add([pscustomobject][ordered]@{
-        index = [int]$item.Index
-        archived = [bool]$item.IsArchived
-        elapsedMs = [long]$activeWatch.ElapsedMilliseconds
-        complete = [bool]$operationStatus.complete
-        operation = $operationStatus.operation
-        receiptFast = $receiptFast
-    })
-}
-[pscustomobject][ordered]@{
-    results = $results.ToArray()
-    metrics = [pscustomobject][ordered]@{
-        entriesScanned = [long]$metricsState.entriesScanned
-        logicalBytes = [long]$metricsState.logicalBytes
-        bytesHashed = [long]$metricsState.bytesHashed
-        segmentPlanTransactionReadMs = [long]$metricsState.segmentPlanTransactionReadMs
-        segmentTerminalArchiveAuthMs = [long]$metricsState.segmentTerminalArchiveAuthMs
-        segmentTreeMaterializationMs = [long]$metricsState.segmentTreeMaterializationMs
-        segmentSha256Ms = [long]$metricsState.segmentSha256Ms
-        approvedPlanValidationReuseCount = [long]$metricsState.approvedPlanValidationReuseCount
-        statusTreeCacheEntries = [long]$statusTreeCache.Count
-        planManifestShaCacheEntries = [long]$planManifestShaCache.Count
-    }
-}
+} $chunk $context
 '@
-    $pool = [runspacefactory]::CreateRunspacePool(1, $workerCount)
-    $pool.Open()
+    if ($null -eq (Get-Variable -Scope Global -Name 'CodexSafeTreeDeleteStatusRunspacePoolCache' -ErrorAction SilentlyContinue)) {
+        $global:CodexSafeTreeDeleteStatusRunspacePoolCache =
+            [Collections.Concurrent.ConcurrentDictionary[string, object]]::new([StringComparer]::Ordinal)
+    }
+    if ($null -eq (Get-Variable -Scope Global -Name 'CodexSafeTreeDeleteStatusRunspacePoolExitRegistered' -ErrorAction SilentlyContinue)) {
+        $global:CodexSafeTreeDeleteStatusRunspacePoolExitRegistered = $true
+        [void](Register-EngineEvent -SourceIdentifier ([Management.Automation.PsEngineEvent]::Exiting) -Action {
+            $cache = $global:CodexSafeTreeDeleteStatusRunspacePoolCache
+            if ($null -ne $cache) {
+                foreach ($key in @($cache.Keys)) {
+                    $cachedPool = $null
+                    if ($cache.TryRemove($key, [ref]$cachedPool) -and $null -ne $cachedPool) {
+                        try { $cachedPool.Dispose() } catch {}
+                    }
+                }
+            }
+        })
+    }
+    $poolKey = '{0}|{1}|{2}|{3}|{4}|{5}' -f
+        $PSScriptRoot,
+        [string]$nativeRegistry.loadedVariant,
+        [string]$nativeRegistry.requestedAlgorithm,
+        [string]$nativeRegistry.compileCompositeSha256,
+        [string]$nativeRegistry.assemblySha256,
+        $workerCount
+    $pool = $null
+    $cachedPool = $null
+    if ($global:CodexSafeTreeDeleteStatusRunspacePoolCache.TryGetValue($poolKey, [ref]$cachedPool) -and
+        $null -ne $cachedPool -and
+        $cachedPool.RunspacePoolStateInfo.State -eq [Management.Automation.Runspaces.RunspacePoolState]::Opened) {
+        $pool = $cachedPool
+    } else {
+        if ($null -ne $cachedPool) {
+            $stalePool = $null
+            if ($global:CodexSafeTreeDeleteStatusRunspacePoolCache.TryRemove($poolKey, [ref]$stalePool) -and $null -ne $stalePool) {
+                try { $stalePool.Dispose() } catch {}
+            }
+        }
+        if ($global:CodexSafeTreeDeleteStatusRunspacePoolCache.Count -ge 4) {
+            foreach ($oldKey in @($global:CodexSafeTreeDeleteStatusRunspacePoolCache.Keys)) {
+                $evictedPool = $null
+                if ($global:CodexSafeTreeDeleteStatusRunspacePoolCache.TryRemove($oldKey, [ref]$evictedPool) -and $null -ne $evictedPool) {
+                    try { $evictedPool.Dispose() } catch {}
+                }
+            }
+        }
+        $pool = [runspacefactory]::CreateRunspacePool(1, $workerCount)
+        $pool.Open()
+        $global:CodexSafeTreeDeleteStatusRunspacePoolCache[$poolKey] = $pool
+    }
+    $poolBroken = $false
     $jobs = [Collections.Generic.List[object]]::new()
     try {
         foreach ($chunk in $chunks) {
@@ -6658,9 +6715,16 @@ foreach ($item in $chunk) {
             resultByIndex = $resultByIndex
             workerCount = $workerCount
         }
+    } catch {
+        $poolBroken = $true
+        throw
     } finally {
         foreach ($job in $jobs) { $job.PowerShell.Dispose() }
-        $pool.Dispose()
+        if ($poolBroken) {
+            $removedPool = $null
+            [void]$global:CodexSafeTreeDeleteStatusRunspacePoolCache.TryRemove($poolKey, [ref]$removedPool)
+            try { $pool.Dispose() } catch {}
+        }
     }
 }
 
@@ -7700,6 +7764,7 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
         $sessionHashCache,
         $applyReuseEnabled)
     $quarantineCapabilityRoot = Get-CodexSafeTreeDeleteQuarantineCapabilityRoot -Target $target
+    $script:CodexSafeTreeDeleteLastStreamCaptures = $null
     $currentTree = if ($applyReuseEnabled) {
         Get-CodexSafeTreeDeleteApplyTreeSnapshot `
             -Path $target.targetPath `
@@ -7775,6 +7840,7 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
         if ([IO.Directory]::Exists($quarantinePath) -or [IO.File]::Exists($quarantinePath)) {
             throw 'safe-delete quarantine target 已存在。'
         }
+        $script:CodexSafeTreeDeleteLastStreamCaptures = $null
         $lockedTree = if ($applyReuseEnabled) {
             Get-CodexSafeTreeDeleteApplyTreeSnapshot `
                 -Path $target.targetPath `
@@ -7806,6 +7872,7 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
             throw 'safe-delete apply locked preflight tree manifest 漂移。'
         }
         $applyStreamCaptures = if (Test-Path Variable:Script:CodexSafeTreeDeleteLastStreamCaptures) { $script:CodexSafeTreeDeleteLastStreamCaptures } else { $null }
+        $script:CodexSafeTreeDeleteLastStreamCaptures = $null
         Assert-CodexSafeTreeDeleteLiveStreamSet `
             -PlanStreamSet $planStreamSet `
             -TreeManifest $lockedTree `
@@ -7847,6 +7914,7 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
         if ([IO.Directory]::Exists($target.targetPath)) {
             throw 'safe-delete quarantine 后原目标仍存在。'
         }
+        $script:CodexSafeTreeDeleteLastStreamCaptures = $null
         $quarantinedTree = if ($applyReuseEnabled) {
             Get-CodexSafeTreeDeleteApplyTreeSnapshot `
                 -Path $quarantinePath `
@@ -7869,6 +7937,7 @@ function Invoke-CodexSafeTreeDeleteQuarantine {
                 -MetricsObserver $repeatMetricsObserver `
                 -Name 'safe-delete quarantine postcheck'
         }
+        $script:CodexSafeTreeDeleteLastStreamCaptures = $null
         Assert-CodexSafeTreeDeleteTargetTreePolicy `
             -Target $target `
             -TreeManifest $quarantinedTree `
@@ -10472,6 +10541,7 @@ function Invoke-CodexSafeTreeDeletePurge {
         }
         $snapshotWatch = [Diagnostics.Stopwatch]::StartNew()
         try {
+            $script:CodexSafeTreeDeleteLastStreamCaptures = $null
             $currentTree = if (-not $DisablePurgeHashReuseForTest) {
                 $purgeTimings.snapshotKind = 'csharp-apply-walker'
                 $purgeSnapshotCoordinator = [CodexSafeTreeDelete.ApplySessionHashCoordinator]::new(
@@ -10550,6 +10620,7 @@ function Invoke-CodexSafeTreeDeletePurge {
             [void]$preflightLiveLeafSet.Add([string]$entry.relativePath)
         }
         $purgeStreamCaptures = if (Test-Path Variable:Script:CodexSafeTreeDeleteLastStreamCaptures) { $script:CodexSafeTreeDeleteLastStreamCaptures } else { $null }
+        $script:CodexSafeTreeDeleteLastStreamCaptures = $null
         Assert-CodexSafeTreeDeleteLiveStreamSet `
             -PlanStreamSet $planStreamSet `
             -TreeManifest $currentTree `
@@ -11153,7 +11224,8 @@ function New-CodexSafeTreeDeleteRecoverableAdjudication {
 function Add-CodexSafeTreeDeleteRecoverableCandidate {
     param(
         [Parameter(Mandatory)][object]$Adjudication,
-        [Parameter(Mandatory)][object]$Record
+        [Parameter(Mandatory)][object]$Record,
+        [scriptblock]$AbsentRecheckDelayForTest
     )
 
     # 调用方已确认：status 属于 prepared/quarantined/purging，且 targetPath 与目标
@@ -11170,7 +11242,8 @@ function Add-CodexSafeTreeDeleteRecoverableCandidate {
     if ($null -eq $Adjudication.targetPresentAfterRecheck) {
         $Adjudication.targetPresentAfterRecheck = [IO.Directory]::Exists([string]$Adjudication.targetPath) -or
             (Test-CodexSafeTreeDeleteTargetDirPresentAfterRecheck `
-                -TargetPath ([string]$Adjudication.targetPath))
+                -TargetPath ([string]$Adjudication.targetPath) `
+                -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest)
     }
     if ($Adjudication.targetPresentAfterRecheck) { return }
     $quarantineExists = [IO.Directory]::Exists([string]$transaction.quarantinePath) -and
@@ -11311,14 +11384,18 @@ function Confirm-CodexSafeTreeDeleteRecoverableTransactionCandidates {
 function Resolve-CodexSafeTreeDeleteRecoverableTransactionFromCandidates {
     param(
         [Parameter(Mandatory)][string]$TargetPath,
-        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[object]]$Candidates
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[object]]$Candidates,
+        [scriptblock]$AbsentRecheckDelayForTest
     )
 
     # 与逐目标参考查找相同的裁决步骤与时机：目标存在性复查与隔离目录存在性检查都在
     # 处理到本目标时才执行。
     $adjudication = New-CodexSafeTreeDeleteRecoverableAdjudication -TargetPath $TargetPath
     foreach ($record in $Candidates) {
-        Add-CodexSafeTreeDeleteRecoverableCandidate -Adjudication $adjudication -Record $record
+        Add-CodexSafeTreeDeleteRecoverableCandidate `
+            -Adjudication $adjudication `
+            -Record $record `
+            -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest
     }
     return Complete-CodexSafeTreeDeleteRecoverableAdjudication -Adjudication $adjudication
 }
@@ -11329,7 +11406,8 @@ function Find-CodexSafeTreeDeleteRecoverableTransaction {
         [Parameter(Mandatory)][string]$CapabilityRoot,
         [Parameter(Mandatory)][string]$PolicyPath,
         [Parameter(Mandatory)][string]$EvidenceRoot,
-        [AllowNull()][object]$HistoryScanMetrics
+        [AllowNull()][object]$HistoryScanMetrics,
+        [scriptblock]$AbsentRecheckDelayForTest
     )
 
     # 逐目标参考查找（kill switch 生效时 BatchPurge 的行为）：每次调用完整扫描一遍历史，
@@ -11366,7 +11444,10 @@ function Find-CodexSafeTreeDeleteRecoverableTransaction {
                     -Left ([string]$record.document.targetPath) `
                     -Right ([string]$target.targetPath))) { continue }
             $inScanStep = $false
-            Add-CodexSafeTreeDeleteRecoverableCandidate -Adjudication $adjudication -Record $record
+            Add-CodexSafeTreeDeleteRecoverableCandidate `
+                -Adjudication $adjudication `
+                -Record $record `
+                -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest
             $inScanStep = $true
         }
     } catch {
@@ -11456,7 +11537,9 @@ function Test-CodexSafeTreeDeleteTargetDirListedInParent {
 
 function Test-CodexSafeTreeDeleteTargetDirPresentAfterRecheck {
     param(
-        [Parameter(Mandatory)][string]$TargetPath
+        [Parameter(Mandatory)][string]$TargetPath,
+        # 仅供 fixture 入口在批量缺席目标重复验证中跳过真实等待；生产入口不传，恒走 200ms 退避。
+        [scriptblock]$AbsentRecheckDelayForTest
     )
 
     # BatchPurge already-absent 防御性复核（2026-08 批量误判修复）。
@@ -11469,7 +11552,13 @@ function Test-CodexSafeTreeDeleteTargetDirPresentAfterRecheck {
     # 当前典型批量量级（10 条级）实际影响在秒级以内。每次探测同时用父目录
     # 枚举做旁证（见 Test-CodexSafeTreeDeleteTargetDirListedInParent）。
     foreach ($probeIndex in 0..2) {
-        if ($probeIndex -gt 0) { Start-Sleep -Milliseconds 200 }
+        if ($probeIndex -gt 0) {
+            if ($null -ne $AbsentRecheckDelayForTest) {
+                & $AbsentRecheckDelayForTest $probeIndex
+            } else {
+                Start-Sleep -Milliseconds 200
+            }
+        }
         if ([IO.Directory]::Exists($TargetPath)) { return $true }
         if (Test-CodexSafeTreeDeleteTargetDirListedInParent -TargetPath $TargetPath) {
             return $true
@@ -11506,7 +11595,9 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
         [System.Collections.IDictionary]$TargetCapabilityRoots,
         # 只供 fixture 入口注入：fast 模式扫描成功后、处理第一个目标前调用，参数是
         # {targetPaths, candidates[{targetPath, transactionPath}]}。生产入口不传。
-        [scriptblock]$AfterBatchHistoryScanForTest
+        [scriptblock]$AfterBatchHistoryScanForTest,
+        # 只供 fixture 入口注入：替代缺席目录复核探测间隔的 200ms 睡眠；3 次探测与旁证逻辑不变。生产入口不传。
+        [scriptblock]$AbsentRecheckDelayForTest
     )
 
     if ($null -eq $TargetCapabilityRoots -and [string]::IsNullOrWhiteSpace($CapabilityRoot)) {
@@ -11646,14 +11737,16 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
             if ($fastHistoryScan) {
                 $recoverable = Resolve-CodexSafeTreeDeleteRecoverableTransactionFromCandidates `
                     -TargetPath $targetPath `
-                    -Candidates $confirmedCandidates
+                    -Candidates $confirmedCandidates `
+                    -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest
             } else {
                 $recoverable = Find-CodexSafeTreeDeleteRecoverableTransaction `
                     -TargetPath $targetPath `
                     -CapabilityRoot $effectiveCapabilityRoot `
                     -PolicyPath $PolicyPath `
                     -EvidenceRoot $EvidenceRoot `
-                    -HistoryScanMetrics $historyScan
+                    -HistoryScanMetrics $historyScan `
+                    -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest
             }
             if ($null -ne $recoverable -and
                 $null -ne $recoverable.PSObject.Properties['skipAction']) {
@@ -11687,7 +11780,9 @@ function Invoke-CodexSafeTreeDeleteBatchPurge {
                 continue
             }
             if (-not [IO.Directory]::Exists($targetPath) -and
-                -not (Test-CodexSafeTreeDeleteTargetDirPresentAfterRecheck -TargetPath $targetPath)) {
+                -not (Test-CodexSafeTreeDeleteTargetDirPresentAfterRecheck `
+                    -TargetPath $targetPath `
+                    -AbsentRecheckDelayForTest $AbsentRecheckDelayForTest)) {
                 $results.Add([pscustomobject][ordered]@{
                     targetPath = $targetPath
                     action = 'already-absent'

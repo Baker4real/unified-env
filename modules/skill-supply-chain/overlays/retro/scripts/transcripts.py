@@ -1803,8 +1803,9 @@ def cmd_show(args):
     return 0
 
 
-def main():
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -1855,9 +1856,9 @@ def main():
     show.add_argument("--max-chars", type=line_number, default=1000, help="maximum characters per displayed line")
     show.add_argument("--max", type=int, default=80, help="lines per block")
 
-    args = parser.parse_args()
-    sys.exit({"find": cmd_find, "audit": cmd_audit, "show": cmd_show}[args.command](args))
+    args = parser.parse_args(argv)
+    return {"find": cmd_find, "audit": cmd_audit, "show": cmd_show}[args.command](args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

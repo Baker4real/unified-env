@@ -814,15 +814,90 @@ try {
     Assert-True ($junctionReplaceError -match 'reparse|junction|漂移') 'junction 替换必须失败闭锁'
     Assert-True ([IO.Directory]::Exists($linkAwareTargetPath)) 'junction 替换拒绝不得隔离目标'
 
+    # 回归：同进程内 native 快路径写入 $script:CodexSafeTreeDeleteLastStreamCaptures 后，
+    # 非 native 回退分支（-DisableApplyHashReuseForTest / -DisablePurgeHashReuseForTest）
+    # 对同名 payload.txt 绝不可沿用旧捕获跳过实时 ADS 复验
+    $staleWarmCandidate = New-StreamSetCandidate -Name 'candidate-stale-capture-warm'
+    $staleWarmPlan = & $entryPath `
+        -Mode Plan `
+        -TargetPath $staleWarmCandidate `
+        -CapabilityRoot $fixtureRoot `
+        -FixturePolicyPath $policyPath `
+        -FixtureEvidenceRoot $evidenceRoot
+    $staleWarmApply = Invoke-CodexSafeTreeDeleteQuarantine `
+        -PlanPath ([string]$staleWarmPlan.planPath) `
+        -ApprovedPlanSha256 ([string]$staleWarmPlan.planSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($staleWarmApply.quarantined -eq $true) '预热 native Apply 必须成功'
+    $afterWarmApplyVar = Get-Variable -Name CodexSafeTreeDeleteLastStreamCaptures -Scope Script -ErrorAction SilentlyContinue
+    Assert-True ($null -eq $afterWarmApplyVar -or $null -eq $afterWarmApplyVar.Value) 'native Apply 完成后必须清零 CodexSafeTreeDeleteLastStreamCaptures'
+
+    $staleApplyCandidate = New-StreamSetCandidate -Name 'candidate-stale-capture-apply'
+    $staleApplyPlan = & $entryPath `
+        -Mode Plan `
+        -TargetPath $staleApplyCandidate `
+        -CapabilityRoot $fixtureRoot `
+        -FixturePolicyPath $policyPath `
+        -FixtureEvidenceRoot $evidenceRoot
+    # 在同名目录 nested 挂 ADS（文件级快照不拦目录 ADS，必须靠 Assert-CodexSafeTreeDeleteLiveStreamSet 实时发现）
+    [IO.File]::WriteAllText("$((Join-Path $staleApplyCandidate 'nested')):stale-probe", 'drift', [Text.UTF8Encoding]::new($false))
+    $staleApplyError = Assert-Throws -Message '非 native Apply 回退不得沿用前次 native stream capture' -Action {
+        [void](Invoke-CodexSafeTreeDeleteQuarantine `
+            -PlanPath ([string]$staleApplyPlan.planPath) `
+            -ApprovedPlanSha256 ([string]$staleApplyPlan.planSha256) `
+            -PolicyPath $policyPath `
+            -EvidenceRoot $evidenceRoot `
+            -DisableApplyHashReuseForTest)
+    }
+    Assert-True ($staleApplyError -match 'stream 漂移') "非 native Apply 回退必须触发实时 stream 漂移，实际：$staleApplyError"
+    Assert-True ([IO.Directory]::Exists($staleApplyCandidate)) '非 native Apply 拒绝不得隔离目标'
+    [IO.File]::Delete("$((Join-Path $staleApplyCandidate 'nested')):stale-probe")
+
+    $staleWarmPurge = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$staleWarmApply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$staleWarmApply.transactionSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($staleWarmPurge.purged -eq $true) '预热 native Purge 必须成功'
+    $afterWarmPurgeVar = Get-Variable -Name CodexSafeTreeDeleteLastStreamCaptures -Scope Script -ErrorAction SilentlyContinue
+    Assert-True ($null -eq $afterWarmPurgeVar -or $null -eq $afterWarmPurgeVar.Value) 'native Purge 完成后必须清零 CodexSafeTreeDeleteLastStreamCaptures'
+
+    $stalePurgeApply = Invoke-CodexSafeTreeDeleteQuarantine `
+        -PlanPath ([string]$staleApplyPlan.planPath) `
+        -ApprovedPlanSha256 ([string]$staleApplyPlan.planSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot
+    Assert-True ($stalePurgeApply.quarantined -eq $true) 'Purge 回退回归前置 Apply 必须成功'
+    [IO.File]::WriteAllText("$((Join-Path ([string]$stalePurgeApply.quarantinePath) 'nested')):stale-probe", 'drift', [Text.UTF8Encoding]::new($false))
+    $stalePurgeError = Assert-Throws -Message '非 native Purge 回退不得沿用前次 native stream capture' -Action {
+        [void](Invoke-CodexSafeTreeDeletePurge `
+            -TransactionPath ([string]$stalePurgeApply.transactionPath) `
+            -ApprovedTransactionSha256 ([string]$stalePurgeApply.transactionSha256) `
+            -PolicyPath $policyPath `
+            -EvidenceRoot $evidenceRoot `
+            -DisablePurgeHashReuseForTest)
+    }
+    Assert-True ($stalePurgeError -match 'stream 漂移') "非 native Purge 回退必须触发实时 stream 漂移，实际：$stalePurgeError"
+    [IO.File]::Delete("$((Join-Path ([string]$stalePurgeApply.quarantinePath) 'nested')):stale-probe")
+    $stalePurgeCleanup = Invoke-CodexSafeTreeDeletePurge `
+        -TransactionPath ([string]$stalePurgeApply.transactionPath) `
+        -ApprovedTransactionSha256 ([string]$stalePurgeApply.transactionSha256) `
+        -PolicyPath $policyPath `
+        -EvidenceRoot $evidenceRoot `
+        -DisablePurgeHashReuseForTest
+    Assert-True ($stalePurgeCleanup.purged -eq $true) '清除 ADS 后非 native Purge 回退必须正常完成'
+
     [pscustomobject][ordered]@{
         ok = $true
         suite = 'CodexSafeTreeDeleteLeafStreamSet'
-        slices = 4
+        slices = 5
     }
 } finally {
     foreach ($leftoverStream in @(
             "$((Join-Path $fixtureRoot 'candidate-apply-dir-ads\nested'))`:dir-ads",
-            "$((Join-Path $fixtureRoot 'candidate-apply-file-ads\payload.txt'))`:ads")) {
+            "$((Join-Path $fixtureRoot 'candidate-apply-file-ads\payload.txt'))`:ads",
+            "$((Join-Path $fixtureRoot 'candidate-stale-capture-apply\nested'))`:stale-probe")) {
         try {
             if ([IO.File]::Exists($leftoverStream)) { [IO.File]::Delete($leftoverStream) }
         } catch { }

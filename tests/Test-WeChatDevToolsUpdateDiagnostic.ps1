@@ -7,25 +7,58 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('wechat-update-diagnostic-' + [guid]::NewGuid().ToString('N'))
 $testSince = [datetime]'2026-11-30T00:00:00+08:00'
 
-function Invoke-Diagnostic([string]$InstallRoot, [string]$DataRoot, [datetime]$Since) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $entry, $InstallRoot, $DataRoot, '-Since', $Since.ToString('o'))) {
-        $psi.ArgumentList.Add($argument)
+function Invoke-Diagnostic([string]$InstallRoot, [string]$DataRoot, [datetime]$Since, [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $entry, $InstallRoot, $DataRoot, '-Since', $Since.ToString('o'))) {
+            $psi.ArgumentList.Add($argument)
+        }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Diagnostic entry timed out' }
+        return [pscustomobject]@{
+            exitCode = $process.ExitCode
+            stdout = $stdout.GetAwaiter().GetResult()
+            stderr = $stderr.GetAwaiter().GetResult()
+        }
     }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Diagnostic entry timed out' }
+    $outWriter = [IO.StringWriter]::new()
+    $errWriter = [IO.StringWriter]::new()
+    $prevOut = [Console]::Out
+    $prevErr = [Console]::Error
+    $global:LASTEXITCODE = 0
+    $exitCode = 0
+    try {
+        [Console]::SetOut($outWriter)
+        [Console]::SetError($errWriter)
+        try {
+            $raw = @(& $entry $InstallRoot $DataRoot -Since $Since 2>&1)
+            $exitCode = [int]$global:LASTEXITCODE
+            foreach ($item in $raw) {
+                if ($item -is [System.Management.Automation.ErrorRecord]) { $errWriter.WriteLine($item.ToString()) }
+                elseif ($null -ne $item) { $outWriter.Write([string]$item) }
+            }
+        } catch {
+            $exitCode = 1
+            $errWriter.WriteLine($_.Exception.Message)
+        }
+    } finally {
+        [Console]::SetOut($prevOut)
+        [Console]::SetError($prevErr)
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
     [pscustomobject]@{
-        exitCode = $process.ExitCode
-        stdout = $stdout.GetAwaiter().GetResult()
-        stderr = $stderr.GetAwaiter().GetResult()
+        exitCode = $exitCode
+        stdout = $outWriter.ToString()
+        stderr = $errWriter.ToString()
     }
 }
 
@@ -62,7 +95,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $logRoot 'empty-a.log'), '', $utf8)
     [IO.File]::WriteAllText((Join-Path $logRoot 'empty-b.log'), '', $utf8)
 
-    $run = Invoke-Diagnostic -InstallRoot $installRoot -DataRoot $dataRoot -Since $testSince
+    $run = Invoke-Diagnostic -InstallRoot $installRoot -DataRoot $dataRoot -Since $testSince -Subprocess
     if ($run.exitCode -ne 0) { throw "Diagnostic failed: $($run.stderr)" }
     $report = $run.stdout | ConvertFrom-Json -ErrorAction Stop
     if ($report.status -ne 'ok') { throw "Unexpected status: $($report.status)" }

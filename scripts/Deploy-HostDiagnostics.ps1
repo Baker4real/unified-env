@@ -63,14 +63,14 @@ function Resolve-DiagnosticPath([string]$Path, [string]$Name) {
 function Assert-NoReparseAncestor([string]$Path) {
     $current = $Path
     while (-not [string]::IsNullOrEmpty($current)) {
-        $item = $null
-        try { $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop }
-        catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } }
-        if ($null -ne $item) {
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        $attrs = $null
+        try { $attrs = [IO.File]::GetAttributes($current) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $attrs = $null }
+        if ($null -ne $attrs) {
+            if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "Reparse point is not an allowed deployment path: $current"
             }
-            if ($current -ne $Path -and -not $item.PSIsContainer) { throw "A deployment ancestor is not a directory: $current" }
+            if ($current -ne $Path -and ($attrs -band [IO.FileAttributes]::Directory) -eq 0) { throw "A deployment ancestor is not a directory: $current" }
         }
         $current = [IO.Path]::GetDirectoryName($current)
     }
@@ -83,7 +83,7 @@ function Test-PathOverlap([string]$First, [string]$Second) {
 }
 
 function Get-DiagnosticHash([string]$Path) {
-    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($Path)))
 }
 
 function Assert-TargetUnchanged([object]$Record, [string]$Target) {
@@ -226,7 +226,6 @@ try {
             $report.writtenFiles++
             $record.afterSha256 = Get-DiagnosticHash $target
             $record.status = if ($record.afterSha256 -eq $record.sourceSha256) { 'matched' } else { 'readback-mismatch' }
-            Save-DeploymentManifest
             if ($record.status -ne 'matched') { throw "Deployed hash mismatch: $($record.relative)" }
         }
         # Include unchanged files in the final independent readback.

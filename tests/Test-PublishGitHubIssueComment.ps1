@@ -10,10 +10,12 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $publishScript = Join-Path $projectRoot 'scripts\Publish-GitHubIssueComment.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
+$nodeExe = (Get-Command -Name node -CommandType Application | Select-Object -First 1).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
 $FixtureRoot = [IO.Path]::GetFullPath($FixtureRoot)
 [void][IO.Directory]::CreateDirectory($FixtureRoot)
-$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.ps1'
+$fakeGhPath = Join-Path $FixtureRoot 'fake-gh.cjs'
 $statePath = Join-Path $FixtureRoot 'state.json'
 $bodyPath = Join-Path $FixtureRoot 'body.md'
 $bodyWithoutMarkerPath = Join-Path $FixtureRoot 'body-without-marker.md'
@@ -25,88 +27,113 @@ function Assert-True([bool]$Condition, [string]$Message) {
 }
 
 [IO.File]::WriteAllText($fakeGhPath, @'
-$ErrorActionPreference = 'Stop'
-# 替身 gh：只实现 Publish-GitHubIssueComment.ps1 用到的 REST 调用。输出一律 ASCII-only。
-$statePath = $env:FAKE_GH_STATE
-$utf8 = [Text.UTF8Encoding]::new($false)
-$state = [IO.File]::ReadAllText($statePath, $utf8) | ConvertFrom-Json -AsHashtable
-$method = $null
-$path = $null
-$jq = $null
-$paginate = $false
-$fields = @{}
-for ($i = 1; $i -lt $args.Count; $i++) {
-    $token = [string]$args[$i]
-    if ($token -ceq '-X') { $i++; $method = [string]$args[$i] }
-    elseif ($token -ceq '--paginate') { $paginate = $true }
-    elseif ($token -ceq '--jq') { $i++; $jq = [string]$args[$i] }
-    elseif ($token -ceq '-F' -or $token -ceq '-f') {
-        $i++
-        $pair = [string]$args[$i]
-        $fields[$pair.Substring(0, $pair.IndexOf('='))] = $pair.Substring($pair.IndexOf('=') + 1)
+'use strict';
+const fs = require('node:fs');
+// 替身 gh：只实现 Publish-GitHubIssueComment.ps1 用到的 REST 调用。输出一律 ASCII-only。
+const statePath = process.env.FAKE_GH_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const args = process.argv.slice(2);
+let method = null;
+let reqPath = null;
+let jq = null;
+let paginate = false;
+const fields = Object.create(null);
+for (let i = 1; i < args.length; i++) {
+  const token = args[i];
+  if (token === '-X') { method = args[++i]; }
+  else if (token === '--paginate') { paginate = true; }
+  else if (token === '--jq') { jq = args[++i]; }
+  else if (token === '-F' || token === '-f') {
+    const pair = args[++i];
+    const eq = pair.indexOf('=');
+    fields[pair.slice(0, eq)] = pair.slice(eq + 1);
+  }
+  else { reqPath = token; }
+}
+if (args[0] !== 'api' || reqPath === null) {
+  fs.writeSync(2, 'fake gh: unsupported call\n');
+  process.exit(2);
+}
+// gh api 带字段时默认 POST。
+if (method === null) { method = Object.keys(fields).length > 0 ? 'POST' : 'GET'; }
+const target = method + ' ' + reqPath;
+let route = 'unsupported';
+if (/^GET repos\/fixture\/repo\/issues\/7$/.test(target)) route = 'get-issue';
+else if (/^GET repos\/fixture\/repo\/issues\/7\/comments\?per_page=100$/.test(target)) route = 'list-comments';
+else if (/^POST repos\/fixture\/repo\/issues\/7\/comments$/.test(target)) route = 'post-comment';
+else if (/^POST repos\/fixture\/repo\/issues\/7\/labels$/.test(target)) route = 'add-label';
+else if (/^DELETE repos\/fixture\/repo\/issues\/7\/labels\/[^/]+$/.test(target)) route = 'delete-label';
+
+const toAsciiJson = (obj) => JSON.stringify(obj).replace(/[^\x00-\x7f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const failure = (state.failures || []).find((f) => f.route === route && f.remaining > 0) || null;
+if (failure) { failure.remaining -= 1; }
+let stdoutLines = [];
+let exitCode = 0;
+if (!failure || failure.mode === 'eof-after') {
+  switch (route) {
+    case 'get-issue': {
+      const issue = { number: state.issue.number, state: 'open', labels: state.issue.labels.map((name) => ({ name })) };
+      stdoutLines = [toAsciiJson(issue)];
+      break;
     }
-    else { $path = $token }
-}
-if ([string]$args[0] -cne 'api' -or $null -eq $path) { [Console]::Error.WriteLine('fake gh: unsupported call'); exit 2 }
-# gh api 带字段时默认 POST。
-if ($null -eq $method) { $method = $(if ($fields.Count -gt 0) { 'POST' } else { 'GET' }) }
-$route = switch -Regex ($method + ' ' + $path) {
-    '^GET repos/fixture/repo/issues/7$' { 'get-issue'; break }
-    '^GET repos/fixture/repo/issues/7/comments\?per_page=100$' { 'list-comments'; break }
-    '^POST repos/fixture/repo/issues/7/comments$' { 'post-comment'; break }
-    '^POST repos/fixture/repo/issues/7/labels$' { 'add-label'; break }
-    '^DELETE repos/fixture/repo/issues/7/labels/[^/]+$' { 'delete-label'; break }
-    default { 'unsupported' }
-}
-$failure = @($state['failures'] | Where-Object { $_['route'] -eq $route -and $_['remaining'] -gt 0 }) | Select-Object -First 1
-if ($null -ne $failure) { $failure['remaining'] = $failure['remaining'] - 1 }
-$stdout = @()
-$exitCode = 0
-if ($null -eq $failure -or $failure['mode'] -eq 'eof-after') {
-    switch ($route) {
-        'get-issue' {
-            $issue = [ordered]@{ number = $state['issue']['number']; state = 'open'; labels = @($state['issue']['labels'] | ForEach-Object { [ordered]@{ name = $_ } }) }
-            $stdout = @($issue | ConvertTo-Json -Compress -Depth 4 -EscapeHandling EscapeNonAscii)
-        }
-        'list-comments' {
-            if (-not $paginate -or $jq -cne '.[] | {html_url, body}') { [Console]::Error.WriteLine('fake gh: unexpected list options'); exit 3 }
-            $stdout = @($state['comments'] | ForEach-Object { [ordered]@{ html_url = $_['html_url']; body = $_['body'] } | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii })
-        }
-        'post-comment' {
-            $id = $state['nextId']
-            $state['nextId'] = $id + 1
-            $comment = [ordered]@{ html_url = ('https://github.com/fixture/repo/issues/7#issuecomment-{0}' -f $id); body = [IO.File]::ReadAllText($fields['body'].Substring(1), $utf8) }
-            $state['comments'] = @($state['comments']) + @($comment)
-            $stdout = @($comment | ConvertTo-Json -Compress -EscapeHandling EscapeNonAscii)
-        }
-        'add-label' {
-            if ($state['issue']['labels'] -notcontains $fields['labels[]']) { $state['issue']['labels'] = @($state['issue']['labels']) + @($fields['labels[]']) }
-            $stdout = @('[]')
-        }
-        'delete-label' {
-            $label = [Uri]::UnescapeDataString($path.Substring($path.LastIndexOf('/') + 1))
-            if ($state['issue']['labels'] -contains $label) { $state['issue']['labels'] = @($state['issue']['labels'] | Where-Object { $_ -ne $label }) }
-            else { [Console]::Error.WriteLine('gh: Label does not exist (HTTP 404)'); $exitCode = 1 }
-        }
-        default { [Console]::Error.WriteLine('fake gh: unsupported route'); $exitCode = 2 }
+    case 'list-comments': {
+      if (!paginate || jq !== '.[] | {html_url, body}') {
+        fs.writeSync(2, 'fake gh: unexpected list options\n');
+        process.exit(3);
+      }
+      stdoutLines = state.comments.map((c) => toAsciiJson({ html_url: c.html_url, body: c.body }));
+      break;
     }
+    case 'post-comment': {
+      const id = state.nextId;
+      state.nextId = id + 1;
+      const body = fs.readFileSync(fields.body.slice(1), 'utf8');
+      const comment = { html_url: `https://github.com/fixture/repo/issues/7#issuecomment-${id}`, body };
+      state.comments.push(comment);
+      stdoutLines = [toAsciiJson(comment)];
+      break;
+    }
+    case 'add-label': {
+      const lbl = fields['labels[]'];
+      if (!state.issue.labels.includes(lbl)) { state.issue.labels.push(lbl); }
+      stdoutLines = ['[]'];
+      break;
+    }
+    case 'delete-label': {
+      const label = decodeURIComponent(reqPath.slice(reqPath.lastIndexOf('/') + 1));
+      if (state.issue.labels.includes(label)) {
+        state.issue.labels = state.issue.labels.filter((item) => item !== label);
+      } else {
+        fs.writeSync(2, 'gh: Label does not exist (HTTP 404)\n');
+        exitCode = 1;
+      }
+      break;
+    }
+    default: {
+      fs.writeSync(2, 'fake gh: unsupported route\n');
+      exitCode = 2;
+      break;
+    }
+  }
 }
-if ($null -ne $failure) {
-    $stdout = @()
-    [Console]::Error.WriteLine(('{0} "https://api.github.com/{1}": EOF' -f $method, $path))
-    $exitCode = 1
+if (failure) {
+  stdoutLines = [];
+  fs.writeSync(2, `${method} "https://api.github.com/${reqPath}": EOF\n`);
+  exitCode = 1;
 }
-$state['calls'] = @($state['calls']) + @($route)
-[IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 8 -EscapeHandling EscapeNonAscii), $utf8)
-foreach ($line in $stdout) { [Console]::Out.WriteLine($line) }
-exit $exitCode
+state.calls.push(route);
+fs.writeFileSync(statePath, toAsciiJson(state), 'utf8');
+if (stdoutLines.length > 0) {
+  fs.writeSync(1, stdoutLines.join('\n') + '\n');
+}
+process.exit(exitCode);
 '@, $utf8)
 [IO.File]::WriteAllText($bodyPath, "> 测试评论`n`n第二段：含中文与 ``代码``。`n`n$markerComment`n", $utf8)
 [IO.File]::WriteAllText($bodyWithoutMarkerPath, "> 没有 marker 的评论`n", $utf8)
 
 $runnerPath = Join-Path $FixtureRoot 'run-case.ps1'
 [IO.File]::WriteAllText($runnerPath, @'
-param([string]$PublishScript, [string]$BodyPath, [string]$Marker, [string]$FakeGhPath, [string]$PwshPath, [switch]$UsePathGh)
+param([string]$PublishScript, [string]$BodyPath, [string]$Marker, [string]$FakeGhPath, [string]$NodePath, [switch]$UsePathGh)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $parameters = @{
@@ -116,10 +143,10 @@ $parameters = @{
     Repository = 'fixture/repo'
     AddLabels = @('ready-for-agent')
     RemoveLabels = @('needs-triage')
-    NoRetryDelayForTest = $true
 }
 if (-not $UsePathGh) {
-    $parameters.GhCommandForTest = @($PwshPath, '-NoProfile', '-NonInteractive', '-File', $FakeGhPath)
+    $parameters.GhCommandForTest = @($NodePath, $FakeGhPath)
+    $parameters.NoRetryDelayForTest = $true
 }
 & $PublishScript @parameters
 exit $LASTEXITCODE
@@ -128,7 +155,7 @@ exit $LASTEXITCODE
 $pathGhRoot = Join-Path $FixtureRoot 'path-gh'
 [void][IO.Directory]::CreateDirectory($pathGhRoot)
 $pathGhCmd = Join-Path $pathGhRoot 'gh.cmd'
-[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" -NoProfile -NonInteractive -File `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $pwsh, $fakeGhPath), $utf8)
+[IO.File]::WriteAllText($pathGhCmd, ("@echo off`r`n`"{0}`" `"{1}`" %*`r`nexit /b %ERRORLEVEL%`r`n" -f $nodeExe, $fakeGhPath), $utf8)
 
 function Set-FakeState([string]$TargetStatePath = $statePath, [object[]]$Comments = @(), [object[]]$Failures = @()) {
     $state = [ordered]@{
@@ -153,6 +180,36 @@ function Get-MarkerCount($State) {
     return @($State['comments'] | Where-Object { ([string]$_['body']).Contains($markerComment) }).Count
 }
 
+function Invoke-PublishInProcess([string]$TargetStatePath, [string]$CaseBodyPath = $bodyPath) {
+    $previousState = $env:FAKE_GH_STATE
+    $origErr = [Console]::Error
+    $errWriter = [IO.StringWriter]::new()
+    $env:FAKE_GH_STATE = $TargetStatePath
+    $parameters = @{
+        Number = 7
+        BodyPath = $CaseBodyPath
+        Marker = $marker
+        Repository = 'fixture/repo'
+        AddLabels = @('ready-for-agent')
+        RemoveLabels = @('needs-triage')
+        GhCommandForTest = @($nodeExe, $fakeGhPath)
+        NoRetryDelayForTest = $true
+    }
+    try {
+        [Console]::SetError($errWriter)
+        $global:LASTEXITCODE = 0
+        $rawOut = @(& $publishScript @parameters 2>&1)
+        $exitCode = if ($null -ne $global:LASTEXITCODE) { [int]$global:LASTEXITCODE } else { 0 }
+    } finally {
+        [Console]::SetError($origErr)
+        $errWriter.Dispose()
+        $env:FAKE_GH_STATE = $previousState
+    }
+    $lines = @($rawOut | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+    Assert-True ($lines.Count -eq 1) ('脚本应只输出一行 JSON：{0}' -f ($lines -join ' | '))
+    return [pscustomobject]@{ exitCode = $exitCode; result = ([string]$lines[0] | ConvertFrom-Json -AsHashtable); text = [string]$lines[0]; statePath = $TargetStatePath }
+}
+
 function Start-PublishProcess([string]$Name, [string]$TargetStatePath, [string]$CaseBodyPath = $bodyPath, [switch]$UsePathGh) {
     $psi = [Diagnostics.ProcessStartInfo]::new($pwsh)
     $psi.UseShellExecute = $false
@@ -165,7 +222,7 @@ function Start-PublishProcess([string]$Name, [string]$TargetStatePath, [string]$
     if ($UsePathGh) {
         $psi.Environment['PATH'] = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
     }
-    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-PublishScript', $publishScript, '-BodyPath', $CaseBodyPath, '-Marker', $marker, '-FakeGhPath', $fakeGhPath, '-PwshPath', $pwsh)) {
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $runnerPath, '-PublishScript', $publishScript, '-BodyPath', $CaseBodyPath, '-Marker', $marker, '-FakeGhPath', $fakeGhPath, '-NodePath', $nodeExe)) {
         $psi.ArgumentList.Add($arg)
     }
     if ($UsePathGh) { $psi.ArgumentList.Add('-UsePathGh') }
@@ -194,35 +251,6 @@ function Complete-PublishProcess($Handle) {
     return [pscustomobject]@{ exitCode = $exitCode; result = ([string]$lines[0] | ConvertFrom-Json -AsHashtable); text = [string]$lines[0]; statePath = $Handle.statePath }
 }
 
-function Invoke-PublishBatch([object[]]$Specs, [int]$MaxParallel = 4) {
-    $results = @{}
-    $active = [Collections.Generic.List[object]]::new()
-    $next = 0
-    try {
-        while ($next -lt $Specs.Count -or $active.Count -gt 0) {
-            while ($next -lt $Specs.Count -and $active.Count -lt $MaxParallel) {
-                $s = $Specs[$next]
-                $active.Add((Start-PublishProcess $s.name $s.statePath $s.bodyPath -UsePathGh:([bool]$s.usePathGh)))
-                $next++
-            }
-            $done = -1
-            for ($i = 0; $i -lt $active.Count; $i++) {
-                if ($active[$i].process.HasExited) { $done = $i; break }
-            }
-            if ($done -lt 0) { Start-Sleep -Milliseconds 15; continue }
-            $h = $active[$done]
-            $active.RemoveAt($done)
-            $results[$h.name] = Complete-PublishProcess $h
-        }
-    } finally {
-        foreach ($h in $active) {
-            try { if (-not $h.process.HasExited) { $h.process.Kill($true) } } catch {}
-            try { $h.process.Dispose() } catch {}
-        }
-    }
-    return $results
-}
-
 function Assert-Published($Run, [string]$Via, [string]$Scenario) {
     Assert-True ($Run.exitCode -eq 0 -and $Run.result['ok'] -eq $true -and $Run.result['commentVia'] -eq $Via) ('{0}：应成功且 commentVia={1}：{2}' -f $Scenario, $Via, $Run.text)
     $state = Get-FakeState $Run.statePath
@@ -232,7 +260,7 @@ function Assert-Published($Run, [string]$Via, [string]$Scenario) {
     return $state
 }
 
-# Verify PATH resolves gh to our shim before launching the parallel batch.
+# Verify PATH resolves gh to our shim before launching the production PATH subprocess.
 $previousPath = $env:PATH
 $env:PATH = $pathGhRoot + [IO.Path]::PathSeparator + $env:PATH
 try {
@@ -242,7 +270,7 @@ try {
     $env:PATH = $previousPath
 }
 
-# Prepare isolated per-scenario state files and execute independent scenarios in parallel (max 4 workers).
+# Prepare isolated per-scenario state files; overlap the single outer pwsh PATH E2E run with in-process seam runs.
 $duplicate = [ordered]@{ html_url = 'https://github.com/fixture/repo/issues/7#issuecomment-1'; body = $markerComment }
 $scenarioStates = [ordered]@{
     'first' = Join-Path $FixtureRoot 'state-first.json'
@@ -267,72 +295,70 @@ Set-FakeState $scenarioStates['dup-marker'] -Comments @($duplicate, $duplicate)
 Set-FakeState $scenarioStates['missing-marker']
 Set-FakeState $scenarioStates['path-gh']
 
-$wave1 = Invoke-PublishBatch @(
-    @{ name = 'first'; statePath = $scenarioStates['first']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'get-eof'; statePath = $scenarioStates['get-eof']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'post-eof-after'; statePath = $scenarioStates['post-eof-after']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'post-eof-before'; statePath = $scenarioStates['post-eof-before']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'post-fail-twice'; statePath = $scenarioStates['post-fail-twice']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'get-fail-always'; statePath = $scenarioStates['get-fail-always']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'del-label-eof-after'; statePath = $scenarioStates['del-label-eof-after']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'dup-marker'; statePath = $scenarioStates['dup-marker']; bodyPath = $bodyPath; usePathGh = $false }
-    @{ name = 'missing-marker'; statePath = $scenarioStates['missing-marker']; bodyPath = $bodyWithoutMarkerPath; usePathGh = $false }
-    @{ name = 'path-gh'; statePath = $scenarioStates['path-gh']; bodyPath = $bodyPath; usePathGh = $true }
-) 4
+$pathGhHandle = Start-PublishProcess 'path-gh' $scenarioStates['path-gh'] $bodyPath -UsePathGh
+try {
+    # 首次发布：发一条评论，加 ready-for-agent、删 needs-triage，不动其他标签；正文原样落地。
+    $run = Invoke-PublishInProcess $scenarioStates['first']
+    $state = Assert-Published $run 'posted' '首次发布'
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '首次发布应只发一次评论。'
+    Assert-True ($run.result['commentUrl'] -eq 'https://github.com/fixture/repo/issues/7#issuecomment-100') ('commentUrl 不对：{0}' -f $run.text)
+    Assert-True (@($state['comments'])[0]['body'] -ceq [IO.File]::ReadAllText($bodyPath, $utf8)) '评论正文应与文件逐字一致。'
 
-# 首次发布：发一条评论，加 ready-for-agent、删 needs-triage，不动其他标签；正文原样落地。
-$run = $wave1['first']
-$state = Assert-Published $run 'posted' '首次发布'
-Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '首次发布应只发一次评论。'
-Assert-True ($run.result['commentUrl'] -eq 'https://github.com/fixture/repo/issues/7#issuecomment-100') ('commentUrl 不对：{0}' -f $run.text)
-Assert-True (@($state['comments'])[0]['body'] -ceq [IO.File]::ReadAllText($bodyPath, $utf8)) '评论正文应与文件逐字一致。'
+    # 重跑：评论已在，不再发；标签已符合要求。
+    $rerun = Invoke-PublishInProcess $scenarioStates['first']
+    $state = Assert-Published $rerun 'already-present' '重跑'
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '重跑不应再发评论。'
 
-# 重跑：评论已在，不再发；标签已符合要求。
-$rerun = Complete-PublishProcess (Start-PublishProcess 'rerun' $scenarioStates['first'] $bodyPath)
-$state = Assert-Published $rerun 'already-present' '重跑'
-Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '重跑不应再发评论。'
+    # 读取 issue 时 EOF 一次：重试后照常完成。
+    $state = Assert-Published (Invoke-PublishInProcess $scenarioStates['get-eof']) 'posted' '读取 EOF 一次'
+    Assert-True ((Get-CallCount $state 'get-issue') -eq 3) '读取 EOF 后应重试一次（前后两次快照共 3 次读取）。'
 
-# 读取 issue 时 EOF 一次：重试后照常完成。
-$state = Assert-Published $wave1['get-eof'] 'posted' '读取 EOF 一次'
-Assert-True ((Get-CallCount $state 'get-issue') -eq 3) '读取 EOF 后应重试一次（前后两次快照共 3 次读取）。'
+    # 发评论报 EOF 但请求已落地：回读看到 marker，不重发。
+    $state = Assert-Published (Invoke-PublishInProcess $scenarioStates['post-eof-after']) 'landed-despite-error' '发评论 EOF 但已落地'
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '已落地时不应重发。'
 
-# 发评论报 EOF 但请求已落地：回读看到 marker，不重发。
-$state = Assert-Published $wave1['post-eof-after'] 'landed-despite-error' '发评论 EOF 但已落地'
-Assert-True ((Get-CallCount $state 'post-comment') -eq 1) '已落地时不应重发。'
+    # 发评论报 EOF 且没落地：回读确认没有后重发一次。
+    $state = Assert-Published (Invoke-PublishInProcess $scenarioStates['post-eof-before']) 'posted-after-recheck' '发评论 EOF 且未落地'
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 2) '未落地时应恰好重发一次。'
 
-# 发评论报 EOF 且没落地：回读确认没有后重发一次。
-$state = Assert-Published $wave1['post-eof-before'] 'posted-after-recheck' '发评论 EOF 且未落地'
-Assert-True ((Get-CallCount $state 'post-comment') -eq 2) '未落地时应恰好重发一次。'
+    # 两次发评论都没落地：失败退出，不发第三次，也不改标签。
+    $run = Invoke-PublishInProcess $scenarioStates['post-fail-twice']
+    $state = Get-FakeState $run.statePath
+    Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false -and $null -ne $run.result['error']) ('两次都失败时应以 1 退出并给出 error：{0}' -f $run.text)
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 2 -and (Get-MarkerCount $state) -eq 0) '最多发两次评论。'
+    Assert-True (@($state['issue']['labels']) -contains 'needs-triage' -and (Get-CallCount $state 'add-label') -eq 0) '评论没发出时不应改标签。'
 
-# 两次发评论都没落地：失败退出，不发第三次，也不改标签。
-$run = $wave1['post-fail-twice']
-$state = Get-FakeState $run.statePath
-Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false -and $null -ne $run.result['error']) ('两次都失败时应以 1 退出并给出 error：{0}' -f $run.text)
-Assert-True ((Get-CallCount $state 'post-comment') -eq 2 -and (Get-MarkerCount $state) -eq 0) '最多发两次评论。'
-Assert-True (@($state['issue']['labels']) -contains 'needs-triage' -and (Get-CallCount $state 'add-label') -eq 0) '评论没发出时不应改标签。'
+    # 读取一直失败：重试用完后失败闭锁，不发评论。
+    $run = Invoke-PublishInProcess $scenarioStates['get-fail-always']
+    $state = Get-FakeState $run.statePath
+    Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('读取一直失败时应以 1 退出：{0}' -f $run.text)
+    Assert-True ((Get-CallCount $state 'get-issue') -eq 4 -and (Get-CallCount $state 'post-comment') -eq 0) '读取应重试 4 次后放弃，且不发评论。'
 
-# 读取一直失败：重试用完后失败闭锁，不发评论。
-$run = $wave1['get-fail-always']
-$state = Get-FakeState $run.statePath
-Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('读取一直失败时应以 1 退出：{0}' -f $run.text)
-Assert-True ((Get-CallCount $state 'get-issue') -eq 4 -and (Get-CallCount $state 'post-comment') -eq 0) '读取应重试 4 次后放弃，且不发评论。'
+    # 删标签报 EOF 但已生效：回读确认标签已不在，不再重试。
+    $state = Assert-Published (Invoke-PublishInProcess $scenarioStates['del-label-eof-after']) 'posted' '删标签 EOF 但已生效'
+    Assert-True ((Get-CallCount $state 'delete-label') -eq 1) '标签已删掉时不应重试删除。'
 
-# 删标签报 EOF 但已生效：回读确认标签已不在，不再重试。
-$state = Assert-Published $wave1['del-label-eof-after'] 'posted' '删标签 EOF 但已生效'
-Assert-True ((Get-CallCount $state 'delete-label') -eq 1) '标签已删掉时不应重试删除。'
+    # 已有两条带同一 marker 的评论：拒绝处理，交给人。
+    $run = Invoke-PublishInProcess $scenarioStates['dup-marker']
+    $state = Get-FakeState $run.statePath
+    Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('重复 marker 时应以 1 退出：{0}' -f $run.text)
+    Assert-True ((Get-CallCount $state 'post-comment') -eq 0 -and (Get-CallCount $state 'delete-label') -eq 0) '重复 marker 时不应发评论或改标签。'
 
-# 已有两条带同一 marker 的评论：拒绝处理，交给人。
-$run = $wave1['dup-marker']
-$state = Get-FakeState $run.statePath
-Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('重复 marker 时应以 1 退出：{0}' -f $run.text)
-Assert-True ((Get-CallCount $state 'post-comment') -eq 0 -and (Get-CallCount $state 'delete-label') -eq 0) '重复 marker 时不应发评论或改标签。'
+    # 正文缺 marker：不调用 gh。
+    $run = Invoke-PublishInProcess $scenarioStates['missing-marker'] $bodyWithoutMarkerPath
+    Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('正文缺 marker 时应以 1 退出：{0}' -f $run.text)
+    Assert-True (@((Get-FakeState $run.statePath)['calls']).Count -eq 0) '正文缺 marker 时不应调用 gh。'
 
-# 正文缺 marker：不调用 gh。
-$run = $wave1['missing-marker']
-Assert-True ($run.exitCode -eq 1 -and $run.result['ok'] -eq $false) ('正文缺 marker 时应以 1 退出：{0}' -f $run.text)
-Assert-True (@((Get-FakeState $run.statePath)['calls']).Count -eq 0) '正文缺 marker 时不应调用 gh。'
-
-# 生产路径：不带替身 seam 时按 PATH 解析 gh，命令只有 'gh' 一个元素，必须仍按数组取第一个元素。
-$null = Assert-Published $wave1['path-gh'] 'posted' '不带 seam、按 PATH 解析 gh'
+    # 生产路径：不带替身 seam 时按 PATH 解析 gh，命令只有 'gh' 一个元素，必须仍按数组取第一个元素。
+    $pathGhRun = Complete-PublishProcess $pathGhHandle
+    $null = Assert-Published $pathGhRun 'posted' '不带 seam、按 PATH 解析 gh'
+} finally {
+    if ($null -ne $pathGhHandle -and -not $pathGhHandle.process.HasExited) {
+        try { $pathGhHandle.process.Kill($true) } catch {}
+    }
+    if ($null -ne $pathGhHandle) {
+        try { $pathGhHandle.process.Dispose() } catch {}
+    }
+}
 
 'publish github issue comment: all checks passed'

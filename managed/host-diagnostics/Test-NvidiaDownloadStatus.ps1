@@ -25,24 +25,60 @@ function Check([string]$Name, [scriptblock]$Body) {
     catch { $cases.Add([pscustomobject]@{name=$Name;passed=$false;reason=$_.Exception.Message}) }
 }
 function Assert([bool]$Condition, [string]$Reason) { if (-not $Condition) { throw $Reason } }
-function Run-Diagnostic([switch]$Live, [hashtable]$ProxyOverrides = @{}) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8; $psi.StandardErrorEncoding = $utf8
-    $arguments = @('-NoProfile','-File',$entry,'-StatusDirectory',$caseDirectory)
-    if ($Live) { $arguments += '-SkipProcessEnvironment' } else { $arguments += '-Offline' }
-    foreach ($arg in $arguments) {
-        $psi.ArgumentList.Add($arg)
+function Run-Diagnostic([switch]$Live, [hashtable]$ProxyOverrides = @{}, [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8; $psi.StandardErrorEncoding = $utf8
+        $arguments = @('-NoProfile','-File',$entry,'-StatusDirectory',$caseDirectory)
+        if ($Live) { $arguments += '-SkipProcessEnvironment' } else { $arguments += '-Offline' }
+        foreach ($arg in $arguments) {
+            $psi.ArgumentList.Add($arg)
+        }
+        foreach ($key in $ProxyOverrides.Keys) { $psi.Environment[$key] = $ProxyOverrides[$key] }
+        $child = [Diagnostics.Process]::Start($psi)
+        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
+        $stderrTask = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        $text = $stdoutTask.GetAwaiter().GetResult()
+        $errors = $stderrTask.GetAwaiter().GetResult()
+        $exit = $child.ExitCode; $child.Dispose()
+    } else {
+        $params = @{ StatusDirectory = $caseDirectory }
+        if ($Live) { $params.SkipProcessEnvironment = $true } else { $params.Offline = $true }
+        $savedEnv = @{}
+        foreach ($key in $ProxyOverrides.Keys) {
+            $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+            [Environment]::SetEnvironmentVariable($key, [string]$ProxyOverrides[$key], 'Process')
+        }
+        $errWriter = [IO.StringWriter]::new()
+        $prevErr = [Console]::Error
+        $global:LASTEXITCODE = 0
+        $exit = 0
+        $text = ''
+        $errors = ''
+        try {
+            [Console]::SetError($errWriter)
+            $raw = @(& $entry @params 2>&1)
+            $exit = [int]$global:LASTEXITCODE
+            $errLines = [Collections.Generic.List[string]]::new()
+            $outLines = [Collections.Generic.List[string]]::new()
+            foreach ($item in $raw) {
+                if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+                elseif ($null -ne $item) { $outLines.Add([string]$item) }
+            }
+            $text = if ($outLines.Count -gt 0) { ($outLines -join "`r`n") + "`r`n" } else { '' }
+            $errors = $errWriter.ToString() + ($errLines -join "`r`n")
+        } finally {
+            [Console]::SetError($prevErr)
+            [Console]::OutputEncoding = $utf8
+            $global:LASTEXITCODE = 0
+            foreach ($key in $savedEnv.Keys) {
+                [Environment]::SetEnvironmentVariable($key, $savedEnv[$key], 'Process')
+            }
+        }
     }
-    foreach ($key in $ProxyOverrides.Keys) { $psi.Environment[$key] = $ProxyOverrides[$key] }
-    $child = [Diagnostics.Process]::Start($psi)
-    $stdoutTask = $child.StandardOutput.ReadToEndAsync()
-    $stderrTask = $child.StandardError.ReadToEndAsync()
-    $child.WaitForExit()
-    $text = $stdoutTask.GetAwaiter().GetResult()
-    $errors = $stderrTask.GetAwaiter().GetResult()
-    $exit = $child.ExitCode; $child.Dispose()
     Assert ($exit -eq 0) ('diagnostic-exit-' + $exit)
     Assert (-not $errors.Contains('SYNTHETIC_PRIVATE_VALUE')) 'private-value-in-stderr'
     Assert (-not $text.Contains('SYNTHETIC_PRIVATE_VALUE')) 'private-value-in-stdout'
@@ -51,14 +87,14 @@ function Run-Diagnostic([switch]$Live, [hashtable]$ProxyOverrides = @{}) {
 }
 Check 'completed-download-with-zero-speed-is-not-stalled' {
     $before = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash
-    $result = Run-Diagnostic
+    $result = Run-Diagnostic -Subprocess
     Assert ($result.download.assessment -eq 'bytes-complete') 'wrong-completion-assessment'
     Assert ($result.download.integrityVerification -eq 'not-performed') 'false-integrity-claim'
     Assert ($result.postprocessing.sameTask -eq $true) 'postprocessing-task-not-correlated'
     Assert ((Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash -eq $before) 'source-was-modified'
 }
 Check 'proxy-credentials-and-no-proxy-list-stay-private' {
-    $result = Run-Diagnostic -Live -ProxyOverrides @{
+    $result = Run-Diagnostic -Live -Subprocess -ProxyOverrides @{
         HTTP_PROXY = 'http://testuser:SYNTHETIC_PRIVATE_VALUE@127.0.0.1:17897/private?token=SYNTHETIC_PRIVATE_VALUE'
         HTTPS_PROXY = 'SYNTHETIC_PRIVATE_VALUE'
         NO_PROXY = 'localhost,international-gfe.download.nvidia.com'

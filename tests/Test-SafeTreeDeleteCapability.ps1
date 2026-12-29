@@ -17,20 +17,38 @@ function New-Fixture([string]$Name, [string]$DeleteScript, [switch]$WithRecycle)
     if ($WithRecycle) { [IO.File]::WriteAllText((Join-Path $directory 'Invoke-ManagedRecycle.ps1'), '# fixture', $utf8) }
     $directory
 }
-function Invoke-Capability([string]$Entry, [string]$Target) {
-    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Entry, '-TargetPath', $Target)) { $psi.ArgumentList.Add($argument) }
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-    $process = [Diagnostics.Process]::Start($psi)
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Capability test timed out' }
-    return [pscustomobject]@{ exitCode = $process.ExitCode; report = ($stdout.GetAwaiter().GetResult() | ConvertFrom-Json); stderr = $stderr.GetAwaiter().GetResult() }
+function Invoke-Capability([string]$Entry, [string]$Target, [switch]$Subprocess) {
+    if ($Subprocess) {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $Entry, '-TargetPath', $Target)) { $psi.ArgumentList.Add($argument) }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = $utf8
+        $psi.StandardErrorEncoding = $utf8
+        $process = [Diagnostics.Process]::Start($psi)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'Capability test timed out' }
+        return [pscustomobject]@{ exitCode = $process.ExitCode; report = ($stdout.GetAwaiter().GetResult() | ConvertFrom-Json); stderr = $stderr.GetAwaiter().GetResult() }
+    }
+    $global:LASTEXITCODE = 0
+    try {
+        $raw = @(& $Entry -TargetPath $Target 2>&1)
+        $exitCode = [int]$global:LASTEXITCODE
+        $outLines = [Collections.Generic.List[string]]::new()
+        $errLines = [Collections.Generic.List[string]]::new()
+        foreach ($item in $raw) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $errLines.Add($item.ToString()) }
+            elseif ($null -ne $item) { $outLines.Add([string]$item) }
+        }
+        $stdoutText = $outLines -join "`r`n"
+        return [pscustomobject]@{ exitCode = $exitCode; report = ($stdoutText | ConvertFrom-Json); stderr = ($errLines -join "`r`n") }
+    } finally {
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
 }
 
 # 新版：判定原样取自 Check。替身放行 D:\Codex\tmp 下的目标，但拒绝 denied 子树里的后代（旧实现只比精确路径）。
@@ -77,7 +95,7 @@ $cases++
 
 # The real entry delegates mode validation to its adjacent library, unlike the legacy fixture.
 $realDelegate=Join-Path $repo 'scripts/Invoke-CodexSafeTreeDelete.ps1'
-$real=Invoke-Capability (Join-Path (New-Fixture 'real-dispatch' "& '$realDelegate' @args") 'Get-SafeTreeDeleteCapability.ps1') 'D:/Codex/tmp/retired'
+$real=Invoke-Capability (Join-Path (New-Fixture 'real-dispatch' "& '$realDelegate' @args") 'Get-SafeTreeDeleteCapability.ps1') 'D:/Codex/tmp/retired' -Subprocess
 if(-not $real.report.capabilityRootRequiredByPlan -or @($real.report.modeContracts.Plan.requiredParameters) -notcontains 'CapabilityRoot'){throw 'Real dispatcher Plan contract must include CapabilityRoot.'}
 $cases++
 

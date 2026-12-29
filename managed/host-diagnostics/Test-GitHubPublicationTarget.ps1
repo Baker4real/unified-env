@@ -10,34 +10,45 @@ $fixture = Join-Path ([IO.Path]::GetFullPath($EvidenceRoot)) ('case-' + [guid]::
 $null = [IO.Directory]::CreateDirectory($fixture)
 $entry = Join-Path $PSScriptRoot 'Get-GitHubPublicationTarget.ps1'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
-$fakeGh = Join-Path $fixture 'fake-gh.ps1'
+$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$fakeGh = Join-Path $fixture 'fake-gh.cjs'
 $runner = Join-Path $fixture 'run.ps1'
 $cases = [Collections.Generic.List[object]]::new()
 
 [IO.File]::WriteAllText($fakeGh, @'
-$ErrorActionPreference = 'Stop'
-$state = [IO.File]::ReadAllText($env:GITHUB_TARGET_TEST_STATE) | ConvertFrom-Json -AsHashtable
-$expected = @('api', '--hostname', 'github.com', '--method', 'GET', 'repos/Baker4real/kimi-switch-private', '--jq')
-if ($args.Count -ne 8) { [Console]::Error.WriteLine('Unexpected argument count'); exit 8 }
-for ($i = 0; $i -lt $expected.Count; $i++) {
-    if ($args[$i] -cne $expected[$i]) { [Console]::Error.WriteLine('Unexpected request'); exit 8 }
+const fs = require('fs');
+const state = JSON.parse(fs.readFileSync(process.env.GITHUB_TARGET_TEST_STATE, 'utf8'));
+const args = process.argv.slice(2);
+const expected = ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/Baker4real/kimi-switch-private', '--jq'];
+if (args.length !== 8) {
+  process.stderr.write('Unexpected argument count\n');
+  process.exit(8);
 }
-[IO.File]::WriteAllText($state.callsPath, ($args | ConvertTo-Json -Compress))
-if ($state.mode -eq 'api-error') {
-    [Console]::Out.WriteLine('fixture-sensitive-payload')
-    [Console]::Error.WriteLine($state.ghStderr)
-    exit $state.ghExitCode
+for (let i = 0; i < expected.length; i++) {
+  if (args[i] !== expected[i]) {
+    process.stderr.write('Unexpected request\n');
+    process.exit(8);
+  }
 }
-if ($state.mode -eq 'invalid-json') { [Console]::Out.WriteLine('fixture-sensitive-payload'); exit 0 }
-[Console]::Out.WriteLine(($state.response | ConvertTo-Json -Compress -Depth 6))
-exit 0
+fs.writeFileSync(state.callsPath, JSON.stringify(args), 'utf8');
+if (state.mode === 'api-error') {
+  process.stdout.write('fixture-sensitive-payload\n');
+  process.stderr.write(String(state.ghStderr) + '\n');
+  process.exit(Number(state.ghExitCode));
+}
+if (state.mode === 'invalid-json') {
+  process.stdout.write('fixture-sensitive-payload\n');
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify(state.response) + '\n');
+process.exit(0);
 '@, $utf8)
 
 [IO.File]::WriteAllText($runner, @'
 $ErrorActionPreference = 'Stop'
 $state = [IO.File]::ReadAllText($env:GITHUB_TARGET_TEST_STATE) | ConvertFrom-Json -AsHashtable
 $parameters = @{ Repository = 'Baker4real/kimi-switch-private'; ExpectedOwner = 'Baker4real' }
-if (-not $state.ContainsKey('pathRoot')) { $parameters.GhCommand = @($state.pwsh, '-NoProfile', '-NonInteractive', '-File', $state.fakeGh) }
+if (-not $state.ContainsKey('pathRoot')) { $parameters.GhCommand = @($state.node, $state.fakeGh) }
 if ($state.ContainsKey('visibility')) { $parameters.ExpectedVisibility = $state.visibility }
 foreach ($key in $state.parameterOverrides.Keys) { $parameters[$key] = $state.parameterOverrides[$key] }
 if ($state.ContainsKey('capture')) {
@@ -54,11 +65,11 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
+function New-CaseState([string]$Name, [hashtable]$Overrides = @{}) {
     $statePath = Join-Path $fixture ($Name + '.json')
     $callsPath = Join-Path $fixture ($Name + '.calls.json')
     $state = @{
-        entry = $entry; pwsh = $pwsh; fakeGh = $fakeGh; callsPath = $callsPath
+        entry = $entry; pwsh = $pwsh; node = $node; fakeGh = $fakeGh; callsPath = $callsPath
         mode = 'ok'; visibility = 'public'; parameterOverrides = @{}
         ghStderr = 'fixture-sensitive-payload'; ghExitCode = 1
         response = @{ full_name = 'Baker4real/kimi-switch-private'; owner = @{ login = 'Baker4real' }; visibility = 'public'; private = $false; default_branch = 'main'; permissions = @{ push = $true } }
@@ -66,6 +77,50 @@ function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
     foreach ($key in $Overrides.Keys) { $state[$key] = $Overrides[$key] }
     if ($Overrides.ContainsKey('visibility') -and $null -eq $Overrides.visibility) { $state.Remove('visibility') }
     [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 8), $utf8)
+    return @{ state = $state; statePath = $statePath; callsPath = $callsPath }
+}
+
+function Invoke-CaseInProcess([string]$Name, [hashtable]$Overrides = @{}) {
+    $built = New-CaseState $Name $Overrides
+    $state = $built.state
+    $parameters = @{ Repository = 'Baker4real/kimi-switch-private'; ExpectedOwner = 'Baker4real' }
+    if (-not $state.ContainsKey('pathRoot')) { $parameters.GhCommand = @($node, $fakeGh) }
+    if ($state.ContainsKey('visibility')) { $parameters.ExpectedVisibility = $state.visibility }
+    foreach ($key in $state.parameterOverrides.Keys) { $parameters[$key] = $state.parameterOverrides[$key] }
+    $prevStateEnv = [Environment]::GetEnvironmentVariable('GITHUB_TARGET_TEST_STATE', 'Process')
+    $prevPathEnv = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+    [Environment]::SetEnvironmentVariable('GITHUB_TARGET_TEST_STATE', $built.statePath, 'Process')
+    if ($state.ContainsKey('pathRoot')) {
+        [Environment]::SetEnvironmentVariable('PATH', ($state.pathRoot + [IO.Path]::PathSeparator + $prevPathEnv), 'Process')
+    }
+    $global:LASTEXITCODE = 0
+    try {
+        $raw = @(& $entry @parameters 2>&1)
+        $exitCode = [int]$global:LASTEXITCODE
+        $errRecords = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+        $outLines = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+        $err = ($errRecords | ForEach-Object { $_.ToString() }) -join "`n"
+        $out = $outLines -join "`n"
+        Assert-True (-not ($out + $err).Contains('fixture-sensitive-payload')) '预检泄露了原始 API 载荷。'
+        Assert-True ([string]::IsNullOrWhiteSpace($err)) '预检应只返回结构化 JSON。'
+        if ($state.ContainsKey('capture')) {
+            return @{ result = @{ captured = $outLines; exitCode = $exitCode }; exitCode = 0; callsPath = $built.callsPath }
+        }
+        $result = $out | ConvertFrom-Json -AsHashtable
+        return @{ result = $result; exitCode = $exitCode; callsPath = $built.callsPath }
+    } finally {
+        [Environment]::SetEnvironmentVariable('GITHUB_TARGET_TEST_STATE', $prevStateEnv, 'Process')
+        if ($state.ContainsKey('pathRoot')) {
+            [Environment]::SetEnvironmentVariable('PATH', $prevPathEnv, 'Process')
+        }
+        [Console]::OutputEncoding = $utf8
+        $global:LASTEXITCODE = 0
+    }
+}
+
+function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
+    $built = New-CaseState $Name $Overrides
+    $state = $built.state
     $psi = [Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $pwsh
     $psi.UseShellExecute = $false
@@ -74,7 +129,7 @@ function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
-    $psi.Environment['GITHUB_TARGET_TEST_STATE'] = $statePath
+    $psi.Environment['GITHUB_TARGET_TEST_STATE'] = $built.statePath
     if ($state.ContainsKey('pathRoot')) { $psi.Environment['PATH'] = $state.pathRoot + [IO.Path]::PathSeparator + $env:PATH }
     foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $runner)) { $psi.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($psi)
@@ -83,7 +138,7 @@ function Start-CaseProcess([string]$Name, [hashtable]$Overrides = @{}) {
         process = $process
         stdout = $process.StandardOutput.ReadToEndAsync()
         stderr = $process.StandardError.ReadToEndAsync()
-        callsPath = $callsPath
+        callsPath = $built.callsPath
     }
 }
 
@@ -106,7 +161,7 @@ function Complete-CaseProcess($Handle) {
 $pathRoot = Join-Path $fixture 'path-gh'
 $null = [IO.Directory]::CreateDirectory($pathRoot)
 $shim = Join-Path $pathRoot 'gh.ps1'
-[IO.File]::WriteAllText($shim, "& '$($pwsh.Replace("'", "''"))' -NoProfile -NonInteractive -File '$($fakeGh.Replace("'", "''"))' @args`nexit `$LASTEXITCODE`n", $utf8)
+[IO.File]::WriteAllText($shim, "& '$($node.Replace("'", "''"))' '$($fakeGh.Replace("'", "''"))' @args`nexit `$LASTEXITCODE`n", $utf8)
 
 $apiFailureSamples = @(
     @{ stderr = 'gh: fixture-sensitive-payload (HTTP 404)'; exitCode = 1; reason = 'http_404' }
@@ -147,26 +202,25 @@ $procSpecs = @(
 
 $runResults = @{}
 $runErrors = @{}
+# Keep 2 real outer pwsh subprocess smokes (exit 0 PATH-resolved production path + exit 2 visibility-mismatch); run the other 21 cases in-process.
+$subprocessKeys = @('production-gh-resolved-from-path', 'visibility-mismatch')
 $active = [Collections.Generic.List[object]]::new()
-$nextIndex = 0
-$maxParallel = 4
 try {
-    while ($nextIndex -lt $procSpecs.Count -or $active.Count -gt 0) {
-        while ($nextIndex -lt $procSpecs.Count -and $active.Count -lt $maxParallel) {
-            $spec = $procSpecs[$nextIndex]
+    foreach ($spec in $procSpecs) {
+        if ($spec.key -in $subprocessKeys) {
             $active.Add((Start-CaseProcess $spec.key $spec.overrides))
-            $nextIndex++
         }
-        $doneIndex = -1
-        for ($i = 0; $i -lt $active.Count; $i++) {
-            if ($active[$i].process.HasExited) { $doneIndex = $i; break }
+    }
+    foreach ($spec in $procSpecs) {
+        if ($spec.key -notin $subprocessKeys) {
+            try {
+                $runResults[$spec.key] = Invoke-CaseInProcess $spec.key $spec.overrides
+            } catch {
+                $runErrors[$spec.key] = $_.Exception.Message
+            }
         }
-        if ($doneIndex -lt 0) {
-            Start-Sleep -Milliseconds 15
-            continue
-        }
-        $handle = $active[$doneIndex]
-        $active.RemoveAt($doneIndex)
+    }
+    foreach ($handle in $active) {
         try {
             $runResults[$handle.name] = Complete-CaseProcess $handle
         } catch {
