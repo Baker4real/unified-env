@@ -76,7 +76,7 @@ jobs:
           import sys
 
           # Ordered heaviest-first so the largest shards grab open Windows runner slots immediately after changes completes.
-          # 5 balanced ~140-157 suite-second shards keep total routine jobs at 14 (13 Windows VMs, zero burst queueing).
+          # 5 balanced ~40-45s test shards keep total routine jobs at 14 (13 Windows VMs, zero burst queueing).
           ROUTINE_SAFE_DELETE_MATRIX = [
               {
                   'module': 'host-safety',
@@ -89,18 +89,18 @@ jobs:
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (Deployment, Crash & Archive)',
+                  'name': 'host-safety fixtures (ControlPlane, Archive & A-C)',
                   'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety|ArchiveBatch)\.ps1$',
-                  'skip': '',
+                  'only': r'^Test-CodexSafeTreeDelete([A-C]\w*|StatusJsonEquivalence|StatusScope)\.ps1(\s|$)',
+                  'skip': r'^Test-CodexSafeTreeDeleteCrashSafety\.ps1$',
               },
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (ControlPlane & A-C)',
-                  'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDelete[A-C]\w*\.ps1(\s|$)',
-                  'skip': r'^Test-CodexSafeTreeDelete(ArchiveBatch|CrashSafety)\.ps1$',
+                  'name': 'host-safety fixtures (Phase1, Phase3 & Status)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete(Phase1Integration|Phase3Integration|Restore|Status)\.ps1$',
+                  'skip': '',
               },
               {
                   'module': 'host-safety',
@@ -113,9 +113,9 @@ jobs:
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (Phase1, Phase3 & Status)',
-                  'checkout_mode': 'sparse-reports',
-                  'only': r'^Test-CodexSafeTreeDelete(Phase1Integration|Phase3Integration|Restore|Status\w*)\.ps1$',
+                  'name': 'host-safety fixtures (Deployment & Crash)',
+                  'checkout_mode': 'sparse',
+                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety)\.ps1$',
                   'skip': '',
               },
           ]
@@ -156,17 +156,17 @@ jobs:
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (ControlPlane & A-C)',
+                  'name': 'host-safety fixtures (ControlPlane, Archive & A-C)',
                   'checkout_mode': 'sparse',
                   'only': r'^Test-CodexSafeTreeDelete[A-C]\w*\.ps1(\s|$)',
-                  'skip': r'^Test-CodexSafeTreeDelete(ArchiveBatch|CrashSafety)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDeleteCrashSafety\.ps1$',
               },
               {
                   'module': 'host-safety',
                   'profile': 'fixture',
-                  'name': 'host-safety fixtures (Deployment, Crash & Archive)',
+                  'name': 'host-safety fixtures (Deployment & Crash)',
                   'checkout_mode': 'sparse',
-                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety|ArchiveBatch)\.ps1$',
+                  'only': r'^Test-CodexSafeTreeDelete(Deployment|CrashSafety)\.ps1$',
                   'skip': '',
               },
               {
@@ -465,15 +465,15 @@ jobs:
         include:
           - name: Python and Node fixtures (skill staging & daily-update)
             checkout_mode: sparse
-            only: '^tests/(Test-SkillCandidateStaging|Test-DailyUpdateRuntime|Test-DailyUpdateFinalize|Test-DailyUpdateEvidence|Test-DailyUpdateStep)\.py$'
+            only: '^tests/(Test-SkillCandidateStaging|Test-DailyStorageCleanup|Test-DailyUpdateRuntime|Test-DailyUpdateFinalize|Test-DailyUpdateEvidence|Test-DailyUpdateStep)\.py$'
             jobs: 2
           - name: Python and Node fixtures (heavy git)
             checkout_mode: sparse
-            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-ElevatedUpdateContract|Test-PackageMetadataGate|Test-DailyStorageCleanup|Test-GitWorktreeInventory|Test-RetiredSkill)\.py|tests/Test-WarnRedMainCi\.cjs)$'
+            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-ElevatedUpdateContract)\.py)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
             checkout_mode: full
-            skip: '^(tests/(Test-SkillCandidateStaging|Test-DailyUpdateRuntime|Test-DailyUpdateFinalize|Test-DailyUpdateEvidence|Test-DailyUpdateStep|Test-CodexStatePolicy|Test-ElevatedUpdateContract|Test-PackageMetadataGate|Test-DailyStorageCleanup|Test-GitWorktreeInventory|Test-RetiredSkill)\.py|tests/Test-WarnRedMainCi\.cjs|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
+            skip: '^(tests/(Test-SkillCandidateStaging|Test-DailyStorageCleanup|Test-DailyUpdateRuntime|Test-DailyUpdateFinalize|Test-DailyUpdateEvidence|Test-DailyUpdateStep|Test-CodexStatePolicy|Test-ElevatedUpdateContract)\.py|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
             jobs: 4
     steps:
       - name: Prepare canonical project path and Node 24

@@ -107,10 +107,14 @@ Assert-True (Test-Path -LiteralPath $deployEntry -PathType Leaf) 'The host diagn
 $sourceRoot = Split-Path -Parent $entry
 
 # Keep Core + Extended an exact, disjoint partition of every suite in managed/host-diagnostics/Test-HostDiagnostics.ps1.
-$coreSuiteNames = @('powershell', 'projection', 'session-document', 'screenshot-geometry', 'sensitive-log')
+# Core fills the 3 idle cores alongside CheckedPowerShell (~40s); Extended holds the 8 remaining suites alongside the 14 remote tests.
+$coreSuiteNames = @(
+    'powershell', 'local-perf', 'console', 'wsl-launch', 'wsl-state',
+    'display-topology', 'power-crash', 'projection', 'session-document',
+    'screenshot-geometry', 'sensitive-log'
+)
 $extendedSuiteNames = @(
-    'recycle', 'explorer', 'local-perf', 'wsl-launch', 'wsl-state', 'console',
-    'browser', 'display-topology', 'power-crash', 'vcpkg', 'github-target',
+    'recycle', 'explorer', 'browser', 'vcpkg', 'github-target',
     'nvidia', 'codex-diagnostics', 'benchmark-reset'
 )
 $managedTokens = $null; $managedParseErrors = $null

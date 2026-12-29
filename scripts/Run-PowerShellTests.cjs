@@ -336,6 +336,7 @@ function runParallel(commands, powershellExecutable, maxJobs) {
       throw new Error(`${command.label} has a UTF-8 BOM (EF BB BF); save as UTF-8 without BOM`);
     }
   }
+  const effectiveJobs = Math.min(maxJobs, commands.length);
   const beforeReports = snapshotReportsEntries();
   return new Promise((resolve, reject) => {
     const failures = [];
@@ -351,7 +352,7 @@ function runParallel(commands, powershellExecutable, maxJobs) {
     let settled = false;
 
     const launchNext = () => {
-      while (!settled && activeCount < maxJobs && pending.length > 0) {
+      while (!settled && activeCount < effectiveJobs && pending.length > 0) {
         const pickIndex = pending.findIndex((item) => {
           if (item.conflictGroup && activeGroups.has(item.conflictGroup)) return false;
           if (item.conflictGroup === 'reports-git-status' && activeUnignoredReportsWriters > 0) return false;
@@ -366,7 +367,7 @@ function runParallel(commands, powershellExecutable, maxJobs) {
         const startedAt = process.hrtime.bigint();
         const child = spawn(powershellExecutable, command.arguments, {
           cwd: PROJECT_ROOT,
-          env: { ...process.env, CODEX_TEST_RUNNER_PARALLEL_JOBS: String(maxJobs) },
+          env: { ...process.env, CODEX_TEST_RUNNER_PARALLEL_JOBS: String(effectiveJobs) },
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
