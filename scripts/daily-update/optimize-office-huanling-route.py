@@ -407,7 +407,7 @@ def discover_asset_url(proxy_url: str) -> str | None:
     """Discover the largest static /assets/*.js bundle on ai.huanling.icu for Range download testing."""
     try:
         p = subprocess.run(
-            ["curl.exe", "-sS", "--connect-timeout", "5", "--max-time", "10", "-x", proxy_url, AI_ROOT_URL],
+            ["curl.exe", "-sS", "--ssl-no-revoke", "--connect-timeout", "5", "--max-time", "10", "-x", proxy_url, AI_ROOT_URL],
             capture_output=True,
             text=True,
             timeout=12,
@@ -421,7 +421,7 @@ def discover_asset_url(proxy_url: str) -> str | None:
         for rel in assets[:8]:
             url = "https://ai.huanling.icu" + rel
             h = subprocess.run(
-                ["curl.exe", "-sSI", "--connect-timeout", "4", "--max-time", "7", "-x", proxy_url, url],
+                ["curl.exe", "-sSI", "--ssl-no-revoke", "--connect-timeout", "4", "--max-time", "7", "-x", proxy_url, url],
                 capture_output=True,
                 text=True,
                 timeout=9,
@@ -451,7 +451,7 @@ def probe_proxy_bandwidth(
     try:
         p_up = subprocess.run(
             [
-                "curl.exe", "-sS", "-o", "NUL",
+                "curl.exe", "-sS", "--ssl-no-revoke", "-o", "NUL",
                 "--connect-timeout", "5", "--max-time", str(timeout_s),
                 "-x", proxy_url,
                 "-X", "POST",
@@ -487,7 +487,7 @@ def probe_proxy_bandwidth(
     def _run_dl(url: str) -> tuple[int, list[str]]:
         p_dl = subprocess.run(
             [
-                "curl.exe", "-sS", "-o", "NUL",
+                "curl.exe", "-sS", "--ssl-no-revoke", "-o", "NUL",
                 "--connect-timeout", "5", "--max-time", str(timeout_s),
                 "-x", proxy_url,
                 "-H", f"Range: bytes=0-{DOWNLOAD_RANGE_BYTES - 1}",

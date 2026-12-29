@@ -114,6 +114,31 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
         self.assertEqual(port_map["office-huanling-proxy-Huanling-1-Japan F02"], 19001)
         self.assertEqual(cfg["experimental"]["clash_api"]["external_controller"], "127.0.0.1:19000")
 
+    def test_curl_invocations_always_pass_ssl_no_revoke(self) -> None:
+        # Office Windows Schannel fails with curl rc=35 (CRYPT_E_REVOCATION_OFFLINE) without --ssl-no-revoke.
+        seen_cmds: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            seen_cmds.append(list(cmd))
+            if "-X" in cmd and "POST" in cmd:
+                return mock.Mock(returncode=0, stdout="401 0.30 0.80")
+            if "-sSI" in cmd:
+                return mock.Mock(returncode=0, stdout="HTTP/1.1 200 OK\r\nContent-Length: 2950437\r\n")
+            if "Range: bytes=0-" in " ".join(cmd):
+                return mock.Mock(returncode=0, stdout="206 0.40 0.90 1048576")
+            return mock.Mock(returncode=0, stdout='<script src="/assets/vendor-misc-test.js"></script>')
+
+        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+            payload = Path(td) / "up.bin"
+            payload.write_bytes(b"x" * 1024)
+            with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+                bw = self.mod.probe_proxy_bandwidth("http://127.0.0.1:18000", payload, asset_url=None)
+        self.assertTrue(bw["ok"])
+        self.assertEqual(len(seen_cmds), 4)
+        for cmd in seen_cmds:
+            self.assertEqual(cmd[0], "curl.exe")
+            self.assertIn("--ssl-no-revoke", cmd, f"Missing --ssl-no-revoke in {cmd}")
+
     def test_intermediate_tick_keeps_fast_active_node_and_escalates_on_degradation(self) -> None:
         with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
             td_path = Path(td)
