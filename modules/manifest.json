@@ -808,7 +808,8 @@
             "tests/Test-DailyReportSummary.py",
             "tests/Test-DailyStorageCleanup.py",
             "scripts/daily-update/test-sync-office-v2rayn-rules.py",
-            "scripts/daily-update/test-optimize-office-huanling-route.py"
+            "scripts/daily-update/test-optimize-office-huanling-route.py",
+            "scripts/daily-update/test-manage-office-headless-proxy.py"
           ],
           "node": [
             "tests/Test-DeviceDocRetiredPaths.cjs"
