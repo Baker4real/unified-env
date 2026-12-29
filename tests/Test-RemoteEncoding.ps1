@@ -71,6 +71,24 @@ $stdinText = [IO.File]::ReadAllText((Join-Path $capture 'stdin.txt'), $utf8)
 if ($stdinText -cne $pythonSource.TrimEnd("`r", "`n")) { throw 'Python source under a quoted directory was not emitted verbatim' }
 $cases++
 
+# Default Python executable routes office to 3.15 and study to 3.14 under D:/Dev/runtimes/python.
+$pyAssignStudy = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$pythonExecutable' }, $true)
+$decodedStudyPy = [string](& ([scriptblock]::Create($pyAssignStudy.Extent.Text + '; $pythonExecutable')))
+if ($decodedStudyPy -cne 'D:/Dev/runtimes/python/3.14/python.exe') { throw "Unexpected default study Python: $decodedStudyPy" }
+$global:LASTEXITCODE = 0
+$officeStepOutput = & (Join-Path $fixture 'Invoke-RemotePython.ps1') -Target office -PythonScriptPath $pythonScript -EvidenceRoot (Join-Path $evidence 'runs-office')
+if ($LASTEXITCODE -ne 0 -or (@($officeStepOutput)[-1] | ConvertFrom-Json).status -ne 'ok') { throw 'Remote Python office default entry failed' }
+$officeRemoteText = [IO.File]::ReadAllText((Join-Path $capture 'remote.ps1'))
+$oTokens = $null; $oErrors = $null
+$oAst = [Management.Automation.Language.Parser]::ParseInput($officeRemoteText, [ref]$oTokens, [ref]$oErrors)
+$pyAssignOffice = $oAst.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$pythonExecutable' }, $true)
+$decodedOfficePy = [string](& ([scriptblock]::Create($pyAssignOffice.Extent.Text + '; $pythonExecutable')))
+if ($decodedOfficePy -cne 'D:/Dev/runtimes/python/3.15/python.exe') { throw "Unexpected default office Python: $decodedOfficePy" }
+# Restore study remote.ps1 in capture for the local non-target guard assertion below.
+$global:LASTEXITCODE = 0
+$null = & (Join-Path $fixture 'Invoke-RemotePython.ps1') -Target study -PythonScriptPath $pythonScript -PythonArgument $pythonArguments -EvidenceRoot (Join-Path $evidence 'runs-study-restore')
+$cases++
+
 # 生成的远端脚本在本机直接运行时，必须在启动 Python 之前停下。
 $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
 foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', (Join-Path $capture 'remote.ps1'))) { $psi.ArgumentList.Add($argument) }

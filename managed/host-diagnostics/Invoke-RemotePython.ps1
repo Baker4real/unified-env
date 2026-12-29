@@ -14,12 +14,19 @@ param(
     [string[]]$PythonArgument = @(),
     [string]$OutputPath,
     [int]$TimeoutSeconds = 300,
-    [string]$PythonExecutable = 'D:/Codex/tools/python315-official/python.exe',
+    [string]$PythonExecutable = '',
     [switch]$IncludeOutput,
     [ValidateRange(1, 1048576)][int]$MaxOutputChars = 6000,
     [string]$EvidenceRoot = 'D:/agents/run-evidence/remote-python'
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($PythonExecutable)) {
+    $PythonExecutable = if ($Target -eq 'office') {
+        'D:/Dev/runtimes/python/3.15/python.exe'
+    } else {
+        'D:/Dev/runtimes/python/3.14/python.exe'
+    }
+}
 $utf8 = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8
 $stepEntry = Join-Path $PSScriptRoot 'Invoke-RemoteStep.ps1'

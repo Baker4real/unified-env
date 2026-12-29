@@ -57,27 +57,34 @@ function Add-Candidate([System.Collections.Generic.List[object]]$Sink, [string]$
 }
 
 $adm = 'C:\Users\Administrator'
-Add-Candidate $candidates "$adm\AppData\Local\JianyingPro\User Data\Cache" 'JianyingPro cache' (50 * $MB) @('JianyingPro')
-Add-Candidate $candidates "$adm\AppData\Local\JianyingPro\User Data\Log" 'JianyingPro logs' (50 * $MB) @('JianyingPro')
-Add-Candidate $candidates "$adm\AppData\Local\JianyingPro\CEF\Cache" 'JianyingPro CEF cache' (50 * $MB) @('JianyingPro')
+$jyLink = "$adm\AppData\Local\JianyingPro"
+$jyMoved = 'D:\AppData-Moved\Local\JianyingPro'
+$jyItem = Get-Item -LiteralPath $jyLink -Force -ErrorAction SilentlyContinue
+$jyRoot = if (($null -ne $jyItem -and ($jyItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) -and (Test-Path -LiteralPath $jyMoved)) { $jyMoved } else { $jyLink }
+Add-Candidate $candidates "$jyRoot\User Data\Cache" 'JianyingPro cache' (50 * $MB) @('JianyingPro')
+Add-Candidate $candidates "$jyRoot\User Data\Log" 'JianyingPro logs' (50 * $MB) @('JianyingPro')
+Add-Candidate $candidates "$jyRoot\CEF\Cache" 'JianyingPro CEF cache' (50 * $MB) @('JianyingPro')
 Add-Candidate $candidates "$adm\AppData\Roaming\Tencent\xwechat\log" 'WeChat 4.x logs' (100 * $MB) @('Weixin')
 Add-Candidate $candidates "$adm\AppData\Roaming\Tencent\QQLive\Log" 'QQLive logs' (100 * $MB) @('QQLive', 'QQLiveService')
 Add-Candidate $candidates "$adm\AppData\Roaming\Tencent\QQLive\Webkit3\Cache_pac" 'QQLive Webkit cache' (50 * $MB) @('QQLive')
 Add-Candidate $candidates "$adm\AppData\Roaming\Tencent\QQ\STemp" 'QQ STemp cache' (50 * $MB) @('QQ')
 Add-Candidate $candidates "$adm\AppData\Local\Microsoft\Edge\User Data\Default\Cache\Cache_Data" 'Edge browser cache' (100 * $MB) @('msedge')
 Add-Candidate $candidates "$adm\AppData\Local\NuGet" 'NuGet cache' (100 * $MB) @()
+Add-Candidate $candidates 'D:\UserData\.cache\nuget' 'Migrated NuGet cache' (100 * $MB) @()
 Add-Candidate $candidates "$adm\AppData\Local\CrashDumps" 'CrashDumps' (50 * $MB) @()
 Add-Candidate $candidates "$adm\AppData\Roaming\kingsoft\office6\cache" 'WPS office6 cache' (100 * $MB) @('wps', 'et', 'wpp')
 Add-Candidate $candidates 'E:\ff636083d81fe66b1adc3b4b4e47b3ab' 'Office E: QQLive HLS cache' (100 * $MB) @('QQLive', 'QQLiveService', 'QQLiveLCService')
 
-if (Test-Path -LiteralPath "$adm\xwechat_files") {
-    foreach ($wx in @(Get-ChildItem -LiteralPath "$adm\xwechat_files" -Directory -ErrorAction SilentlyContinue)) {
-        Add-Candidate $candidates (Join-Path $wx.FullName 'cache') 'WeChat 4.x cache subdir' (100 * $MB) @('Weixin')
+foreach ($wxRoot in @('E:\xwechat_files', "$adm\xwechat_files")) {
+    if (Test-Path -LiteralPath $wxRoot) {
+        foreach ($wx in @(Get-ChildItem -LiteralPath $wxRoot -Directory -ErrorAction SilentlyContinue)) {
+            Add-Candidate $candidates (Join-Path $wx.FullName 'cache') 'WeChat 4.x cache subdir' (100 * $MB) @('Weixin')
+        }
     }
 }
 
 # Superseded JianyingPro app versions (keep newest)
-$jyApps = "$adm\AppData\Local\JianyingPro\Apps"
+$jyApps = "$jyRoot\Apps"
 if ((Test-Path -LiteralPath $jyApps) -and (-not ($procs -contains 'jianyingpro'))) {
     $vers = @(Get-ChildItem -LiteralPath $jyApps -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object LastWriteTime -Descending)
     if ($vers.Count -gt 1) {

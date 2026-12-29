@@ -10,24 +10,24 @@ if ($comp -ne 'PC-20250421IVIW') { throw "Office hostname mismatch: expected PC-
 $entry = 'D:\Codex\.codex\scripts\Invoke-ManagedRecycle.ps1'
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw "Managed recycle missing: $entry" }
 
-$MB = 1048576L; $GB = 1073741824L; $now = Get-Date
+$MB = 1048576L; $GB = 1073741824L; $RP = [IO.FileAttributes]::ReparsePoint; $now = Get-Date
 $purpose = 'Daily scheduled office storage hygiene (strict green allowlist, all fixed drives)'
 $auth = '2026-12-24 standing automation authorization: strict green allowlist storage hygiene and automatic all-fixed-drive Recycle Bin empty'
 $procs = @(Get-Process -EA 0 | Select-Object -ExpandProperty Name -Unique | ForEach-Object { $_.ToLowerInvariant() })
 
 function Prop($o, [string]$k, $d = $null) { if ($null -ne $o -and $o.PSObject.Properties[$k]) { return $o.PSObject.Properties[$k].Value }; return $d }
 function TP([string]$p) { return (Test-Path -LiteralPath $p) }
-function Find-Entries([string]$p, [switch]$DirOnly) { if ($DirOnly) { @(Get-ChildItem -LiteralPath $p -Directory -EA 0) } else { @(Get-ChildItem -LiteralPath $p -Force -EA 0) } }
+function FE([string]$p, [switch]$DirOnly) { if ($DirOnly) { @(Get-ChildItem -LiteralPath $p -Directory -EA 0) } else { @(Get-ChildItem -LiteralPath $p -Force -EA 0) } }
 function BinRow($dl, $st, $r, $bb, $ab, $ai) { @{ drive=$dl; status=$st; reason=$r; before_bytes=[int64]$bb; after_bytes=$ab; after_items=$ai } }
 function RecRow($t, $st, $r, $b) { @{ target=$t; status=$st; reason=$r; bytes=[int64]$b } }
-function Get-DirBytes([string]$p) {
+function DirBytes([string]$p) {
   if (-not (TP $p)) { return [int64]0 }
   $it = Get-Item -LiteralPath $p -Force -EA 0
-  if ($null -eq $it -or ($it.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return [int64]0 }
+  if ($null -eq $it -or ($it.Attributes -band $RP)) { return [int64]0 }
   if (-not $it.PSIsContainer) { return [int64]$it.Length }
   $s = [int64]0
   foreach ($f in @(Get-ChildItem -LiteralPath $p -Recurse -File -Force -EA 0)) {
-    if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $s += [int64]$f.Length }
+    if (-not ($f.Attributes -band $RP)) { $s += [int64]$f.Length }
   }
   return $s
 }
@@ -57,18 +57,20 @@ foreach ($v in @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -e
 }
 
 $adm = 'C:\Users\Administrator'; $la = "$adm\AppData\Local"; $ra = "$adm\AppData\Roaming"
+$jm = 'D:\AppData-Moved\Local\JianyingPro'; $ji = Get-Item -LiteralPath "$la\JianyingPro" -Force -EA 0
+$jr = if ($ji -and ($ji.Attributes -band $RP) -and (TP $jm)) { $jm } else { "$la\JianyingPro" }
 $cliRows = @(); $cliFreed = [int64]0
 foreach ($sp in @(
   @{ n='pip'; p="$la\pip\cache"; t=(50*$MB); e='py'; a=@('-3','-m','pip','cache','purge') },
   @{ n='npm'; p="$la\npm-cache"; t=(200*$MB); e='npm.cmd'; a=@('cache','clean','--force') }
 )) {
-  $b = Get-DirBytes $sp.p
+  $b = DirBytes $sp.p
   $r = [ordered]@{ name=$sp.n; path=$sp.p; before_bytes=$b; after_bytes=$b; freed_bytes=[int64]0; action='skip-below-threshold'; exit_code=$null }
   if ($b -ge $sp.t) {
     $c = Get-Command $sp.e -EA 0
     if ($null -eq $c) { $r.action = 'tool-missing' }
     else {
-      & $c.Source @($sp.a) *> $null; $rc = [int]$LASTEXITCODE; $af = Get-DirBytes $sp.p; $fr = [math]::Max([int64]0, $b - $af)
+      & $c.Source @($sp.a) *> $null; $rc = [int]$LASTEXITCODE; $af = DirBytes $sp.p; $fr = [math]::Max([int64]0, $b - $af)
       $r.after_bytes = $af; $r.freed_bytes = $fr; $r.exit_code = $rc
       $r.action = if ($rc -eq 0) { 'cleaned' } elseif ($fr -gt 0) { 'partial' } else { 'failed' }
       $cliFreed += $fr
@@ -78,46 +80,49 @@ foreach ($sp in @(
 }
 
 $targets = [Collections.Generic.List[string]]::new()
-function Add-T([Collections.Generic.List[string]]$s, [string]$p, [int64]$m, [string[]]$sk = @()) {
+function Add-T($s, [string]$p, [int64]$m, [string[]]$sk = @()) {
   foreach ($pn in $sk) { if ($procs -contains $pn.ToLowerInvariant()) { return } }
-  if ((TP $p) -and (Get-DirBytes $p) -ge $m) { $s.Add($p) }
+  if ((TP $p) -and (DirBytes $p) -ge $m) { $s.Add($p) }
 }
 foreach ($x in @(
-  @("$la\JianyingPro\User Data\Cache", 50, @('JianyingPro')),
-  @("$la\JianyingPro\User Data\Log", 50, @('JianyingPro')),
-  @("$la\JianyingPro\CEF\Cache", 50, @('JianyingPro')),
+  @("$jr\User Data\Cache", 50, @('JianyingPro')),
+  @("$jr\User Data\Log", 50, @('JianyingPro')),
+  @("$jr\CEF\Cache", 50, @('JianyingPro')),
   @("$ra\Tencent\xwechat\log", 100, @('Weixin')),
   @("$ra\Tencent\QQLive\Log", 100, @('QQLive','QQLiveService')),
   @("$ra\Tencent\QQLive\Webkit3\Cache_pac", 50, @('QQLive')),
   @("$ra\Tencent\QQ\STemp", 50, @('QQ')),
   @("$la\Microsoft\Edge\User Data\Default\Cache\Cache_Data", 100, @('msedge')),
   @("$la\NuGet", 100, @()),
+  @('D:\UserData\.cache\nuget', 100, @()),
   @("$la\CrashDumps", 50, @()),
   @("$ra\kingsoft\office6\cache", 100, @('wps','et','wpp')),
   @('E:\ff636083d81fe66b1adc3b4b4e47b3ab', 100, @('QQLive','QQLiveService','QQLiveLCService'))
 )) { Add-T $targets $x[0] ([int64]$x[1] * $MB) $x[2] }
 
-if (TP "$adm\xwechat_files") { foreach ($wx in (Find-Entries "$adm\xwechat_files" -DirOnly)) { Add-T $targets (Join-Path $wx.FullName 'cache') (100 * $MB) @('Weixin') } }
-$jy = "$la\JianyingPro\Apps"
+foreach ($wr in @('E:\xwechat_files', "$adm\xwechat_files")) {
+  if (TP $wr) { foreach ($wx in (FE $wr -DirOnly)) { Add-T $targets (Join-Path $wx.FullName 'cache') (100 * $MB) @('Weixin') } }
+}
+$jy = "$jr\Apps"
 if ((TP $jy) -and (-not ($procs -contains 'jianyingpro'))) {
-  $vs = @(Find-Entries $jy -DirOnly | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object LastWriteTime -Descending)
+  $vs = @(FE $jy -DirOnly | Where-Object { $_.Name -match '^\d+(\.\d+)+$' } | Sort-Object LastWriteTime -Descending)
   if ($vs.Count -gt 1) { foreach ($ov in $vs[1..($vs.Count - 1)]) { Add-T $targets $ov.FullName (50 * $MB) @('JianyingPro') } }
 }
 foreach ($tr in @("$la\Temp", 'D:\Temp')) {
   if (TP $tr) {
-    foreach ($e in (Find-Entries $tr)) {
-      if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $e.LastWriteTime -ge $now.AddDays(-7)) { continue }
+    foreach ($e in (FE $tr)) {
+      if (($e.Attributes -band $RP) -or $e.LastWriteTime -ge $now.AddDays(-7)) { continue }
       Add-T $targets $e.FullName (5 * $MB) @()
     }
   }
 }
 if (TP 'D:\Codex\temp') {
-  foreach ($d in (Find-Entries 'D:\Codex\temp' -DirOnly)) {
+  foreach ($d in (FE 'D:\Codex\temp' -DirOnly)) {
     if ($d.Name -match '^clock-countdown-(real-install-check|installer-test|install-package)-' -and $d.LastWriteTime -lt $now.AddDays(-3)) { Add-T $targets $d.FullName (1 * $MB) @() }
   }
 }
 if (TP 'D:\Codex\tmp') {
-  foreach ($d in (Find-Entries 'D:\Codex\tmp' -DirOnly)) {
+  foreach ($d in (FE 'D:\Codex\tmp' -DirOnly)) {
     if ($d.Name -like 'proc-macro-srv*' -and $d.LastWriteTime -lt $now.AddDays(-3)) { Add-T $targets $d.FullName (1 * $MB) @('rust-analyzer') }
   }
 }

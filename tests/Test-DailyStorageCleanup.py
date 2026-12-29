@@ -298,6 +298,13 @@ class StorageHygieneTests(unittest.TestCase):
             self.assertNotIn("@('-Mode'", txt)
         self.assertNotIn("@('-Mode'", mod.HOME_RECYCLE_SESSION_PWSH)
 
+    def test_office_scripts_target_migrated_real_paths_avoiding_junction_refusal(self):
+        for p in (OFFICE_AUDIT_PS1, OFFICE_CLEANUP_PS1):
+            txt = p.read_text(encoding="utf-8")
+            self.assertIn(r"E:\xwechat_files", txt, f"{p.name} must scan migrated E:\\xwechat_files")
+            self.assertIn(r"D:\AppData-Moved\Local\JianyingPro", txt, f"{p.name} must resolve JianyingPro real D: target to avoid Invoke-ManagedRecycle reparse-point-on-path refusal")
+            self.assertIn(r"D:\UserData\.cache\nuget", txt, f"{p.name} must include migrated D:\\UserData\\.cache\\nuget")
+
     def test_powershell_prune_protects_hook_pinned_versions(self):
         now = 1_800_000_000.0
         with tempfile.TemporaryDirectory() as td:
