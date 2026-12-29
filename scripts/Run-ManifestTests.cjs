@@ -23,6 +23,7 @@ const HEAVY_TEST_PRIORITY = Object.freeze([
   'modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemOverlay.py',
   'modules/skill-supply-chain/tests/Test-SystemProvenanceRepairPrepare.py',
   'tests/Test-PackageMetadataGate.py',
+  'tests/Test-WarnRedMainCi.cjs',
   'tests/Test-DailyStorageCleanup.py',
   'modules/skill-supply-chain/tests/Test-SkillsRepoPreCommit.py',
   'tests/Test-DailyUpdateRuntime.py',

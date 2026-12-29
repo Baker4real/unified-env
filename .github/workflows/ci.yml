@@ -361,11 +361,11 @@ jobs:
             jobs: 1
           - name: Python and Node fixtures (heavy git)
             checkout_mode: sparse
-            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-GitWorktreeInventory)\.py)$'
+            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-GitWorktreeInventory|Test-ElevatedUpdateContract|Test-PackageMetadataGate)\.py|tests/Test-WarnRedMainCi\.cjs)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
             checkout_mode: full
-            skip: '^(tests/(Test-SkillCandidateStaging|Test-CodexStatePolicy|Test-GitWorktreeInventory)\.py|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
+            skip: '^(tests/(Test-SkillCandidateStaging|Test-CodexStatePolicy|Test-GitWorktreeInventory|Test-ElevatedUpdateContract|Test-PackageMetadataGate)\.py|tests/Test-WarnRedMainCi\.cjs|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
             jobs: 4
     steps:
       - name: Prepare canonical project path and Node 24

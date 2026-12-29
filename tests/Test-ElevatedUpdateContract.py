@@ -125,6 +125,7 @@ class ElevatedTests(unittest.TestCase):
         super().tearDownClass()
 
     def setUp(self):
+        pathlib.Path('D:/agents/run-evidence').mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir='D:/agents/run-evidence', prefix='elevation-contract-')
         self.addCleanup(self.temp.cleanup)
         self.run = pathlib.Path(self.temp.name) / '20261116-120000'
