@@ -100,4 +100,34 @@ Assert-True ($conflictObj.healthA -eq 'codex-hook-health-test' -and $conflictObj
 Assert-True ($conflictObj.repair -eq 'codex-state-path-repair-test') 'codex-state-path-repair-test group must serialize parameterized repair cases'
 Assert-True ($null -eq $conflictObj.isolated) 'unrelated tests must not carry a conflict group'
 
+# Verify heaviest-first ordering: Retry leads ControlPlane slices, and HostDiagnostics/CrashSafety/SafeTreeDelete lead light suites.
+$orderProbe = & node -e "const r = require(process.argv[1]); const cp = r.orderParallelCommands(r.buildCommands('host-safety', 'fixture', '^Test-CodexSafeTreeDeleteControlPlane\\.ps1')); const mix = r.orderParallelCommands([{ scriptPath: 'tests/Test-CodexSafeTreeDeleteCheck.ps1', label: 'check' }, { scriptPath: 'tests/Test-CodexSafeTreeDeleteControlPlane.ps1', label: 'cp' }, { scriptPath: 'tests/Test-CodexSafeTreeDeleteCrashSafety.ps1', label: 'crash' }, { scriptPath: 'tests/Test-HostDiagnostics.ps1', label: 'diag' }]); console.log(JSON.stringify({ cpFirst: cp[0].label, mix: mix.map((c) => c.label) }));" $runnerPath 2>&1
+Assert-True ($LASTEXITCODE -eq 0) "orderParallelCommands probe failed: $($orderProbe -join ' ')"
+$orderObj = ($orderProbe -join "`n") | ConvertFrom-Json
+Assert-True ($orderObj.cpFirst -eq 'Test-CodexSafeTreeDeleteControlPlane.ps1 -Slice Retry') "ControlPlane Retry slice must dispatch first, got $($orderObj.cpFirst)"
+Assert-True (($orderObj.mix -join ',') -eq 'diag,crash,cp,check') "Expected heaviest-first order diag,crash,cp,check, got $($orderObj.mix -join ',')"
+
+# Verify runParallel clamps CODEX_TEST_RUNNER_PARALLEL_JOBS to min(maxJobs, commands.length) so 2-suite shards report 2 instead of 4.
+$clampProbeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("runner-clamp-probe-" + [guid]::NewGuid().ToString('N'))
+[void][System.IO.Directory]::CreateDirectory($clampProbeDir)
+try {
+    $probeA = Join-Path $clampProbeDir 'probe-a.ps1'
+    $probeB = Join-Path $clampProbeDir 'probe-b.ps1'
+    $outA = Join-Path $clampProbeDir 'out-a.txt'
+    $outB = Join-Path $clampProbeDir 'out-b.txt'
+    [System.IO.File]::WriteAllText($probeA, "[IO.File]::WriteAllText('$($outA.Replace("'", "''"))', [string]`$env:CODEX_TEST_RUNNER_PARALLEL_JOBS)`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($probeB, "[IO.File]::WriteAllText('$($outB.Replace("'", "''"))', [string]`$env:CODEX_TEST_RUNNER_PARALLEL_JOBS)`n", [System.Text.UTF8Encoding]::new($false))
+    $pwshExe = Join-Path $PSHOME 'pwsh.exe'
+    $clampOut = & node -e "const r = require(process.argv[1]); const pwsh = process.argv[2]; const cmds = [process.argv[3], process.argv[4]].map((p, i) => ({ label: 'probe-' + i, scriptPath: p, arguments: ['-NoProfile', '-NonInteractive', '-File', p] })); r.runParallel(cmds, pwsh, 4).then(() => process.exit(0)).catch((e) => { console.error(e.message); process.exit(1); });" $runnerPath $pwshExe $probeA $probeB 2>&1
+    Assert-True ($LASTEXITCODE -eq 0) "runParallel effectiveJobs probe failed: $($clampOut -join ' ')"
+    $seenA = [System.IO.File]::ReadAllText($outA).Trim()
+    $seenB = [System.IO.File]::ReadAllText($outB).Trim()
+    Assert-True ($seenA -eq '2' -and $seenB -eq '2') "2-suite batch under --jobs 4 must inject CODEX_TEST_RUNNER_PARALLEL_JOBS=2, got A='$seenA' B='$seenB'"
+}
+finally {
+    if (Test-Path -LiteralPath $clampProbeDir) {
+        Remove-Item -LiteralPath $clampProbeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 'ok=True'

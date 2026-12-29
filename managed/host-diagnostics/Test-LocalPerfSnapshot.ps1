@@ -204,6 +204,20 @@ try {
             Assert ($null -ne @($json.gpu.topVramProcesses)[0].PSObject.Properties['committedMB']) 'gpu-committed-mb-missing'
         }
         Assert (@($json.storage.disks).Count -ge 1) 'live-disks-missing'
+        # Verify raw JSON preserves letters as a JSON array even on 0- or 1-partition disks (guards bare-if unwrap).
+        $rawDoc = [System.Text.Json.JsonDocument]::Parse($res.stdout)
+        try {
+            $disksEl = $rawDoc.RootElement.GetProperty('storage').GetProperty('disks')
+            Assert ($disksEl.ValueKind -eq [System.Text.Json.JsonValueKind]::Array -and $disksEl.GetArrayLength() -ge 1) 'raw-disks-not-json-array'
+            foreach ($diskEl in $disksEl.EnumerateArray()) {
+                $lettersEl = $diskEl.GetProperty('letters')
+                Assert ($lettersEl.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) (
+                    'letters-must-be-json-array-got-' + $lettersEl.ValueKind
+                )
+            }
+        } finally {
+            $rawDoc.Dispose()
+        }
         Assert ($json.recentEvents.status -eq 'ok') 'live-events-failed'
     }
 } finally {

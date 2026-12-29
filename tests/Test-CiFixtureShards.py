@@ -18,6 +18,11 @@ MANIFEST_JOB = 'python-node-fixtures'
 DOCS_SKIPPABLE_JOB = 'safe-delete-fixtures'
 # A suite reads docs/ when it names a path under it: 'docs/...', "docs\...", or Join-Path $root 'docs'.
 DOCS_READ = re.compile(r"""['"/\\]docs[/\\]|['"]docs['"]""")
+# Tracked report snapshots excluded by checkout_mode='sparse' (which strips /reports/).
+TRACKED_REPORT_READ = re.compile(
+    r"""reports[/\\](?:safe-tree-delete-(?:issue\d+|parallelism-benchmark)|env-inventory|backup-retention-dry-run)""",
+    re.IGNORECASE,
+)
 
 
 def list_suites(module, profile, only=None, skip=None):
@@ -71,7 +76,7 @@ def extract_safe_delete_matrices(jobs):
 
 
 def expand_fixture_entries(entries):
-    """Expand any merged fixture entry carrying extra_module into (module, profile, name, only, skip) specs."""
+    """Expand any merged fixture entry carrying extra_module into (module, profile, name, only, skip, checkout_mode) specs."""
     expanded = []
     for entry in entries:
         expanded.append({
@@ -80,6 +85,7 @@ def expand_fixture_entries(entries):
             'name': entry.get('name') or f"{entry['module']} fixtures",
             'only': entry.get('only') or None,
             'skip': entry.get('skip') or None,
+            'checkout_mode': entry.get('checkout_mode'),
         })
         if entry.get('extra_module'):
             expanded.append({
@@ -88,6 +94,7 @@ def expand_fixture_entries(entries):
                 'name': f"{entry.get('name') or entry['module']} [extra:{entry['extra_module']}]",
                 'only': None,
                 'skip': None,
+                'checkout_mode': entry.get('checkout_mode'),
             })
     return expanded
 
@@ -239,6 +246,41 @@ class FixtureShardTests(unittest.TestCase):
                     safe_delete_allowed,
                     f"Unsupported safe-delete checkout_mode in {mode_name}: {entry}",
                 )
+
+    def test_sparse_shards_read_no_tracked_reports(self):
+        # checkout_mode='sparse' excludes /reports/; any suite reading frozen tracked snapshots must use sparse-reports/full.
+        ps_sparse_violations = {}
+        non_sparse_positive_hits = 0
+        ps_groups = [('fixtures', expand_fixture_entries(self.fixtures_entries))] + [
+            (mode_name, entries) for mode_name, entries in self.safe_delete_matrices.items()
+        ]
+        for group_name, entries in ps_groups:
+            for entry in entries:
+                code, suites, error = list_suites(
+                    entry['module'], entry['profile'], entry.get('only') or None, entry.get('skip') or None
+                )
+                self.assertEqual(code, 0, f"{group_name}/{entry['name']}: {error}")
+                for suite in suites:
+                    text = suite_file(suite).read_text(encoding='utf-8', errors='replace')
+                    if TRACKED_REPORT_READ.search(text):
+                        if entry.get('checkout_mode') == 'sparse':
+                            ps_sparse_violations.setdefault(f"{group_name}/{entry['name']}", []).append(suite)
+                        else:
+                            non_sparse_positive_hits += 1
+        self.assertGreater(non_sparse_positive_hits, 0, 'TRACKED_REPORT_READ regex must match known report-reading suites')
+        self.assertEqual(ps_sparse_violations, {}, f'Sparse PowerShell shard reads tracked reports/: {ps_sparse_violations}')
+
+        manifest_sparse_violations = {}
+        for entry in self.jobs[MANIFEST_JOB]['strategy']['matrix']['include']:
+            if entry.get('checkout_mode') != 'sparse':
+                continue
+            code, suites, error = list_manifest_suites(entry.get('only'), entry.get('skip'))
+            self.assertEqual(code, 0, f"{entry['name']}: {error}")
+            for suite in suites:
+                text = (ROOT / suite).read_text(encoding='utf-8', errors='replace')
+                if TRACKED_REPORT_READ.search(text):
+                    manifest_sparse_violations.setdefault(entry['name'], []).append(suite)
+        self.assertEqual(manifest_sparse_violations, {}, f'Sparse manifest shard reads tracked reports/: {manifest_sparse_violations}')
 
     def test_total_jobs_within_github_free_concurrency_cap(self):
         # Routine commits stay at <= 14 total jobs (13 Windows) to avoid GitHub Free Windows VM burst queueing;

@@ -514,6 +514,7 @@ module.exports = {
   hasUtf8Bom,
   orderParallelCommands,
   parseArguments,
+  runParallel,
   snapshotReportsEntries,
 };
 
