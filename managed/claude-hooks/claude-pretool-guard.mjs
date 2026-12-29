@@ -491,10 +491,10 @@ const UNQUOTED_COMMA_LIST = /(?:^|\s)(--[a-z][\w-]*)\s+(?!['"$@({])([^\s'"`();|&
 // Rule 28. Unquoted single-dash arguments starting with a letter/underscore and containing a dot: PowerShell splits
 // `-foo.bar` into `-foo` and `.bar` (even after `--`). Double-dash flags, negative numbers, colon-bound parameters
 // (`-Path:a.txt`), quoted strings, here-strings, comments and tokens after `--%` are unaffected.
-const UNQUOTED_DOT_PARAMETER = /(?:[ \t]|\x01\r?\n[ \t]*)(-[A-Za-z_][^\s:,.'"`\x01;|&(){}<>$]*)(\.[^\s'"`\x01;|&(){}<>]*)/g
+const UNQUOTED_DOT_PARAMETER = /(?:[ \t]|\x01\r?\n[ \t]*)(-[A-Za-z_][^\s:,.'"`\x01;|&(){}<>]*)(\.[^\s'"`\x01;|&(){}<>]*)/g
 
 export function unquotedDotParameter(command) {
-  const code = powerShellCode(command).replace(/(?:^|[ \t])--%[^\r\n]*/gm, m => ' '.repeat(m.length))
+  const code = powerShellCode(command).replace(/(?:^|[ \t])--%(?=$|[ \t])[^\r\n]*/gm, m => ' '.repeat(m.length))
   for (const match of code.matchAll(UNQUOTED_DOT_PARAMETER)) {
     const prefix = match[1]
     const dotTail = match[2]
@@ -2123,6 +2123,8 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'foo -v1.0', true],
     ['PowerShell', 'foo -flag=1.2', true],
     ['PowerShell', 'foo -- -a.b', true],
+    ['PowerShell', 'foo --%bar -a.b', true],
+    ['PowerShell', 'foo -flag=$x.y', true],
     ['PowerShell', 'foo -Dfoo.bar="baz"', true],
     ['PowerShell', 'magpie provider models ai `\n  -deepseek-v4.1-flash-1214', true],
     ['PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'", false],
@@ -2133,6 +2135,7 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'foo -1a.b', false],
     ['PowerShell', 'foo -.5', false],
     ['PowerShell', 'Get-Item -Path:foo.bar', false],
+    ['PowerShell', 'foo -flag=$env:OS.txt', false],
     ['PowerShell', 'git diff -U0 .', false],
     ['PowerShell', 'python -m http.server', false],
     ['PowerShell', "foo -flag='1.2'", false],

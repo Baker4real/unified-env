@@ -30,7 +30,16 @@ const STDIN = IS_MAIN && !SELF_TEST ? readStdin() : ''
 // Codex runs outside Claude Desktop's MSIX package; ensure MSIX-only rules never fire here.
 delete process.env.CLAUDE_CODE_ENTRYPOINT
 
-const { evaluate } = await import('../claude-hooks/claude-pretool-guard.mjs')
+let evaluate = null
+try {
+  ;({ evaluate } = await import('../claude-hooks/claude-pretool-guard.mjs'))
+} catch (err) {
+  if (IS_MAIN && !SELF_TEST) {
+    // Fail open if the shared guard module cannot be loaded so Codex is never locked out.
+    process.exit(0)
+  }
+  throw err
+}
 
 function readStdin() {
   try {
