@@ -465,16 +465,31 @@ def _command_status(args: argparse.Namespace, ledger: Path, closure_script: Path
     plan = rf"{evidence}\plan.json"
     if len(missing_source) == len(roots):
         marker_sha256 = _sha256_file(system_root / ".codex-system-skills.marker")
-        six_skill_marker = (
-            marker_sha256 == REPAIR.REVIEWED_DAEMON_MARKER
-            or marker_sha256 in REPAIR.REVIEWED_STORE_SIX_SKILL_MARKERS
+        expected_marker = (
+            (
+                names == REPAIR.SIX_SKILL_ROSTER
+                and (
+                    marker_sha256 == REPAIR.REVIEWED_DAEMON_MARKER
+                    or marker_sha256 in REPAIR.REVIEWED_STORE_SIX_SKILL_MARKERS
+                )
+            )
+            or (
+                names == REPAIR.SEVEN_SKILL_ROSTER
+                and marker_sha256 in REPAIR.REVIEWED_STORE_SEVEN_SKILL_MARKERS
+            )
+            or (
+                names == REPAIR.EXPECTED_SKILLS
+                and marker_sha256 != REPAIR.REVIEWED_DAEMON_MARKER
+                and marker_sha256 not in REPAIR.REVIEWED_STORE_SIX_SKILL_MARKERS
+                and marker_sha256 not in REPAIR.REVIEWED_STORE_SEVEN_SKILL_MARKERS
+            )
         )
-        if (names == REPAIR.CURRENT_SYSTEM_SKILLS) != six_skill_marker:
+        if not expected_marker:
             return {"state": "needs-review", "reasons": ["system marker 与已审查的技能清单不匹配"], "next": []}
         chinese_dominant = _load_chinese_dominant(closure_script)
         display = {name: _display_language(_live_display(root), chinese_dominant) for name, root in roots.items()}
         if all(language == "official" for language in display.values()):
-            if names == REPAIR.CURRENT_SYSTEM_SKILLS:
+            if names in REPAIR.EXPANDED_SYSTEM_ROSTERS:
                 try:
                     REPAIR.reviewed_payload_release(
                         marker_sha256,

@@ -182,6 +182,21 @@ class PrepareSystemProvenanceRepairTests(SystemRepairTestCase):
         translated = source.replace("Build a custom statusline for the Codex CLI.", "为 Codex CLI 创建自定义状态栏。")
         return "create-statusline", translated.encode("utf-8")
 
+    def add_match_settings(self, state: dict[str, object]) -> tuple[str, bytes]:
+        root = Path(state["system_root"]) / "match-settings-to-the-task"
+        (root / "agents").mkdir(parents=True)
+        (root / "agents" / "openai.yaml").write_bytes(b"policy:\n  allow_implicit_invocation: false\n")
+        source = (
+            "---\nname: match-settings-to-the-task\n"
+            "description: Choose model and reasoning effort for the current task.\n---\n\n# Match Settings\n"
+        )
+        (root / "SKILL.md").write_bytes(source.encode("utf-8"))
+        translated = source.replace(
+            "Choose model and reasoning effort for the current task.",
+            "根据当前任务匹配模型与推理强度。",
+        )
+        return "match-settings-to-the-task", translated.encode("utf-8")
+
     def test_bootstrap_repairs_statusline_and_migrates_old_ledger(self) -> None:
         state = self.prepare_system_display_bootstrap()
         self.give_skill_creator_the_official_validator(state)
@@ -315,6 +330,55 @@ class PrepareSystemProvenanceRepairTests(SystemRepairTestCase):
 
         # Mutated tree hash against the reviewed Store marker must fail closed.
         mutated = {**trees, name: "0" * 64}
+        with self.assertRaises(REPAIR.SystemProvenanceRepairError):
+            REPAIR.reviewed_payload_release(marker_sha, mutated)
+
+    def test_bootstrap_binds_reviewed_store_seven_skill_refresh_without_payload_release(self) -> None:
+        state = self.prepare_system_display_bootstrap()
+        self.give_skill_creator_the_official_validator(state)
+        translated = self.restore_official_display(state)
+        statusline, statusline_zh = self.add_statusline(state)
+        matcher, matcher_zh = self.add_match_settings(state)
+        translated[statusline] = {"SKILL.md": statusline_zh}
+        translated[matcher] = {"SKILL.md": matcher_zh}
+        root = Path(state["system_root"])
+        marker_sha = BASE.sha256_file(Path(state["marker"]))
+        all_names = tuple(sorted((statusline, matcher, *state["names"])))
+        trees = {n: REPAIR.system_skill_integrity(root / n)["tree_sha256"] for n in all_names}
+        self.enterContext(
+            mock.patch.object(PREPARE.REPAIR, "REVIEWED_STORE_SEVEN_SKILL_MARKERS", {marker_sha: trees})
+        )
+        code, status = self.run_status(state)
+        self.assertEqual((code, status["state"]), (1, "needs-bootstrap"), status)
+
+        evidence = self.temp / "store-seven-skills"
+        code, _, stderr = self.run_prepare(state, "preserve-official", "--evidence", str(evidence))
+        self.assertEqual(code, 0, stderr)
+        self.write_display(state, translated)
+        plan_path = self.temp / "store-seven-plan.json"
+        code, _, stderr = self.run_prepare(
+            state, "plan", "--evidence", str(evidence), "--out", str(plan_path), "--stability-interval", "0"
+        )
+        self.assertEqual(code, 0, stderr)
+        plan_doc = json.loads(plan_path.read_text(encoding="utf-8"))
+        self.assertNotIn("payload_release", plan_doc)
+
+        args = self.system_provenance_repair_args({**state, "plan": plan_path})
+        code, _, stderr = self.run_wrapper([*args, "--dry-run"])
+        self.assertEqual(code, 0, stderr)
+        code, _, stderr = self.run_wrapper(args)
+        self.assertEqual(code, 0, stderr)
+        group = json.loads(self.ledger.read_text(encoding="utf-8"))["sources"][0]
+        self.assertEqual(group["skills"], [f".system/{n}" for n in all_names])
+        self.assertNotIn("payload_release", group["system_provenance"])
+        for manual_skill in (statusline, matcher, "review-agent"):
+            self.assertIn(b"disable-model-invocation: true", (root / manual_skill / "SKILL.md").read_bytes())
+        self.assertEqual(self.run_status(state)[1]["state"], "needs-skill-creator-overlay")
+        self.bind_skill_creator_overlay(state, evidence / "creator")
+        self.assertEqual(self.run_status(state)[1]["state"], "healthy")
+
+        # Mutated tree hash or mismatched marker against the reviewed Store seven-skill marker must fail closed.
+        mutated = {**trees, matcher: "0" * 64}
         with self.assertRaises(REPAIR.SystemProvenanceRepairError):
             REPAIR.reviewed_payload_release(marker_sha, mutated)
 

@@ -40,8 +40,11 @@ EXPECTED_SKILLS = (
     "skill-creator",
     "skill-installer",
 )
-CURRENT_SYSTEM_SKILLS = ("create-statusline", *EXPECTED_SKILLS)
-SUPPORTED_SYSTEM_ROSTERS = (EXPECTED_SKILLS, CURRENT_SYSTEM_SKILLS)
+SIX_SKILL_ROSTER = ("create-statusline", *EXPECTED_SKILLS)
+SEVEN_SKILL_ROSTER = tuple(sorted(("match-settings-to-the-task", *SIX_SKILL_ROSTER)))
+CURRENT_SYSTEM_SKILLS = SEVEN_SKILL_ROSTER
+EXPANDED_SYSTEM_ROSTERS = (SIX_SKILL_ROSTER, SEVEN_SKILL_ROSTER)
+SUPPORTED_SYSTEM_ROSTERS = (EXPECTED_SKILLS, SIX_SKILL_ROSTER, SEVEN_SKILL_ROSTER)
 # The signed CLI daemon, rather than the Store shell, shipped this six-skill payload.
 REVIEWED_DAEMON_RELEASE = {
     "repository": "https://github.com/openai/codex",
@@ -66,6 +69,20 @@ REVIEWED_STORE_SIX_SKILL_MARKERS = {
     "a7b56cfa7e7b0aa2fbc8192b92bb0c63a3d66f33b696cc8d526b5b030aa392e4": {
         **REVIEWED_DAEMON_TREES,
         "create-statusline": "c82c6b5c82e7792275cbfcd40fd4841b3109acf26ea07249868edfcb09f1437f",
+    },
+}
+# Store package OpenAI.Codex_26.1218.6710.0 (embedded codex-cli 0.180.0-alpha.5.1) ships all seven skills directly
+# (adding match-settings-to-the-task); bind to signed Store package_identity (payload_release=None) only when
+# marker and all seven official trees match.
+REVIEWED_STORE_SEVEN_SKILL_MARKERS = {
+    "913a04c208a77ccf50714b743901e7530262a6efbc2c7911d69db3aff762c9ed": {
+        "create-statusline": "f23fb18130bb437a68177771468ae8647b6b3a138938584790cb136848089c00",
+        "imagegen": "17d58be8261a5a23c22bf563de7efb9464a72b6ff5d64f0f2cff13c2f5e5bfce",
+        "match-settings-to-the-task": "c49df5d89b1c2e506bb696c696eed6d41e64b3fcfab9f9e4c4e320701c9c281e",
+        "openai-docs": "3cdb080b66f7712c5d9ff7cadf35be17528dcc5b61bfd742fbe5bf57b5e80af8",
+        "review-agent": "f6e6679c5999ccc4bea5df0d04d604aaf12aba0a8fb2e41a590a17b81e733103",
+        "skill-creator": "ee534afbb6019758bb86f75459a324d3ac61762ecafb95090e0631cc8bd83286",
+        "skill-installer": "4b4b62b4253df3e23b1a7eb16797c1c8888e2ffc2b8f0dc2b1cdd07bdcdfc686",
     },
 }
 PLAN_FIELDS = {
@@ -137,7 +154,7 @@ INVOCATION_PARITY_OVERLAYS = {
         "allow_implicit_invocation": False,
         "parity_file": "agents/openai.yaml",
     }
-    for name in ("create-statusline", "review-agent")
+    for name in ("create-statusline", "match-settings-to-the-task", "review-agent")
 }
 SUBPROCESS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 SKILL_CREATOR_OVERLAY_KIND = "skill-creator-quick-validate-compatibility"
@@ -639,10 +656,19 @@ def system_closure_targets(names: tuple[str, ...] = EXPECTED_SKILLS) -> list[str
 
 
 def reviewed_payload_release(marker_sha256: str, official_trees: dict[str, str]) -> dict[str, Any] | None:
-    if tuple(sorted(official_trees)) == EXPECTED_SKILLS and marker_sha256 != REVIEWED_DAEMON_MARKER and marker_sha256 not in REVIEWED_STORE_SIX_SKILL_MARKERS:
+    if (
+        tuple(sorted(official_trees)) == EXPECTED_SKILLS
+        and marker_sha256 != REVIEWED_DAEMON_MARKER
+        and marker_sha256 not in REVIEWED_STORE_SIX_SKILL_MARKERS
+        and marker_sha256 not in REVIEWED_STORE_SEVEN_SKILL_MARKERS
+    ):
         return None
     if marker_sha256 in REVIEWED_STORE_SIX_SKILL_MARKERS:
         if official_trees != REVIEWED_STORE_SIX_SKILL_MARKERS[marker_sha256]:
+            raise SystemProvenanceRepairError("system skill inventory does not match the reviewed Codex Store release")
+        return None
+    if marker_sha256 in REVIEWED_STORE_SEVEN_SKILL_MARKERS:
+        if official_trees != REVIEWED_STORE_SEVEN_SKILL_MARKERS[marker_sha256]:
             raise SystemProvenanceRepairError("system skill inventory does not match the reviewed Codex Store release")
         return None
     if marker_sha256 != REVIEWED_DAEMON_MARKER or official_trees != REVIEWED_DAEMON_TREES:
@@ -1193,8 +1219,10 @@ def _validate_ledger(
     index, entry = matches[0]
     expected_skills = system_closure_targets(names)
     allowed = [tuple(expected_skills)]
-    if bootstrap and names == CURRENT_SYSTEM_SKILLS:
-        allowed.append(tuple(system_closure_targets(EXPECTED_SKILLS)))
+    if bootstrap and names in EXPANDED_SYSTEM_ROSTERS:
+        for prior in SUPPORTED_SYSTEM_ROSTERS:
+            if len(prior) < len(names):
+                allowed.append(tuple(system_closure_targets(prior)))
     skills = entry.get("skills")
     if (
         entry.get("type") != "codex-bundled-system"
@@ -1603,8 +1631,8 @@ def execute(args: Any) -> dict[str, Any]:
         )
         if actual_before != expected_before:
             raise SystemProvenanceRepairError(f"{name} SOURCE.md baseline 与 plan 不一致")
-        if not display_only and names == CURRENT_SYSTEM_SKILLS and actual_before is not None:
-            raise SystemProvenanceRepairError(f"{name} has existing provenance; the six-skill bootstrap requires an official refresh")
+        if not display_only and names in EXPANDED_SYSTEM_ROSTERS and actual_before is not None:
+            raise SystemProvenanceRepairError(f"{name} has existing provenance; the expanded-skill bootstrap requires an official refresh")
         if name in INVOCATION_PARITY_OVERLAYS:
             skill_path = _require_file(root / "SKILL.md", label=f"{name} SKILL.md")
             baseline = skill_path.read_bytes()
