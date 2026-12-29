@@ -297,7 +297,14 @@ if ($Slice -ceq 'All') {
     # S1-S12 各切片使用独立 fixtureRoot/stateRoot/MutexName，并行执行缩短墙钟而不缩短任何等待窗口。
     $sliceOrder = @('S1-S4', 'S5-S9', 'S10', 'S11a-S12', 'S11b')
     $dispatchOrder = @('S5-S9', 'S1-S4', 'S10', 'S11b', 'S11a-S12')
-    $maxParallel = 4
+    $outerJobs = 1
+    [void][int]::TryParse([string]$env:CODEX_TEST_RUNNER_PARALLEL_JOBS, [ref]$outerJobs)
+    $cpuCount = [Environment]::ProcessorCount
+    $maxParallel = if ($outerJobs -gt 1 -and $cpuCount -le 4) {
+        [Math]::Max(1, [int][Math]::Floor($cpuCount / $outerJobs))
+    } else {
+        4
+    }
     $sliceOutputs = @{}
     $active = [Collections.Generic.List[object]]::new()
     $nextIndex = 0

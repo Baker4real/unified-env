@@ -30,6 +30,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       skip_scale_baseline: ${{ steps.classify.outputs.skip_scale_baseline }}
+      safe_delete_matrix: ${{ steps.classify.outputs.safe_delete_matrix }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -67,13 +68,115 @@ jobs:
           sed -n '1,50p' <<<"$files"
 
           bom_range="${range:-HEAD~1..HEAD}"
-          python3 - "$bom_range" <<'PY'
+          python3 - "$bom_range" "$skip_scale_baseline" "$GITHUB_OUTPUT" <<'PY'
+          import json
           import pathlib
           import re
           import subprocess
           import sys
 
+          # Ordered heaviest-first so the largest shards grab open Windows runner slots immediately after changes completes.
+          ROUTINE_SAFE_DELETE_MATRIX = [
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (rest M-Q)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (ControlPlane & rest A-C)',
+                  'checkout_mode': 'sparse',
+                  'only': r'^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (HashReuse, Purge & Deployment)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete(Deployment|HashReuse|PurgeBatch|PurgeHashReuse)\.ps1$',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Phase1, Phase3, Status & D-L)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete([D-L]\w*|Phase1Integration|Phase3Integration|Restore|Status\w*)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$',
+              },
+          ]
+
+          FULL_SCALE_SAFE_DELETE_MATRIX = [
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Phase3)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDeletePhase3Integration\.ps1$',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Phase1)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDeletePhase1Integration\.ps1$',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (HashReuse & Purge)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete(HashReuse|PurgeBatch|PurgeHashReuse)\.ps1$',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (rest M-Q)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (ControlPlane & rest A-C)',
+                  'checkout_mode': 'sparse',
+                  'only': r'^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Deployment)',
+                  'checkout_mode': 'sparse',
+                  'only': r'^Test-CodexSafeTreeDeleteDeployment\.ps1$',
+                  'skip': '',
+              },
+              {
+                  'module': 'host-safety',
+                  'profile': 'fixture',
+                  'name': 'host-safety fixtures (Status & rest D-L)',
+                  'checkout_mode': 'sparse-reports',
+                  'only': r'^Test-CodexSafeTreeDelete([D-L]\w*|Restore|Status\w*)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$',
+              },
+          ]
+
           diff_range = sys.argv[1]
+          skip_scale = sys.argv[2] == 'true'
+          output_path = pathlib.Path(sys.argv[3])
+          selected_matrix = ROUTINE_SAFE_DELETE_MATRIX if skip_scale else FULL_SCALE_SAFE_DELETE_MATRIX
+          with output_path.open('a', encoding='utf-8') as out:
+              out.write('safe_delete_matrix=' + json.dumps({'include': selected_matrix}, separators=(',', ':')) + '\n')
+
           proc = subprocess.run(
               ['git', '-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=ACMR', diff_range, '--'],
               capture_output=True,
@@ -90,7 +193,7 @@ jobs:
           if bad:
               print('UTF-8 BOM rejected in changed file(s): ' + ', '.join(bad), file=sys.stderr)
               sys.exit(1)
-          print(f'BOM check passed on {len(changed)} changed text file(s) ({diff_range})')
+          print(f'BOM check passed on {len(changed)} changed text file(s) ({diff_range}); safe_delete_matrix={len(selected_matrix)} shards')
           PY
 
   fixtures:
@@ -102,22 +205,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # shared (10 quick suites) and skill-supply-chain (1 suite) both require Python 3.15 + PyYAML;
+          # sharing one Windows runner cuts duplicate VM provisioning and keeps Wave 1 at 8 Windows jobs.
           - module: shared
             profile: fixture
+            extra_module: skill-supply-chain
+            extra_profile: fixture
+            name: shared & skill-supply-chain fixtures
             checkout_mode: sparse-ps1
           - module: dev-environment
             profile: ci
-            checkout_mode: sparse-reports
-          - module: skill-supply-chain
-            profile: fixture
-            checkout_mode: sparse
-          # The host-safety fixture suites split by name into shards across two jobs. Dedicated heavy shards and
-          # rest A-C / D-Q / Status & Restore live in safe-delete-fixtures below (skipped on docs-only changes).
+            checkout_mode: sparse-env-reports
+          # The host-safety fixture suites split by name into shards across two jobs. Dynamic routine/full-scale
+          # shards live in safe-delete-fixtures below (skipped on docs-only changes).
           # rest stays here (runs on every change) because Test-CodexSafeTreeDeleteRetiredEvidenceRoot.ps1 reads docs/specs.
           - module: host-safety
             profile: fixture
             name: host-safety fixtures (rest)
-            checkout_mode: sparse-reports
+            checkout_mode: sparse-safe-delete-reports
             skip: '^Test-CodexSafeTreeDelete(([A-Q]\w*)?|(Restore|Status\w*))\.ps1(\s|$)'
           # Host diagnostics split the heavy bundle entry from remote/contract suites so both finish quickly.
           - module: host-safety
@@ -165,9 +270,10 @@ jobs:
             $patterns = @('/*', '!/reports/')
             if ($env:CHECKOUT_MODE -eq 'sparse-ps1') {
               $patterns += @('reports/**/*.ps1', 'reports/**/*.psm1')
-            } elseif ($env:CHECKOUT_MODE -eq 'sparse-reports') {
+            } elseif ($env:CHECKOUT_MODE -eq 'sparse-env-reports') {
+              $patterns += @('/reports/env-inventory/')
+            } elseif ($env:CHECKOUT_MODE -eq 'sparse-safe-delete-reports') {
               $patterns += @(
-                '/reports/env-inventory/',
                 '/reports/safe-tree-delete-issue21-20260816/',
                 '/reports/safe-tree-delete-issue32-20260819/',
                 '/reports/safe-tree-delete-issue33-20260817/',
@@ -225,22 +331,14 @@ jobs:
       - name: Set up Python 3.15
         id: setup-python
         uses: actions/setup-python@v6
-        if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared' || matrix.profile == 'diagnostics'
+        if: matrix.module == 'shared' || matrix.profile == 'diagnostics'
         with:
           python-version: '3.15'
-
-      - name: Cache PyYAML site-packages
-        id: pyyaml-cache
-        uses: actions/cache@v6
-        if: matrix.module == 'shared'
-        with:
-          path: D:\Codex\temp\pyyaml-site
-          key: ${{ runner.os }}-pyyaml-6.0.3-py${{ steps.setup-python.outputs.python-version }}-v1
 
       - name: Cache slim managed Python 3.15 runtime
         id: managed-python-cache
         uses: actions/cache@v6
-        if: matrix.module == 'skill-supply-chain'
+        if: matrix.module == 'shared'
         with:
           path: D:\Dev\runtimes\python\3.15
           key: ${{ runner.os }}-managed-python-${{ steps.setup-python.outputs.python-version }}-pyyaml-6.0.3-slim-v1
@@ -262,27 +360,12 @@ jobs:
           [void](Invoke-CodexHostSafetyNativeLoad -RequestedVariant 'default')
 
       - name: Prepare managed Python runtime
-        if: matrix.module == 'skill-supply-chain' || matrix.module == 'shared'
+        if: matrix.module == 'shared'
         shell: pwsh
         env:
-          PYYAML_CACHE_HIT: ${{ steps.pyyaml-cache.outputs.cache-hit }}
           MANAGED_PYTHON_CACHE_HIT: ${{ steps.managed-python-cache.outputs.cache-hit }}
         run: |
           $sourcePython = Join-Path $env:pythonLocation 'python.exe'
-          if ('${{ matrix.module }}' -eq 'shared') {
-            $pyyamlCacheDir = 'D:\Codex\temp\pyyaml-site'
-            if ($env:PYYAML_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath (Join-Path $pyyamlCacheDir 'yaml'))) {
-              New-Item -ItemType Directory -Path $pyyamlCacheDir -Force | Out-Null
-              & $sourcePython -I -m pip install --disable-pip-version-check --no-input --no-deps --target $pyyamlCacheDir 'PyYAML==6.0.3'
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            $sitePackages = Join-Path $env:pythonLocation 'Lib\site-packages'
-            Copy-Item -Path (Join-Path $pyyamlCacheDir '*') -Destination $sitePackages -Recurse -Force
-            & $sourcePython -I -c 'import yaml; assert callable(yaml.safe_load)'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            exit 0
-          }
-
           $managedPythonRoot = 'D:\Dev\runtimes\python\3.15'
           $managedPython = Join-Path $managedPythonRoot 'python.exe'
           if ($env:MANAGED_PYTHON_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $managedPython -PathType Leaf)) {
@@ -299,6 +382,8 @@ jobs:
               ([IO.File]::GetAttributes($managedPython) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Managed Python runtime must be a real directory without reparse points: $managedPythonRoot"
           }
+          # Prepend the slim managed Python (with PyYAML preinstalled) to PATH so both shared (.githooks/pre-commit) and skill-supply-chain reuse it.
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $managedPythonRoot
           & $managedPython -I -c 'import yaml; assert callable(yaml.safe_load)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -307,8 +392,13 @@ jobs:
         env:
           FIXTURE_ONLY: ${{ matrix.only }}
           FIXTURE_SKIP: ${{ matrix.skip }}
+          EXTRA_FIXTURE_MODULE: ${{ matrix.extra_module }}
+          EXTRA_FIXTURE_PROFILE: ${{ matrix.extra_profile }}
         run: |
           Set-Location -LiteralPath $env:CI_PROJECT_ROOT
+          if ('${{ matrix.module }}' -eq 'shared') {
+            $env:PATH = "D:\Dev\runtimes\python\3.15;$env:PATH"
+          }
           $selection = @()
           if ($env:FIXTURE_ONLY) { $selection += '--only', $env:FIXTURE_ONLY }
           if ($env:FIXTURE_SKIP) { $selection += '--skip', $env:FIXTURE_SKIP }
@@ -334,6 +424,13 @@ jobs:
           }
           node .\scripts\Run-PowerShellTests.cjs --jobs 4 --module '${{ matrix.module }}' --profile '${{ matrix.profile }}' @selection
           $testExit = $LASTEXITCODE
+          $extraExit = 0
+          if ($env:EXTRA_FIXTURE_MODULE) {
+            # Run extra_module sequentially after the primary batch so Run-PowerShellTests.cjs reports/ leak snapshots never race.
+            $extraProfile = if ($env:EXTRA_FIXTURE_PROFILE) { $env:EXTRA_FIXTURE_PROFILE } else { 'fixture' }
+            node .\scripts\Run-PowerShellTests.cjs --jobs 4 --module $env:EXTRA_FIXTURE_MODULE --profile $extraProfile
+            $extraExit = $LASTEXITCODE
+          }
           $diagPyExit = 0
           if ($null -ne $diagPyProc) {
             $diagPyProc.WaitForExit()
@@ -345,6 +442,7 @@ jobs:
             $diagPyProc.Dispose()
           }
           if ($testExit -ne 0) { exit $testExit }
+          if ($extraExit -ne 0) { exit $extraExit }
           if ($diagPyExit -ne 0) { exit $diagPyExit }
 
   python-node-fixtures:
@@ -361,11 +459,11 @@ jobs:
             jobs: 1
           - name: Python and Node fixtures (heavy git)
             checkout_mode: sparse
-            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-GitWorktreeInventory|Test-ElevatedUpdateContract|Test-PackageMetadataGate)\.py|tests/Test-WarnRedMainCi\.cjs)$'
+            only: '^(modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py|tests/(Test-CodexStatePolicy|Test-ElevatedUpdateContract)\.py|tests/Test-WarnRedMainCi\.cjs)$'
             jobs: 2
           - name: Python and Node fixtures (rest)
             checkout_mode: full
-            skip: '^(tests/(Test-SkillCandidateStaging|Test-CodexStatePolicy|Test-GitWorktreeInventory|Test-ElevatedUpdateContract|Test-PackageMetadataGate)\.py|tests/Test-WarnRedMainCi\.cjs|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
+            skip: '^(tests/(Test-SkillCandidateStaging|Test-CodexStatePolicy|Test-ElevatedUpdateContract)\.py|tests/Test-WarnRedMainCi\.cjs|modules/skill-supply-chain/tests/(Test-CommitExactFiles|Test-ExactSnapshot|Test-SkillsRepoPreCommit)\.py)$'
             jobs: 4
     steps:
       - name: Prepare canonical project path and Node 24
@@ -502,8 +600,9 @@ jobs:
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) { exit $testExit }
 
-  # The heavy host-safety shards and rest A-C / D-L / M-Q / ControlPlane / Status & Restore. Their suites read no docs/
-  # file (tests/Test-CiFixtureShards.py checks), so a change to docs/**/*.md alone skips them.
+  # Dynamic safe-delete shards (4 consolidated shards on routine commits to stay inside GitHub Free's Windows runner
+  # pool without queueing, expanding to 7 shards when full 10k scale baselines run). Every suite in both matrices reads
+  # no docs/ file (tests/Test-CiFixtureShards.py checks both modes), so a change to docs/**/*.md alone skips this job.
   safe-delete-fixtures:
     name: ${{ matrix.name }}
     needs: changes
@@ -514,56 +613,7 @@ jobs:
       CODEX_SKIP_SCALE_BASELINE: ${{ needs.changes.outputs.skip_scale_baseline == 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (HashReuse & Purge)
-            checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDelete(HashReuse|PurgeBatch|PurgeHashReuse)\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (Phase1)
-            checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDeletePhase1Integration\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (Phase3)
-            checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDeletePhase3Integration\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (ControlPlane)
-            checkout_mode: sparse
-            only: '^Test-CodexSafeTreeDeleteControlPlane\.ps1(\s|$)'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (rest A-C)
-            checkout_mode: sparse
-            only: '^Test-CodexSafeTreeDelete([A-C]\w*)?\.ps1(\s|$)'
-            skip: '^Test-CodexSafeTreeDeleteControlPlane\.ps1(\s|$)'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (Deployment)
-            checkout_mode: sparse
-            only: '^Test-CodexSafeTreeDeleteDeployment\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (rest D-L)
-            checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDelete[D-L]\w*\.ps1$'
-            skip: '^Test-CodexSafeTreeDelete(Deployment|HashReuse)\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (rest M-Q)
-            checkout_mode: sparse-reports
-            only: '^Test-CodexSafeTreeDelete[M-Q]\w*\.ps1$'
-            skip: '^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$'
-          - module: host-safety
-            profile: fixture
-            name: host-safety fixtures (Status & Restore)
-            checkout_mode: sparse
-            only: '^Test-CodexSafeTreeDelete(Restore|Status\w*)\.ps1$'
+      matrix: ${{ fromJSON(needs.changes.outputs.safe_delete_matrix) }}
     steps:
       - name: Prepare canonical project path and Node 24
         id: prepare

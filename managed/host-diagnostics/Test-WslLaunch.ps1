@@ -45,86 +45,96 @@ function Complete-Entry($Handle, [int]$TimeoutMs) {
 }
 function Stop-OwnedProcess($Handle) {
     if ($null -ne $Handle -and $null -ne $Handle.Process) {
-        if (-not $Handle.Process.HasExited) { $Handle.Process.Kill($true); [void]$Handle.Process.WaitForExit(5000) }
-        $Handle.Process.Dispose()
+        try { if (-not $Handle.Process.HasExited) { $Handle.Process.Kill($true); [void]$Handle.Process.WaitForExit(5000) } } catch {}
+        try { $Handle.Process.Dispose() } catch {}
     }
 }
 
-Check 'new-process-records-target-command-line-and-parent-identity' {
-    $monitor = $null
-    $target = $null
+$quietRoot = Join-Path $runRoot 'quiet'
+$quietProcessName = 'absent-' + [guid]::NewGuid().ToString('N') + '.exe'
+$quietOwnerToken = [guid]::NewGuid().ToString('N')
+$expectedQuietOwnerHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($quietOwnerToken))).ToLowerInvariant()
+$quietMonitor = $null
+$quietStartError = $null
+try {
+    # Launch the 5s quiet-window monitor concurrently so it overlaps the capture-process case (disjoint directories & process names).
     try {
-        $captureRoot = Join-Path $runRoot 'capture'
-        $monitor = Start-Entry @(
-            '-EvidenceDirectory',$captureRoot,
-            '-DurationSeconds','20',
-            '-PollMilliseconds','100',
-            '-StopAfterFirst',
-            '-ProcessNameForTest','ping.exe'
-        )
-        $eventLog = Join-Path $captureRoot 'events.jsonl'
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        $ready = $false
-        while ([DateTime]::UtcNow -lt $deadline) {
-            if (Test-Path -LiteralPath $eventLog -PathType Leaf) {
-                $ready = @((Get-Content -LiteralPath $eventLog -ErrorAction Stop) | Where-Object { $_ -match 'monitor-start' }).Count -gt 0
-                if ($ready) { break }
-            }
-            Start-Sleep -Milliseconds 100
-        }
-        Assert $ready 'wsl-launch-monitor-not-ready'
-
-        $targetStart = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32/ping.exe'))
-        $targetStart.UseShellExecute = $false; $targetStart.CreateNoWindow = $true
-        # Keep the fixture's JSON stdout independent of the native probe output.
-        $targetStart.RedirectStandardOutput = $true
-        $targetStart.RedirectStandardError = $true
-        foreach ($argument in @('-n','5','127.0.0.1')) { $targetStart.ArgumentList.Add($argument) }
-        $target = [Diagnostics.Process]::Start($targetStart)
-        $target.BeginOutputReadLine()
-        $target.BeginErrorReadLine()
-        $completed = Complete-Entry $monitor 15000
-        Assert ($completed.exitCode -eq 0 -and $completed.report.status -eq 'complete') 'wsl-launch-capture-failed'
-        Assert ($completed.report.processSeen -eq $true -and $completed.report.stopReason -eq 'first-process') 'wsl-launch-stop-contract'
-
-        $events = @([IO.File]::ReadAllLines($eventLog) | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
-        $matches = @($events | Where-Object { $_.kind -eq 'process-start' -and $_.process.processId -eq $target.Id })
-        Assert ($matches.Count -eq 1) 'started-process-not-captured'
-        $observation = $matches[0]
-        Assert ($observation.process.commandLine.Contains('127.0.0.1')) 'target-command-line-missing'
-        Assert ($null -ne $observation.process.creationDate -and $null -ne $observation.process.executablePath) 'target-identity-incomplete'
-        Assert ($observation.parent.processId -eq $PID -and $observation.parent.name -eq 'pwsh.exe') 'parent-identity-mismatch'
-        Assert ($null -eq $observation.parent.commandLine) 'parent-command-line-not-omitted'
-    }
-    finally {
-        if ($null -ne $target) {
-            if (-not $target.HasExited) { $target.Kill($true); [void]$target.WaitForExit(5000) }
-            $target.Dispose()
-        }
-        if ($null -ne $monitor) { Stop-OwnedProcess $monitor }
-    }
-}
-
-Check 'quiet-window-completes-without-inventing-a-process' {
-    $monitor = $null
-    try {
-        $captureRoot = Join-Path $runRoot 'quiet'
-        $processName = 'absent-' + [guid]::NewGuid().ToString('N') + '.exe'
-        $ownerToken = [guid]::NewGuid().ToString('N')
-        $expectedOwnerHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($ownerToken))).ToLowerInvariant()
-        $monitor = Start-Entry @(
-            '-EvidenceDirectory',$captureRoot,
+        $quietMonitor = Start-Entry @(
+            '-EvidenceDirectory',$quietRoot,
             '-DurationSeconds','5',
             '-PollMilliseconds','100',
-            '-ProcessNameForTest',$processName
-        ) $ownerToken
-        $completed = Complete-Entry $monitor 10000
+            '-ProcessNameForTest',$quietProcessName
+        ) $quietOwnerToken
+    } catch {
+        $quietStartError = $_.Exception.Message
+    }
+
+    Check 'new-process-records-target-command-line-and-parent-identity' {
+        $monitor = $null
+        $target = $null
+        try {
+            $captureRoot = Join-Path $runRoot 'capture'
+            $monitor = Start-Entry @(
+                '-EvidenceDirectory',$captureRoot,
+                '-DurationSeconds','20',
+                '-PollMilliseconds','100',
+                '-StopAfterFirst',
+                '-ProcessNameForTest','ping.exe'
+            )
+            $eventLog = Join-Path $captureRoot 'events.jsonl'
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            $ready = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
+                if ([IO.File]::Exists($eventLog)) {
+                    $ready = @((Get-Content -LiteralPath $eventLog -ErrorAction Stop) | Where-Object { $_ -match 'monitor-start' }).Count -gt 0
+                    if ($ready) { break }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            Assert $ready 'wsl-launch-monitor-not-ready'
+
+            $targetStart = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32/ping.exe'))
+            $targetStart.UseShellExecute = $false; $targetStart.CreateNoWindow = $true
+            # Keep the fixture's JSON stdout independent of the native probe output.
+            $targetStart.RedirectStandardOutput = $true
+            $targetStart.RedirectStandardError = $true
+            foreach ($argument in @('-n','5','127.0.0.1')) { $targetStart.ArgumentList.Add($argument) }
+            $target = [Diagnostics.Process]::Start($targetStart)
+            $target.BeginOutputReadLine()
+            $target.BeginErrorReadLine()
+            $completed = Complete-Entry $monitor 15000
+            Assert ($completed.exitCode -eq 0 -and $completed.report.status -eq 'complete') 'wsl-launch-capture-failed'
+            Assert ($completed.report.processSeen -eq $true -and $completed.report.stopReason -eq 'first-process') 'wsl-launch-stop-contract'
+
+            $events = @([IO.File]::ReadAllLines($eventLog) | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
+            $matches = @($events | Where-Object { $_.kind -eq 'process-start' -and $_.process.processId -eq $target.Id })
+            Assert ($matches.Count -eq 1) 'started-process-not-captured'
+            $observation = $matches[0]
+            Assert ($observation.process.commandLine.Contains('127.0.0.1')) 'target-command-line-missing'
+            Assert ($null -ne $observation.process.creationDate -and $null -ne $observation.process.executablePath) 'target-identity-incomplete'
+            Assert ($observation.parent.processId -eq $PID -and $observation.parent.name -eq 'pwsh.exe') 'parent-identity-mismatch'
+            Assert ($null -eq $observation.parent.commandLine) 'parent-command-line-not-omitted'
+        }
+        finally {
+            if ($null -ne $target) {
+                if (-not $target.HasExited) { $target.Kill($true); [void]$target.WaitForExit(5000) }
+                $target.Dispose()
+            }
+            if ($null -ne $monitor) { Stop-OwnedProcess $monitor }
+        }
+    }
+
+    Check 'quiet-window-completes-without-inventing-a-process' {
+        if ($null -ne $quietStartError) { throw $quietStartError }
+        $completed = Complete-Entry $quietMonitor 10000
         Assert ($completed.exitCode -eq 0 -and $completed.report.status -eq 'complete') 'quiet-window-failed'
         Assert ($completed.report.processSeen -eq $false -and $completed.report.eventCount -eq 0) 'quiet-window-false-positive'
         Assert ($completed.report.stopReason -eq 'duration-elapsed') 'quiet-window-stop-reason'
-        Assert ($completed.report.ownerTokenSha256 -eq $expectedOwnerHash) 'owner-token-hash-mismatch'
+        Assert ($completed.report.ownerTokenSha256 -eq $expectedQuietOwnerHash) 'owner-token-hash-mismatch'
     }
-    finally { if ($null -ne $monitor) { Stop-OwnedProcess $monitor } }
+}
+finally {
+    if ($null -ne $quietMonitor) { Stop-OwnedProcess $quietMonitor }
 }
 
 $results = @($cases)
