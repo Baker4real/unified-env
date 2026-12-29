@@ -20,7 +20,7 @@ audit  one transcript's span, block counts, tool-call counts, failed tool result
 show   the text of one or more records, optionally only lines matching a regex;
        --max limits lines and --max-chars limits each line (default 1000); omissions are marked
 
-PATH is a transcript file or a directory walked for *.jsonl and *.jsonl.zstd. Without PATH, find walks
+PATH is a transcript file or a directory walked for *.jsonl, *.jsonl.zst and *.jsonl.zstd. Without PATH, find walks
 $CLAUDE_CONFIG_DIR/projects (default ~/.claude/projects), $CODEX_HOME/sessions and
 $CODEX_HOME/archived_sessions (default ~/.codex), ~/.kimi-code/sessions,
 $DSH_HOME/sessions (default ~/.dsh/sessions), and $ANTIGRAVITY_HOME/brain (default ~/.gemini/antigravity/brain).
@@ -941,9 +941,9 @@ def blocks(record):
 
 
 def transcript_bytes(path):
-    """Raw JSONL bytes. session.v4.jsonl.zstd is inflated with the stdlib zstd module."""
+    """Raw JSONL bytes. .jsonl.zst and .jsonl.zstd transcripts are inflated with the stdlib zstd module."""
     data = Path(path).read_bytes()
-    if str(path).endswith(".jsonl.zstd"):
+    if str(path).endswith((".jsonl.zstd", ".jsonl.zst")):
         try:
             import compression.zstd as zstd
         except ImportError:
@@ -1045,7 +1045,7 @@ def transcript_files(paths, since):
             for name in names:
                 if has_compact and name == "transcript_full.jsonl":
                     continue
-                if name.endswith(".jsonl") or name.endswith(".jsonl.zstd"):
+                if name.endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")):
                     file = Path(base, name)
                     try:
                         modified = file.stat().st_mtime

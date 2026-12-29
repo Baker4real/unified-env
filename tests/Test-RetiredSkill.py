@@ -125,6 +125,19 @@ class RetiredSkillTests(unittest.TestCase):
             link.symlink_to(outside, target_is_directory=True)
         self.check('--desktop', root, ok=False)
 
+    def test_magpie_old_backup_directory_blocks_clean_retirement(self):
+        clean = self.desktop('other-old', [], payload=False)
+        (clean / 'skills' / '.other-skill.magpie-old').mkdir()
+        self.check('--desktop', clean)
+
+        for idx, folder in enumerate((f'.{NAME}.magpie-old', f'.{NAME.upper()}.magpie-old')):
+            with self.subTest(folder=folder):
+                dirty = self.desktop(f'stale-{idx}', [], payload=False)
+                (dirty / 'skills' / folder).mkdir()
+                (dirty / 'skills' / folder / 'SKILL.md').write_text('stale', encoding='utf-8')
+                result = self.check('--desktop', dirty, ok=False)
+                self.assertEqual(result['reason'], 'desktop-retired-magpie-old')
+
     def test_evidence_must_be_unambiguous_and_complete(self):
         root = self.desktop('clean', [], payload=False)
         self.check(ok=False)

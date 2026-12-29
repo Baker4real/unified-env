@@ -52,7 +52,10 @@ def desktop_bundled(root, name):
     skills = root / 'skills'
     target = skills / name
     delivery.audit_parents(target, {})
-    found = [path.name for path in skills.iterdir() if path.name.casefold() == name]
+    entries = list(skills.iterdir())
+    magpie_old = [path.name for path in entries if path.name.casefold() == f'.{name}.magpie-old']
+    require(not magpie_old, 'desktop-retired-magpie-old')
+    found = [path.name for path in entries if path.name.casefold() == name]
     if not matches and not found:
         return False
     require(len(matches) == 1 and found == [name], 'desktop-inventory-mismatch')

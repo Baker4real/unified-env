@@ -1814,6 +1814,38 @@ class AntigravityTranscriptTests(unittest.TestCase):
         self.assertIn("expected nonzero exits (operator annotations): 1", expected.stdout)
         self.assertIn("nonzero exits requiring review: 2", expected.stdout)
 
+    def test_codex_jsonl_zst_found_and_audited(self):
+        try:
+            import compression.zstd as zstd
+        except ImportError:
+            self.skipTest("Python without stdlib compression.zstd")
+        records = [
+            {"timestamp": "2026-11-08T01:00:00Z", "type": "session_meta", "payload": {"id": "sess-zst"}},
+            {"timestamp": "2026-11-08T01:00:05Z", "type": "response_item", "payload": {
+                "type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "needle-zst-codex-check"}],
+            }},
+            {"timestamp": "2026-11-08T01:00:06Z", "type": "response_item", "payload": {
+                "type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "done"}],
+            }},
+        ]
+        raw = ("\n".join(json.dumps(r) for r in records) + "\n").encode("utf-8")
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            zst_file = Path(directory) / "rollout-2026-11-08.jsonl.zst"
+            zst_file.write_bytes(zstd.compress(raw))
+            (Path(directory) / "ignored.txt.zst").write_bytes(zstd.compress(b"needle-zst-codex-check\n"))
+            found = run("find", "needle-zst-codex-check", directory)
+            audited = run("audit", str(zst_file))
+            shown = run("show", str(zst_file), "2")
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertIn("rollout-2026-11-08.jsonl.zst", found.stdout)
+        self.assertNotIn("ignored.txt.zst", found.stdout)
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn("lines: L1..L3", audited.stdout)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("needle-zst-codex-check", shown.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

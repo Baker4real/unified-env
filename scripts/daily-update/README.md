@@ -318,7 +318,8 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 映射示例见 `{"schema_version":1,"owner":"gsap-core","entries":[{"name":"gsap-react","upstream_path":"skills/gsap-react","target":"references/react.md"}]}`。
 
-- `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。（原 `improve-animations` 的 `skills/find-animation-opportunities` 映射及 `CHOREOGRAPH*.md` 复用已随 `emilkowalski/skills@3ee2f065` 合入 `improve-animations/FIND.md` 与独立 `choreograph` 退出。）
+- （注：`gsap-core`、`transitions-dev`、`vibe-idea` 及 `bro` 均已于 2026-12-29 按用户第一档退役清退；原 `improve-animations` 的 `skills/find-animation-opportunities` 映射及 `animate` 亦已随 `emilkowalski/skills@3ee2f065` 退出。下方映射条款保留为同源按需参考机制的历史范例，不触发对已退役来源的补装。）
+- `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。
 - `animate` 将 `skills/animation-vocabulary` 映射到 `references/vocabulary.md`。
 - `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留六阶段路由和第一阶段正文（调用策略与上游保持一致），第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
 
@@ -351,7 +352,7 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 
 **更新候选早检**：在安装预演之前，运行 `python -B -I scripts/daily-update/check-skill-preflight.py --candidate <单项候选目录> --active-root D:/agents/skills-manager/skills`。它复用本机可信检查器，只读检查历史来源、行尾和入口中的资源引用。项目交付物标为 `<project-root>/...`。受管预演一次只暂存一个技能：跨技能资料先验证并分发提供方，再预演引用方，不能依赖暂存树里的兄弟目录。检查失败先看返回的定位和修复建议；通过也不能跳过受管预演、安装与交付验收。
 
-**核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`。遇 `desktop-path-reparse`，核实链接指向后传绝对实体目录。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
+**核对退役来源**：先用 `python -B -I scripts/daily-update/check-retired-skill.py --name <技能名> --library <Magpie登记文件> --before` 留存该项真实宿主，不能套用其他技能的宿主数。退役后原命令去掉 `--before`，为每个实际安装各传一次 `--desktop <skills-plugin下的账号和安装目录>`（本机实体路径在 `D:\agents\hosts\claude\AppData\Local\Claude-3p\local-agent-mode-sessions\skills-plugin\<org>\<account>`）。遇 `desktop-path-reparse`，核实链接指向后传绝对实体目录；若检出 Magpie 遗留的 `.<技能名>.magpie-old` 会返回 `desktop-retired-magpie-old` 拒绝通过。只有清单来源、内置 ID、实体目录均一致且没有受管标记时，才把同名内置项与旧共享版本区分开。缺证据或仍有登记时停止核实，不按名称清除。此检查不发现其他账号，也不代替各宿主、台账、菜单、备份和闭包验收。
 
 **盘点退役备份**：在旧入口还存在时运行 `python -B -I scripts/daily-update/inventory-skill-backups.py --name <技能名>`，从来源记录定位安装事务。缺少记录的历史事务用 `--transaction <绝对事务目录>`，通用名候选或快照用 `--snapshot <直接包含 SKILL.md 的绝对目录>` 补充。目标必须在证据根下，其他已核实的根单独用 `--evidence-root` 指定。`--limit` 只限制展示，`complete=false` 表示仍有未核实项。结果只覆盖声明的范围，不替代对临时区、压缩包和其他备份根的核对，也不授权删除。
 
