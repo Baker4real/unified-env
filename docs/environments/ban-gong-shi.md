@@ -251,3 +251,12 @@ $samples = foreach ($i in 1, 2) {
 ### 2026-12-24 办公室三盘清理与自动化纳管补充审计
 
 - 经受管 SSH 与本机 `Invoke-ManagedRecycle.ps1` 完成 `C:`/`D:`/`E:` 三块固定 NTFS 盘的绿灯缓存、旧版剪映/WPS 及历史维护留档清理并受管清空三盘回收站，实测净释放 **`+40.16 GiB`**（`C:` `+13.86 GiB`、`D:` `+22.36 GiB`、`E:` `+3.94 GiB`），外接 U 盘 `F:` 未触碰，运行中 WPS/QQLive 锁定的 4 项缓存（`589.22 MiB`）跳过留证；同步纳入家里 `codex-ecosystem-update` 每轮全固定盘自动清理（`scripts/daily-update/Invoke-OfficeStorageAudit.ps1` / `Invoke-OfficeStorageCleanup.ps1`），证据见家里 `D:\agents\run-evidence\office-storage-audit-20261224\SUMMARY.md`。
+
+### 2026-12-29 办公室全链路默认 4K 生图对齐补充审计
+
+- **Magpie 便携版默认 4K 核验**：`D:\Apps\Magpie\data\settings.json`（现役 `0.1.7926`）确认 `imageGen = "ai/gpt-image-2.6-sunburst"`、`imageResolution = "4K"`，本地网关 `http://127.0.0.1:3425/v1/models` 返回 HTTP 200；DSH（`magpie-mcp-magpie`）与 Codex 的 `magpie-image` MCP 工具默认继承该设置。
+- **DSH 生图工作台插件默认 4K 对齐**：`dsh-gpt-image-playground`（`0.2.14` / Web `0.10.9`，链接 `D:\agents\hosts\dsh\workbench\releases\0.2.14-web-0.10.9`）对 OpenAI Images `pixels` 模式（`ai/gpt-image-2.6-sunburst`）将 4K 1:1 映射为 `"2880x2880"`（`8,294,400` 像素）。停机释放 `LOCK` 并全量备份办公室 `Local Storage\leveldb` 后，离线追加 CRC32C 校验 WAL 记录将 `localStorage["gpt-image-playground"].state.params.size` 由 `"auto"` 改为 `"2880x2880"`（`seq=1313`，UTF-16LE `0x00` 前缀，`META:dsh-app://app` `size_bytes` `44704 → 44714`），随后经 `Start-RemoteInteractiveApp.ps1` 在交互会话 1 拉起 `DeepSeek Harness.exe`（`leveldb\LOG` 零报错且 Chromium 自行续写 `batchSeq=1315`）。
+- **Magpie 工作台插件快照同步与 Codex 技能默认对齐**：
+  - 将 `D:\agents\projects\dsh-plugins\dsh-gpt-image-playground-magpie` 同步至提交 `980773e`（新增脱敏 `params` 投影与 `--expect-size` 门禁，更新 `OFFICE-SNAPSHOT.json`），办公室实测单测 `30/30` 通过、`verify-workbench-profile.mjs --leveldb ... --expect-size 2880x2880` 退出码 `0`（`7/7` 全绿）。
+  - 备份原 14 文件后，将办公室 `D:\Codex\.codex\skills\nodesek-image-generation` 默认 `--size` 由 `"auto"` 对齐为 `"2880x2880"`（保留显式 `--size auto` 覆盖），新增 `test_default_size_is_4k_2880x2880`，全量单测 `70/70` 通过（`skipped=1`）。
+- **实机 4K 端到端与 UI 渲染验收**：在办公室现场实测两条链路均直接生成真实 `2880x2880` PNG（`magpie.exe tool generate_image` 缺省调用返回 `2880x2880`；`POST http://127.0.0.1:3425/v1/images/generations` `size="2880x2880"` 落盘 IHDR 实测 `2880x2880`、`3.00 MiB`）；会话 1 打开 DSH 生图工作台后，经 UIA（`458` 节点）与 `PrintWindow`（`PW_RENDERFULLCONTENT`）截图双核实界面参数栏显示 `ai/gpt-image-2.6-sunburst` / `尺寸 2880x2880` / `质量 max`，原有任务卡与草稿均完好。办公室回滚基线保留在 `D:\Codex\.codex\tmp\office-image-4k-20261229\{before-leveldb,before-nodesek-skill,before-magpie-plugin}`，家里验收证据见 `D:\agents\run-evidence\office-image-4k-20261229\RESULT.md`。
