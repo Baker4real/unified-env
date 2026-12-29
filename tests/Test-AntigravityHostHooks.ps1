@@ -84,6 +84,7 @@ $denyCases = @(
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'rg -n foo D:\agents\x\*.js' } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'Remove-Item -Recurse -Force D:\tmp\x' } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'Get-Item . ; exit 0' } }; cwd = 'D:\agents\projects\misc' },
+    @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "& 'D:\Apps\magpie\magpie.com' provider models ai -deepseek-v4.1-flash-1214" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'write_file'; args = @{ Path = 'D:\agents\skills-manager\skills\retro\SKILL.md'; Content = 'x' } }; cwd = 'D:\agents\projects\misc' }
 )
 foreach ($case in $denyCases) {
@@ -97,6 +98,7 @@ foreach ($case in $denyCases) {
 $allowCases = @(
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "rg -n foo D:\agents\projects\home-network -g '*.js'" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'git status --short' } }; cwd = 'D:\agents\projects\misc' },
+    @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "& 'D:\Apps\magpie\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "@'`n# Inspect host's skills`nrm = subprocess.run(['git', 'remote', '-v'])`n'@ | python -" } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'edit_file'; args = @{ Path = 'D:\agents\projects\home-network\AGENTS.md'; Target = 'a'; Replacement = 'b' } }; cwd = 'D:\agents\projects\misc' }
 )

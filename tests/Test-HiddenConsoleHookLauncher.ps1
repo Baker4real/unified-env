@@ -60,7 +60,7 @@ function Invoke-LauncherProbe {
     )
 
     Invoke-HiddenProcess `
-        -FilePath 'D:\Codex\tools\python315-official\pythonw.exe' `
+        -FilePath 'D:\Dev\runtimes\python\3.15\pythonw.exe' `
         -ArgumentList (@('-I', '-S', '-B', '-X', 'utf8', $launcherPath, $TargetPath) + $TargetArguments) `
         -InputText $InputText `
         -Environment $Environment
@@ -74,7 +74,7 @@ function Invoke-CodexHostCommandProbe {
     )
 
     Invoke-HiddenProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @('-NoProfile', '-Command', $CommandText) `
         -InputText $InputText `
         -Environment $Environment
@@ -156,14 +156,14 @@ exit 23
 '@
 $powerShellEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($powerShellProbe))
 $powerShellResult = Invoke-LauncherProbe `
-    -TargetPath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -TargetPath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -TargetArguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $powerShellEncoded) `
     -InputText "probe-input`n"
 Assert-ProtocolProbe -Result $powerShellResult -ExpectedExitCode 23 -ExpectedStderr 'direct-powershell-stderr'
 
 $pythonProbe = 'import ctypes,json,sys; sys.stdout.write(json.dumps({"input":sys.stdin.readline().strip(),"windowHandle":ctypes.windll.kernel32.GetConsoleWindow()})); sys.stderr.write("direct-python-stderr"); raise SystemExit(24)'
 $pythonResult = Invoke-LauncherProbe `
-    -TargetPath 'D:\Codex\tools\python315-official\python.exe' `
+    -TargetPath 'D:\Dev\runtimes\python\3.15\python.exe' `
     -TargetArguments @('-I', '-S', '-B', '-X', 'utf8', '-c', $pythonProbe) `
     -InputText "probe-input`n"
 Assert-ProtocolProbe -Result $pythonResult -ExpectedExitCode 24 -ExpectedStderr 'direct-python-stderr'
@@ -200,7 +200,7 @@ finally {
 '@
 $startJobEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startJobProbe))
 $startJobResult = Invoke-HiddenProcess `
-    -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $startJobEncoded)
 Assert-True ($startJobResult.exitCode -eq 0) "Start-Job hidden parent 探针失败：exit=$($startJobResult.exitCode), stderr=$($startJobResult.stderr)"
 Assert-True ([string]::IsNullOrWhiteSpace($startJobResult.stderr)) "Start-Job hidden parent 探针产生 stderr：$($startJobResult.stderr)"
@@ -214,7 +214,7 @@ Assert-True ($missingResult.exitCode -eq 127) "launcher 启动不存在的 targe
 Assert-True ($missingResult.stderr -cmatch 'FileNotFoundError: \[WinError 2\]') "launcher 启动失败必须在 stderr 给出稳定诊断：$($missingResult.stderr)"
 
 $missingArgumentsResult = Invoke-HiddenProcess `
-    -FilePath 'D:\Codex\tools\python315-official\pythonw.exe' `
+    -FilePath 'D:\Dev\runtimes\python\3.15\pythonw.exe' `
     -ArgumentList @('-I', '-S', '-B', '-X', 'utf8', $launcherPath)
 Assert-True ($missingArgumentsResult.exitCode -eq 127) "launcher 缺少 target 时必须返回 127：$($missingArgumentsResult.exitCode)"
 Assert-True ($missingArgumentsResult.stderr -cmatch 'ValueError: target executable is required') "launcher 缺少 target 时必须在 stderr 给出稳定诊断：$($missingArgumentsResult.stderr)"
@@ -231,7 +231,7 @@ ctypes.windll.kernel32.SetStdHandle(-11, ctypes.c_void_p(1))
 raise SystemExit(module.main([sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", "pass"]))
 '@
 $invalidStdoutResult = Invoke-HiddenProcess `
-    -FilePath 'D:\Codex\tools\python315-official\python.exe' `
+    -FilePath 'D:\Dev\runtimes\python\3.15\python.exe' `
     -ArgumentList @('-I', '-S', '-B', '-X', 'utf8', '-c', $invalidStdoutProbe, $launcherPath)
 Assert-True ($invalidStdoutResult.exitCode -eq 127) "launcher 标准句柄初始化失败时必须返回 127：$($invalidStdoutResult.exitCode)"
 Assert-True ($invalidStdoutResult.stderr -cmatch 'OSError: \[WinError 6\]') "launcher 标准句柄初始化失败时必须尽力写入 stderr：$($invalidStdoutResult.stderr)"
@@ -264,7 +264,7 @@ if Path(sys.executable).name.lower() in {"pythonw.exe", "python.exe"}:
     $activateHook = @($hostManifest.hooks | Where-Object { $_.id -ceq 'serena-activate' })[0]
     $activateRendered = [string]((New-CodexHookCanonicalRegistryGroup -Hook $activateHook).hooks[0].command)
     Assert-True (
-        $activateRendered -cmatch '^D:\\Codex\\tools\\python315-official\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Codex\\tools\\PowerShell\\7\.7\.1\\pwsh\.exe ' -and
+        $activateRendered -cmatch '^D:\\Dev\\runtimes\\python\\3\.15\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Dev\\runtimes\\PowerShell\\7\.7\.1\\pwsh\.exe ' -and
         $activateRendered.EndsWith(' ; exit $LASTEXITCODE', [StringComparison]::Ordinal)
     ) 'PowerShell direct-managed-launcher 必须按固定顺序使用 python.exe + 隔离 launcher flags + ; exit $LASTEXITCODE。'
 
@@ -304,7 +304,7 @@ exit 31
     $preflightHook = @($hostManifest.hooks | Where-Object { $_.id -ceq 'codex-state-preflight' })[0]
     $preflightRendered = [string]((New-CodexHookCanonicalRegistryGroup -Hook $preflightHook).hooks[0].command)
     Assert-True (
-        $preflightRendered -cmatch '^D:\\Codex\\tools\\python315-official\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Codex\\tools\\python315-official\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\codex-state-preflight\.py ; exit \$LASTEXITCODE$'
+        $preflightRendered -cmatch '^D:\\Dev\\runtimes\\python\\3\.15\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\lib\\hidden-console-launcher\.py D:\\Dev\\runtimes\\python\\3\.15\\python\.exe -I -S -B -X utf8 D:\\Codex\\\.codex\\hooks\\codex-state-preflight\.py ; exit \$LASTEXITCODE$'
     ) 'Python direct-managed-launcher 必须按固定顺序使用两层隔离 flags + ; exit $LASTEXITCODE。'
 
     $pythonImplementation = Join-Path $fixtureHooks 'codex-state-preflight.py'

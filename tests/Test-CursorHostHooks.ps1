@@ -8,9 +8,9 @@ $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $productionProjectRoot = 'D:\agents\projects\统一环境'
 $managedRoot = Join-Path $projectRoot 'managed\cursor-hooks'
 $registeredRoot = Join-Path $productionProjectRoot 'managed\cursor-hooks'
-$python = 'D:\Codex\tools\python315-official\python.exe'
-$pythonw = 'D:\Codex\tools\python315-official\pythonw.exe'
-$pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
+$python = 'D:\Dev\runtimes\python\3.15\python.exe'
+$pythonw = 'D:\Dev\runtimes\python\3.15\pythonw.exe'
+$pwsh = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
 $hiddenLauncher = 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py'
 $liveHooksPath = Join-Path $env:USERPROFILE '.cursor\hooks.json'
 $managedHooksPath = Join-Path $managedRoot 'hooks.json'
@@ -184,7 +184,7 @@ $cmdActivation = Invoke-CmdRawCursorCommand `
 Assert-Equal $cmdActivation.exitCode 0 "cmd.exe /d /c 执行原始 sessionStart 命令必须成功。 stderr=$($cmdActivation.stderr)"
 $cmdActivationJson = $cmdActivation.stdout | ConvertFrom-Json
 Assert-True ([string]$cmdActivationJson.additional_context).Contains('activate_project') 'cmd.exe /d /c 原始 sessionStart 命令必须返回完整 JSON 协议。'
-Assert-Equal ([string]$cmdActivationJson.env.SERENA_HOME) 'D:\Codex\.serena' 'cmd.exe /d /c 原始 sessionStart 命令必须注入 SERENA_HOME。'
+Assert-Equal ([string]$cmdActivationJson.env.SERENA_HOME) 'D:\agents\tooling\serena' 'cmd.exe /d /c 原始 sessionStart 命令必须注入 SERENA_HOME。'
 
 $cmdInvalidModeCommand = ([string]$registry.hooks.sessionStart[0].command) -replace ' Activation$', ' InvalidMode'
 $cmdInvalidMode = Invoke-CmdRawCursorCommand -CommandText $cmdInvalidModeCommand
@@ -239,7 +239,7 @@ Assert-Equal $activation.exitCode 0 "Activation 必须成功。 stderr=$($activa
 $activationJson = $activation.stdout | ConvertFrom-Json
 Assert-True ([string]$activationJson.additional_context).Contains('activate_project') 'Activation 必须注入 Cursor Serena 工具名。'
 Assert-True ([string]$activationJson.additional_context).Contains('D:\Codex\projects\demo') 'Activation 必须带上 workspace root。'
-Assert-Equal ([string]$activationJson.env.SERENA_HOME) 'D:\Codex\.serena' 'Activation 必须设置 SERENA_HOME。'
+Assert-Equal ([string]$activationJson.env.SERENA_HOME) 'D:\agents\tooling\serena' 'Activation 必须设置 SERENA_HOME。'
 Assert-True (-not $activation.stdout.Contains('additionalContext')) 'Cursor Activation 不得只输出 Claude additionalContext。'
 
 $autoApprove = Invoke-RegisteredCursorCommand `

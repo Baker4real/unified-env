@@ -126,7 +126,7 @@ function Invoke-HiddenPowerShellFileWrite {
         [Parameter(Mandatory)][byte[]]$Bytes
     )
 
-    $pwshPath = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
+    $pwshPath = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
     $targetLiteral = "'" + $TargetPath.Replace("'", "''") + "'"
     $payload = [Convert]::ToBase64String($Bytes)
     $command = "try { [IO.File]::WriteAllBytes($targetLiteral, [Convert]::FromBase64String('$payload')); exit 0 } catch [IO.IOException] { exit (`$_.Exception.HResult -band 0xffff) } catch { exit 254 }"
@@ -345,7 +345,7 @@ $fullRegistry.hooks.PreToolUse = @(
     [pscustomobject][ordered]@{
         matcher = 'Bash'
         customVendorSibling = 'preserve'
-        hooks = @([pscustomobject][ordered]@{ type = 'command'; command = 'D:\Codex\tools\uv\bin\serena-hooks.exe other --client=codex'; timeout = 8 })
+        hooks = @([pscustomobject][ordered]@{ type = 'command'; command = 'D:\Dev\tools\uv\bin\serena-hooks.exe other --client=codex'; timeout = 8 })
     }
 )
 $fullMerged = Merge-CodexHookRegistry -Manifest $manifest -LiveRegistry $fullRegistry -Mode full
@@ -387,11 +387,11 @@ $directManagedManifest = [pscustomobject][ordered]@{
     codexHome = 'D:\Codex\.codex'
     managedRoot = 'D:\agents\projects\统一环境\managed\codex-hooks'
     runtimes = [pscustomobject][ordered]@{
-        pwsh = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
-        python = 'D:\Codex\tools\python315-official\python.exe'
-        pythonw = 'D:\Codex\tools\python315-official\pythonw.exe'
-        serenaPython = 'D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
-        serenaHooks = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
+        pwsh = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
+        python = 'D:\Dev\runtimes\python\3.15\python.exe'
+        pythonw = 'D:\Dev\runtimes\python\3.15\pythonw.exe'
+        serenaPython = 'D:\Dev\tools\uv\tools\serena-agent\Scripts\python.exe'
+        serenaHooks = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
     }
     hooks = @(
         [pscustomobject][ordered]@{
@@ -400,11 +400,11 @@ $directManagedManifest = [pscustomobject][ordered]@{
             order = 0
             matcher = $null
             timeoutSeconds = 10
-            commandPath = 'D:\Codex\tools\python315-official\python.exe'
+            commandPath = 'D:\Dev\runtimes\python\3.15\python.exe'
             arguments = @(
                 '-I', '-S', '-B', '-X', 'utf8',
                 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py',
-                'D:\Codex\tools\python315-official\python.exe',
+                'D:\Dev\runtimes\python\3.15\python.exe',
                 '-I', '-S', '-B', '-X', 'utf8',
                 'D:\Codex\.codex\hooks\codex-state-preflight.py',
                 ';', 'exit', '$LASTEXITCODE'
@@ -421,11 +421,11 @@ $directManagedManifest = [pscustomobject][ordered]@{
             lifecycle = 'active'
             lifecycleReason = $null
             quickHealthCheck = [pscustomobject][ordered]@{
-                commandPath = 'D:\Codex\tools\python315-official\python.exe'
+                commandPath = 'D:\Dev\runtimes\python\3.15\python.exe'
                 arguments = @('-I', '-S', '-B', '-X', 'utf8', 'D:\Codex\.codex\hooks\codex-state-preflight.py', '--check-only', '--json')
             }
             fullAcceptanceCommand = [pscustomobject][ordered]@{
-                commandPath = 'D:\Codex\tools\python315-official\python.exe'
+                commandPath = 'D:\Dev\runtimes\python\3.15\python.exe'
                 arguments = @('-I', '-S', '-B', '-X', 'utf8', 'D:\Codex\.codex\hooks\codex-state-preflight.py', '--check-only', '--json')
             }
         }
@@ -456,7 +456,7 @@ $directManagedUnknownPythonRegistry = [pscustomobject][ordered]@{
                 customUnknownPython = 'preserve'
                 hooks = @([pscustomobject][ordered]@{
                     type = 'command'
-                    command = 'D:\Codex\tools\python315-official\python.exe D:\ThirdParty\herdr-agent-state.py'
+                    command = 'D:\Dev\runtimes\python\3.15\python.exe D:\ThirdParty\herdr-agent-state.py'
                     timeout = 5
                 })
             }
@@ -464,7 +464,7 @@ $directManagedUnknownPythonRegistry = [pscustomobject][ordered]@{
                 customUnknownUnclosedPython = 'preserve'
                 hooks = @([pscustomobject][ordered]@{
                     type = 'command'
-                    command = '"D:\Codex\tools\python315-official\python.exe D:\ThirdParty\herdr-unclosed.py --opaque'
+                    command = '"D:\Dev\runtimes\python\3.15\python.exe D:\ThirdParty\herdr-unclosed.py --opaque'
                     timeout = 5
                 })
             }
@@ -482,7 +482,7 @@ $directManagedDriftRegistry = [pscustomobject][ordered]@{
             [pscustomobject][ordered]@{
                 hooks = @([pscustomobject][ordered]@{
                     type = 'command'
-                    command = 'D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py'
+                    command = 'D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py'
                     timeout = 10
                 })
             }
@@ -497,7 +497,7 @@ $directManagedUnclosedRegistry = [pscustomobject][ordered]@{
             [pscustomobject][ordered]@{
                 hooks = @([pscustomobject][ordered]@{
                     type = 'command'
-                    command = '"D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py --token direct-secret'
+                    command = '"D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py --token direct-secret'
                     timeout = 10
                 })
             }
@@ -519,7 +519,7 @@ $tamperedDirectCases = @(
         name = 'quoted-python-executable'
         event = 'SessionStart'
         matcher = $null
-        command = ($productionPreflightCanonical -replace '^D:\\Codex\\tools\\python315-official\\python\.exe', '"D:\Codex\tools\python315-official\python.exe"')
+        command = ($productionPreflightCanonical -replace '^D:\\Dev\\runtimes\\python\\3\.15\\python\.exe', '"D:\Dev\runtimes\python\3.15\python.exe"')
     }
     @{
         name = 'quoted-semicolon-exit-loss'
@@ -549,13 +549,13 @@ $tamperedDirectCases = @(
         name = 'bypass-older-python-version'
         event = 'SessionStart'
         matcher = $null
-        command = 'D:\Codex\tools\python314-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Codex\tools\python314-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py ; exit $LASTEXITCODE'
+        command = 'D:\Dev\runtimes\python\3.14\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Dev\runtimes\python\3.14\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py ; exit $LASTEXITCODE'
     }
     @{
         name = 'bypass-bare-python'
         event = 'SessionStart'
         matcher = $null
-        command = 'python -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py ; exit $LASTEXITCODE'
+        command = 'python -I -S -B -X utf8 D:\Codex\.codex\hooks\lib\hidden-console-launcher.py D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 D:\Codex\.codex\hooks\codex-state-preflight.py ; exit $LASTEXITCODE'
     }
     @{
         name = 'bypass-bare-pwsh'
@@ -573,7 +573,7 @@ $tamperedDirectCases = @(
         name = 'bypass-single-quoted-managed-path'
         event = 'SessionStart'
         matcher = $null
-        command = "D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' D:\Codex\tools\python315-official\python.exe -I -S -B -X utf8 'D:\Codex\.codex\hooks\codex-state-preflight.py' ; exit `$LASTEXITCODE"
+        command = "D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' D:\Dev\runtimes\python\3.15\python.exe -I -S -B -X utf8 'D:\Codex\.codex\hooks\codex-state-preflight.py' ; exit `$LASTEXITCODE"
     }
 )
 foreach ($case in $tamperedDirectCases) {
@@ -612,7 +612,7 @@ $thirdPartyNegativeControlRegistry = [pscustomobject][ordered]@{
                 customPythonThirdParty = 'preserve'
                 hooks = @([pscustomobject][ordered]@{
                     type = 'command'
-                    command = 'D:\Codex\tools\python315-official\python.exe D:\ThirdParty\foo.py'
+                    command = 'D:\Dev\runtimes\python\3.15\python.exe D:\ThirdParty\foo.py'
                     timeout = 5
                 })
             }
@@ -745,7 +745,7 @@ $fixtureManifest.environment = @(
     [pscustomobject][ordered]@{
         name = 'SERENA_HOME'
         scope = 'User'
-        desired = 'D:\Codex\.serena'
+        desired = 'D:\agents\tooling\serena'
         restartRequired = $true
     }
 )
@@ -1013,7 +1013,7 @@ foreach ($targetPath in $expectedRetiredFileBytes.Keys) {
     Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($targetPath))) -ceq (Get-ByteSha256 -Bytes $expectedRetiredFileBytes[$targetPath])) 'apply 不得删除或覆盖 retired live file'
 }
 Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($fixtureRegistryPath))) -ceq $plan3.registryAfterSha256) 'apply 后 registry 必须等于 deterministic after hash'
-Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\Codex\.serena') 'full apply 必须只通过内存 adapter 设置 SERENA_HOME'
+Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\agents\tooling\serena') 'full apply 必须只通过内存 adapter 设置 SERENA_HOME'
 
 $mappingMutexName = Get-CodexHookFixtureDeploymentMutexName -MappingIdentity ([string]$plan3.sourceFacts.mappingIdentity)
 $heldMappingMutex = [Threading.Mutex]::new($false, $mappingMutexName)
@@ -1025,7 +1025,7 @@ try {
     $restoreWhileApplyStdout = Join-Path $fixtureRoot 'restore-while-apply.stdout.txt'
     $restoreWhileApplyStderr = Join-Path $fixtureRoot 'restore-while-apply.stderr.txt'
     $restoreWhileApplyProcess = Start-NoWindowProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @('-NoProfile', '-File', $restoreScript, '-EvidenceDirectory', $applyResult.evidenceDirectory, '-Apply')
     $restoreWhileApplyResult = Complete-NoWindowProcess `
         -Process $restoreWhileApplyProcess `
@@ -1039,7 +1039,7 @@ try {
         Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($targetPath))) -ceq (Get-ByteSha256 -Bytes $expectedNewFileBytes[$targetPath])) 'mutex 拒绝后 deployed file 不得出现混合状态'
     }
     Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($fixtureRegistryPath))) -ceq $plan3.registryAfterSha256) 'mutex 拒绝后 registry 必须仍为 deployed 状态'
-    Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\Codex\.serena') 'mutex 拒绝后 environment 必须仍为 deployed 状态'
+    Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\agents\tooling\serena') 'mutex 拒绝后 environment 必须仍为 deployed 状态'
 } finally {
     if ($null -ne $restoreWhileApplyProcess) { $restoreWhileApplyProcess.Dispose() }
     if ($heldMappingMutexAcquired) { [void]$heldMappingMutex.ReleaseMutex() }
@@ -1143,7 +1143,7 @@ foreach ($targetPath in $expectedNewFileBytes.Keys) {
     Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($targetPath))) -ceq (Get-ByteSha256 -Bytes $expectedNewFileBytes[$targetPath])) 'restore manifest 篡改预检失败后 deployed file 必须不变'
 }
 Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($fixtureRegistryPath))) -ceq $plan4.registryAfterSha256) 'restore manifest 篡改预检失败后 registry 必须不变'
-Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\Codex\.serena') 'restore manifest 篡改预检失败后 environment 必须不变'
+Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\agents\tooling\serena') 'restore manifest 篡改预检失败后 environment 必须不变'
 [IO.File]::WriteAllBytes($restoreManifestPath, $restoreManifestBytes)
 
 $backupPath = @(Get-ChildItem -LiteralPath (Join-Path $apply4.evidenceDirectory 'backups') -File -Filter '*.bin' | Sort-Object Name)[0].FullName
@@ -1164,7 +1164,7 @@ foreach ($targetPath in $expectedNewFileBytes.Keys) {
     Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($targetPath))) -ceq (Get-ByteSha256 -Bytes $expectedNewFileBytes[$targetPath])) 'backup 篡改预检失败后 deployed file 必须不变'
 }
 Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($fixtureRegistryPath))) -ceq $plan4.registryAfterSha256) 'backup 篡改预检失败后 registry 必须不变'
-Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\Codex\.serena') 'backup 篡改预检失败后 environment 必须不变'
+Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\agents\tooling\serena') 'backup 篡改预检失败后 environment 必须不变'
 [IO.File]::WriteAllBytes($backupPath, $backupBytes)
 
 $strictStatusPath = Join-Path $apply4.evidenceDirectory 'status.json'
@@ -1185,7 +1185,7 @@ foreach ($targetPath in $expectedNewFileBytes.Keys) {
     Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($targetPath))) -ceq (Get-ByteSha256 -Bytes $expectedNewFileBytes[$targetPath])) 'status 篡改预检失败后 deployed file 必须不变'
 }
 Assert-True ((Get-ByteSha256 -Bytes ([IO.File]::ReadAllBytes($fixtureRegistryPath))) -ceq $plan4.registryAfterSha256) 'status 篡改预检失败后 registry 必须不变'
-Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\Codex\.serena') 'status 篡改预检失败后 environment 必须不变'
+Assert-True ($environmentStore['User|SERENA_HOME'] -ceq 'D:\agents\tooling\serena') 'status 篡改预检失败后 environment 必须不变'
 [IO.File]::WriteAllBytes($strictStatusPath, $strictStatusBytes)
 
 $restore4 = & $restoreScript `
@@ -1226,7 +1226,7 @@ $environmentFailureStatusPath = Join-Path $environmentPostcheckApply.evidenceDir
 $environmentFailureStatus = Get-Content -LiteralPath $environmentFailureStatusPath -Raw | ConvertFrom-Json -Depth 30
 Assert-True ($environmentFailureStatus.status -ceq 'applied') 'environment postcheck 失败后不得宣称 restored'
 
-$environmentStore['User|SERENA_HOME'] = 'D:\Codex\.serena'
+$environmentStore['User|SERENA_HOME'] = 'D:\agents\tooling\serena'
 $noopEnvironmentWriter = { param($Name, $Scope, $Value) }.GetNewClosure()
 $noopEnvironmentRestoreError = Assert-Throws -Message 'silent no-op environment adapter 必须由 postcheck 拒绝' -Action {
     & $restoreScript `
@@ -1255,12 +1255,12 @@ $absentFact = Get-CodexHookEnvironmentValueFact `
     -Name 'SERENA_HOME' `
     -Scope 'User' `
     -ReadValue { param($Name, $Scope) [pscustomobject]@{ present = $false; value = $null } } `
-    -Desired 'D:\Codex\.serena'
+    -Desired 'D:\agents\tooling\serena'
 $emptyFact = Get-CodexHookEnvironmentValueFact `
     -Name 'SERENA_HOME' `
     -Scope 'User' `
     -ReadValue { param($Name, $Scope) [pscustomobject]@{ present = $true; value = '' } } `
-    -Desired 'D:\Codex\.serena'
+    -Desired 'D:\agents\tooling\serena'
 Assert-True ($absentFact.valueSha256 -cne $emptyFact.valueSha256) 'environment freshness 必须精确区分 absent 与 empty'
 
 $registrationPlanOutput = Join-Path $fixtureRoot 'registration-plan'
@@ -1312,7 +1312,7 @@ for ($processIndex = 0; $processIndex -lt 2; $processIndex++) {
     $stdoutPath = Join-Path $fixtureRoot "concurrent-$processIndex.stdout.txt"
     $stderrPath = Join-Path $fixtureRoot "concurrent-$processIndex.stderr.txt"
     $concurrentProcess = Start-NoWindowProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @(
             '-NoProfile', '-File', $invokeScript,
             '-PlanPath', $registrationPlanPublished.jsonPath,

@@ -127,7 +127,7 @@ command = "cmd.exe"
 args = [ "/c", 'D:\Codex\.codex\scripts\start-serena-mcp.cmd', "start-mcp-server", '--context=$contextPath', "--project-from-cwd", "--enable-web-dashboard=true", "--open-web-dashboard=false" ]
 
 [mcp_servers.serena.env]
-SERENA_HOME = "D:\\Codex\\.serena"
+SERENA_HOME = "D:\\agents\\tooling\\serena"
 
 [features]
 hooks = true
@@ -175,7 +175,7 @@ function Invoke-PublicHookCommand([string]$RenderedCommand, [string]$CodexHome, 
         $remapped = $remapped.Substring(0, $remapped.Length - $suffix.Length) + ' ' + $quotedExtra + $suffix
     }
     Invoke-HiddenChildProcess `
-        -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -ArgumentList @('-NoProfile', '-Command', $remapped) `
         -InputText $InputText `
         -Environment $Environment
@@ -545,7 +545,7 @@ try {
     }
     Assert-True (@(Get-ChildItem -LiteralPath (Join-Path $codexHome 'hooks') -Filter '*.cmd' -Recurse -File -Force).Count -eq 0) '发布后的 hooks 目录不得包含任何 .cmd 包装器'
     $deployedBehaviorGuard = Get-Content -LiteralPath (Join-Path $codexHome 'hooks\serena-behavior-guard.ps1') -Raw
-    Assert-True ($deployedBehaviorGuard.Contains("serenaHome = 'D:\Codex\.serena'", [System.StringComparison]::Ordinal)) '已发布的 serena-behavior-guard.ps1 必须锁定 SERENA_HOME'
+    Assert-True ($deployedBehaviorGuard.Contains("serenaHome = 'D:\agents\tooling\serena'", [System.StringComparison]::Ordinal)) '已发布的 serena-behavior-guard.ps1 必须锁定 SERENA_HOME'
     foreach ($hookId in @('codex-state-preflight','serena-activate','github-cli','serena-cleanup','serena-reminder')) {
         $renderedCommand = $expectedCommandsById[$hookId]
         Assert-True ($renderedCommand.Contains([string]$manifest.runtimes.python, [System.StringComparison]::Ordinal) -and $renderedCommand.Contains('lib\hidden-console-launcher.py', [System.StringComparison]::Ordinal)) "受管直接入口必须通过受管 python.exe + hidden-console-launcher.py 启动：$hookId"
@@ -622,7 +622,7 @@ try {
     Assert-True ([string]::IsNullOrWhiteSpace($sessionBSecond.stdout) -and ($sessionBThird.stdout | ConvertFrom-Json).hookSpecificOutput.permissionDecision -ceq 'deny') 'cleanup session A 不得重置 session B 计数'
     Assert-True ((Get-Content -LiteralPath (Join-Path $codexHome 'hooks\unknown-preserve.txt') -Raw) -ceq 'unknown-live-file-must-survive') '未知 live 文件必须逐字节保留'
     $fixtureEnv = Get-Content -LiteralPath (Join-Path $codexHome '.fixture-user-environment.json') -Raw | ConvertFrom-Json
-    Assert-True ($fixtureEnv.SERENA_HOME -ceq 'D:\Codex\.serena') 'fixture User SERENA_HOME 未收敛'
+    Assert-True ($fixtureEnv.SERENA_HOME -ceq 'D:\agents\tooling\serena') 'fixture User SERENA_HOME 未收敛'
     Assert-True ([Environment]::GetEnvironmentVariable('SERENA_HOME', 'User') -ceq $realSerenaHomeBefore) 'fixture 不得修改真实 User 环境'
 
     $noop = Invoke-Reconciler -ScriptPath $scriptPath -Mode Repair -CodexHome $codexHome

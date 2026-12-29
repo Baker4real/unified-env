@@ -440,67 +440,67 @@ $missingRuntimeProbe = Get-CodexHookSafeFileProbe -Path (Join-Path $FixtureRoot 
 Assert-True ($missingRuntimeProbe.state -ceq 'missing' -and -not $missingRuntimeProbe.exists) '缺 runtime 应作为 inventory gap，而不是 manifest schema 错误'
 
 $providerWrapperReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText "@echo off`r`nREM D:\Codex\tools\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\wrong.ps1`r`n`"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe`" -NoProfile -File `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`" %*`r`nexit /b %ERRORLEVEL%" `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText "@echo off`r`nREM D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\wrong.ps1`r`n`"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe`" -NoProfile -File `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`" %*`r`nexit /b %ERRORLEVEL%" `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($providerWrapperReference.parseState -ceq 'matched') '有效 .cmd command line 必须精确识别 runtime/implementation'
 
 $commentOnlyReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText "@echo off`r`nREM D:\Codex\tools\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`r`n:: same fake reference" `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText "@echo off`r`nREM D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`r`n:: same fake reference" `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($commentOnlyReference.parseState -ceq 'no-effective-command' -and $null -eq $commentOnlyReference.referencesImplementation) 'REM/:: comment substring 不得构成 dependency 引用'
 
 $wrongCommandReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText "REM D:\Codex\tools\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`r`n`"D:\Codex\tools\python314-official\python.exe`" `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`"" `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText "REM D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`r`n`"D:\Dev\runtimes\python\3.14\python.exe`" `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`"" `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($wrongCommandReference.parseState -ceq 'runtime-mismatch' -and -not $wrongCommandReference.referencesRuntime) 'comment 中的正确 path 不得掩盖实际错误 command line'
 
 $injectedPwshReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -Command injected -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1" & whoami' `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -Command injected -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1" & whoami' `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($injectedPwshReference.parseState -ceq 'unsafe-cmd-metacharacter' -and $injectedPwshReference.referencesImplementation -ne $true) 'reviewer 注入反例不得 matched/ready'
 
 $commandModeReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -Command injected -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1"' `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -Command injected -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1"' `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($commandModeReference.parseState -ceq 'forbidden-pwsh-command-mode' -and $commandModeReference.referencesImplementation -ne $true) '-Command/-EncodedCommand 不得伪装为 -File wrapper'
 
 $extraEffectiveCommandReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText "`"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe`" -NoProfile -File `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`"`r`nwhoami" `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText "`"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe`" -NoProfile -File `"D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1`"`r`nwhoami" `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1' `
     -RuntimeId 'pwsh'
 Assert-True ($extraEffectiveCommandReference.parseState -ceq 'ambiguous-effective-command' -and $extraEffectiveCommandReference.referencesImplementation -ne $true) '额外有效命令必须保持 pending'
 
 $validPythonReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText '"D:\Codex\tools\python314-official\python.exe" "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*' `
-    -RuntimePath 'D:\Codex\tools\python314-official\python.exe' `
+    -WrapperText '"D:\Dev\runtimes\python\3.14\python.exe" "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*' `
+    -RuntimePath 'D:\Dev\runtimes\python\3.14\python.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-state-policy-guard.py' `
     -RuntimeId 'python'
 Assert-True ($validPythonReference.parseState -ceq 'matched') 'Python wrapper 只允许 runtime + implementation + 可选末尾 %*'
 
 $invalidPythonReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText '"D:\Codex\tools\python314-official\python.exe" -I "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*' `
-    -RuntimePath 'D:\Codex\tools\python314-official\python.exe' `
+    -WrapperText '"D:\Dev\runtimes\python\3.14\python.exe" -I "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*' `
+    -RuntimePath 'D:\Dev\runtimes\python\3.14\python.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\codex-state-policy-guard.py' `
     -RuntimeId 'python'
 Assert-True ($invalidPythonReference.parseState -cne 'matched' -and $invalidPythonReference.referencesImplementation -ne $true) 'Python wrapper 不得接受额外 token/flag'
 
 $hiddenPwshReference = Get-CodexHookWrapperReferenceFacts `
-    -WrapperText '"D:\Codex\tools\python314-official\pythonw.exe" -I -S -B -X utf8 "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1" -Mode Cleanup' `
-    -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    -WrapperText '"D:\Dev\runtimes\python\3.14\pythonw.exe" -I -S -B -X utf8 "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1" -Mode Cleanup' `
+    -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
     -ImplementationPath 'D:\Codex\.codex\hooks\serena-behavior-guard.ps1' `
     -RuntimeId 'pwsh' `
-    -LauncherRuntimePath 'D:\Codex\tools\python314-official\pythonw.exe' `
+    -LauncherRuntimePath 'D:\Dev\runtimes\python\3.14\pythonw.exe' `
     -LauncherImplementationPath 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' `
     -ExpectedMode 'Cleanup'
 Assert-True (
@@ -512,17 +512,17 @@ Assert-True (
 ) '两层 hidden launcher wrapper 必须精确识别 launcher 与最终 runtime/implementation'
 
 foreach ($invalidHiddenCommand in @(
-    '"D:\Codex\tools\python314-official\pythonw.exe" -S -I -B -X utf8 "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
-    '"D:\Codex\tools\python314-official\pythonw.exe" -I -S -B -X utf8 injected "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
-    '"D:\Codex\tools\python314-official\pythonw.exe" -I -S -B -X utf8 "D:\Codex\.codex\hooks\lib\wrong.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
-    '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"'
+    '"D:\Dev\runtimes\python\3.14\pythonw.exe" -S -I -B -X utf8 "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
+    '"D:\Dev\runtimes\python\3.14\pythonw.exe" -I -S -B -X utf8 injected "D:\Codex\.codex\hooks\lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
+    '"D:\Dev\runtimes\python\3.14\pythonw.exe" -I -S -B -X utf8 "D:\Codex\.codex\hooks\lib\wrong.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"',
+    '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-behavior-guard.ps1"'
 )) {
     $invalidHiddenReference = Get-CodexHookWrapperReferenceFacts `
         -WrapperText $invalidHiddenCommand `
-        -RuntimePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        -RuntimePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -ImplementationPath 'D:\Codex\.codex\hooks\serena-behavior-guard.ps1' `
         -RuntimeId 'pwsh' `
-        -LauncherRuntimePath 'D:\Codex\tools\python314-official\pythonw.exe' `
+        -LauncherRuntimePath 'D:\Dev\runtimes\python\3.14\pythonw.exe' `
         -LauncherImplementationPath 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py'
     Assert-True ($invalidHiddenReference.parseState -cne 'matched') "hidden launcher 乱序/额外 token 必须拒绝：$invalidHiddenCommand"
 }
@@ -589,7 +589,7 @@ foreach ($prodFact in $productionDependencyFacts) {
         $prodFact.wrapperParseState -ceq 'not-applicable' -and
         $prodFact.dependencyState -ceq 'ready' -and
         $prodFact.launcherRuntimeId -ceq 'python' -and
-        $prodFact.launcherRuntimePath -ceq 'D:\Codex\tools\python315-official\python.exe' -and
+        $prodFact.launcherRuntimePath -ceq 'D:\Dev\runtimes\python\3.15\python.exe' -and
         $prodFact.launcherImplementationPath -ceq 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' -and
         $prodFact.launcherRuntimeExists -and
         $prodFact.launcherImplementationExists -and

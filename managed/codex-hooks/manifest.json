@@ -570,7 +570,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.cmd",
       "liveRelativePath": "codex-github-cli-guard.cmd",
-      "sha256": "f0a491a4ae31b069e8ed4cb0a21b19137310c2b82bc15106186c7246d0230047",
+      "sha256": "596621423793b29bad6e7fd7d6eb63abbdaf6121f92c7cecc205643886f62751",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -579,7 +579,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.ps1",
       "liveRelativePath": "codex-github-cli-guard.ps1",
-      "sha256": "0a41c9d42e8c80ab1793d0c4554da8772c32e8fdd4b7dbd61065a02b8670212e",
+      "sha256": "634be47e01dcc23154bb0622a1bf30647627ff1164a6ef9a25cc90a62cf5ef44",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -598,7 +598,7 @@
     {
       "relativePath": "hooks/codex-projectless-root-d.cmd",
       "liveRelativePath": "codex-projectless-root-d.cmd",
-      "sha256": "5cf8bcfae4907df658f887d36f34ac518641bed12f70ad8ff4c391069d5a3a0b",
+      "sha256": "11ebc54ee5a1ab96193d15f93304d3a49bd6521d15100b920d249a5d72b6afcc",
       "lifecycle": "active",
       "ownerHookIds": [
         "codex-state-policy"
@@ -635,7 +635,7 @@
     {
       "relativePath": "hooks/codex-state-preflight.cmd",
       "liveRelativePath": "codex-state-preflight.cmd",
-      "sha256": "94bb357abeff43e58fce05ec302b53b4e3432285f17de0cd0fa13b3dadfd063b",
+      "sha256": "f344de4767c1470ab2acc12db8874051e13c3ed89dba733756f143ed21bc2aaf",
       "lifecycle": "active",
       "ownerHookIds": [
         "codex-state-policy"
@@ -644,7 +644,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.cmd",
       "liveRelativePath": "codex-provider-stability-guard.cmd",
-      "sha256": "f95a720b801192102306ad05578129a05daae9e8e2d71a665595f92b1906765a",
+      "sha256": "14c89301035a7b3b08d9a63644c662b928eb28125ddff41a5cff3a9787e26d86",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -653,7 +653,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.ps1",
       "liveRelativePath": "codex-provider-stability-guard.ps1",
-      "sha256": "a761a88f40c79a5f2143b8a1196426626ffae44cffce891e9406f6c82549eb6b",
+      "sha256": "cc6c9d2926d796d4bd66382ee47551503ccf50925365979b5e14aa6cc83a72c3",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -662,7 +662,7 @@
     {
       "relativePath": "hooks/serena-reminder-guarded.cmd",
       "liveRelativePath": "serena-reminder-guarded.cmd",
-      "sha256": "9b9513dabcd6fe90377b90d0dd16137e7920d85e44b46ab465e64a15021f970b",
+      "sha256": "a80054194a862e06d2df21febfd3b523062d4c4d3898575373938f317bc870fe",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-reminder"
@@ -671,7 +671,7 @@
     {
       "relativePath": "hooks/serena-cleanup-guarded.cmd",
       "liveRelativePath": "serena-cleanup-guarded.cmd",
-      "sha256": "b5b8819c11af3a3b090a239672ce16ad1c95d48bb12056b74fc396b5c37debb2",
+      "sha256": "8d7fb8de153cee1f20db759868b70a54cfd0577d58820b3df2eab84fe6233f09",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-cleanup"
@@ -680,7 +680,7 @@
     {
       "relativePath": "hooks/serena-behavior-guard.ps1",
       "liveRelativePath": "serena-behavior-guard.ps1",
-      "sha256": "1fb5e8eeaf41c6895206bf695d1954ff3a5e3bea6525b8adf2f42890ed82daaf",
+      "sha256": "e3c920b612faa68f4e6d0d3c14264e8590870a5aee6b923143c275620ea945df",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-reminder",
@@ -691,7 +691,7 @@
     {
       "relativePath": "hooks/serena-activation-reminder.cmd",
       "liveRelativePath": "serena-activation-reminder.cmd",
-      "sha256": "d6a600264f23de554862eae83258191befdada3ad52ad5c263cdb2de3d8c347a",
+      "sha256": "35f5931a10b997325f6e705be306ea6cb9dd7e131fe23bf64e4f460cb7156978",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-activate"
@@ -709,7 +709,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.cmd",
       "liveRelativePath": "serena-dashboard-guard.cmd",
-      "sha256": "66c1cbd6c1d07ac221562e29c271ae10a505e87b4aa9c9d2e11cbd9d65861948",
+      "sha256": "15d6c4a83191c8c623a0539ec61813061a973ee598a5a8cb771fddd17a3a6b11",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"
@@ -718,7 +718,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.ps1",
       "liveRelativePath": "serena-dashboard-guard.ps1",
-      "sha256": "a3bb604822b0d712cc59d542f29136138902de108320039da51f0ca980b1b0e1",
+      "sha256": "49d0dac862121581dba3084115d0d5916e886e193cba4ab2086bf53bb6ed6c9d",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"
@@ -752,7 +752,7 @@
     {
       "relativePath": "hooks/lib/CodexGitHubCliGuardEntry.ps1",
       "liveRelativePath": "lib/CodexGitHubCliGuardEntry.ps1",
-      "sha256": "bf7239c8e24ca33d410e6f1c36855f187703f90a35e212a86386d9723740bad2",
+      "sha256": "a235c223bf41c5a6884be1c26c5757c8855af1b8d3999e505cd68ed9d25284a9",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"

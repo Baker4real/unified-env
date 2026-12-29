@@ -98,8 +98,8 @@ Assert-True (Test-Path -LiteralPath $launcherPath -PathType Leaf) '缺少 hidden
 
 $behaviorGuardSource = Get-Content -LiteralPath $behaviorGuardPath -Raw
 Assert-True (-not $behaviorGuardSource.Contains('auto-approve')) '行为 hook 不得恢复 Serena auto-approve。'
-Assert-True ($behaviorGuardSource.Contains("`$startInfo.Environment['SERENA_HOME'] = `$SerenaHome") -and $behaviorGuardSource.Contains("serenaHome = 'D:\Codex\.serena'")) 'behavior guard 自身必须隔离覆盖外部 SERENA_HOME。'
-Assert-True $behaviorGuardSource.Contains("'D:\Codex\tools\uv\bin\serena-hooks.exe'") 'behavior guard 必须固定官方 vendor。'
+Assert-True ($behaviorGuardSource.Contains("`$startInfo.Environment['SERENA_HOME'] = `$SerenaHome") -and $behaviorGuardSource.Contains("serenaHome = 'D:\agents\tooling\serena'")) 'behavior guard 自身必须隔离覆盖外部 SERENA_HOME。'
+Assert-True $behaviorGuardSource.Contains("'D:\Dev\tools\uv\bin\serena-hooks.exe'") 'behavior guard 必须固定官方 vendor。'
 Assert-True $behaviorGuardSource.Contains("'--client=codex'") 'behavior guard 必须固定 Codex client。'
 Assert-True $behaviorGuardSource.Contains('Complete-CodexHookProcessWithBoundedDrain') 'behavior guard 必须复用 bounded native drain。'
 Assert-True $behaviorGuardSource.Contains('Write-CodexHookLatestHealthCore') 'behavior guard 必须复用 strict health writer。'
@@ -110,7 +110,7 @@ Assert-True $behaviorGuardSource.Contains('Invoke-CodexSerenaSessionMutex') 'beh
 $scratchBase = [IO.Path]::GetFullPath((Join-Path $projectRoot '.scratch'))
 $fixtureRoot = Join-Path $scratchBase ("codex-serena-behavior-hooks-{0}" -f [guid]::NewGuid().ToString('N'))
 $fixtureHome = Join-Path $fixtureRoot '.serena'
-$vendorPath = 'D:\Codex\tools\uv\bin\serena-hooks.exe'
+$vendorPath = 'D:\Dev\tools\uv\bin\serena-hooks.exe'
 Assert-True ($fixtureRoot.StartsWith($scratchBase + '\', [StringComparison]::OrdinalIgnoreCase)) 'Serena fixture 必须严格位于项目 .scratch。'
 [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
 try {
@@ -238,7 +238,7 @@ finally {
 }
 '@
     $mutexHolderEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($mutexHolderScript))
-    $mutexHolder = Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    $mutexHolder = Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -Arguments @('-NoProfile', '-EncodedCommand', $mutexHolderEncoded) `
         -Environment @{ CODEX_TEST_SERENA_MUTEX_NAME = $mutexName; CODEX_TEST_SERENA_MUTEX_READY = $mutexReady; CODEX_TEST_SERENA_MUTEX_HOLD_SECONDS = '5' }
     try {
@@ -473,7 +473,7 @@ finally {
     Assert-True ($cleanupMutexSeed.ok -and (Test-Path -LiteralPath (Join-Path $guardFixtureHome "hook_data\$cleanupMutexSession") -PathType Container)) 'cleanup contention fixture 必须先建立 session state。'
     $cleanupMutexName = Get-CodexSerenaSessionMutexName -SerenaHome $guardFixtureHome -SessionId $cleanupMutexSession
     $cleanupMutexReady = Join-Path $guardFixtureRoot 'cleanup-mutex-ready.txt'
-    $cleanupMutexHolder = Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    $cleanupMutexHolder = Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -Arguments @('-NoProfile', '-EncodedCommand', $mutexHolderEncoded) `
         -Environment @{ CODEX_TEST_SERENA_MUTEX_NAME = $cleanupMutexName; CODEX_TEST_SERENA_MUTEX_READY = $cleanupMutexReady; CODEX_TEST_SERENA_MUTEX_HOLD_SECONDS = '5' }
     try {
@@ -510,7 +510,7 @@ finally {
     $cleanupTimeoutHashBefore = (Get-FileHash -LiteralPath $cleanupTimeoutCounter -Algorithm SHA256).Hash
     $cleanupTimeoutName = Get-CodexSerenaSessionMutexName -SerenaHome $guardFixtureHome -SessionId $cleanupTimeoutSession
     $cleanupTimeoutReady = Join-Path $guardFixtureRoot 'cleanup-timeout-ready.txt'
-    $cleanupTimeoutHolder = Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    $cleanupTimeoutHolder = Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -Arguments @('-NoProfile', '-EncodedCommand', $mutexHolderEncoded) `
         -Environment @{ CODEX_TEST_SERENA_MUTEX_NAME = $cleanupTimeoutName; CODEX_TEST_SERENA_MUTEX_READY = $cleanupTimeoutReady; CODEX_TEST_SERENA_MUTEX_HOLD_SECONDS = '8' }
     try {
@@ -550,7 +550,7 @@ finally {
     $abandonedMutexSession = 'abandoned-mutex-redacted'
     $abandonedMutexName = Get-CodexSerenaSessionMutexName -SerenaHome $guardFixtureHome -SessionId $abandonedMutexSession
     $abandonedMutexReady = Join-Path $guardFixtureRoot 'abandoned-mutex-ready.txt'
-    $abandonedMutexHolder = Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    $abandonedMutexHolder = Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -Arguments @('-NoProfile', '-EncodedCommand', $mutexHolderEncoded) `
         -Environment @{ CODEX_TEST_SERENA_MUTEX_NAME = $abandonedMutexName; CODEX_TEST_SERENA_MUTEX_READY = $abandonedMutexReady; CODEX_TEST_SERENA_MUTEX_HOLD_SECONDS = '5' }
     try {
@@ -582,7 +582,7 @@ exit 0
 '@
     $guardCoreChildEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($guardCoreChildScript))
     function Start-GuardCoreChild([string]$Behavior, [string]$InputText) {
-        Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+        Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
             -Arguments @('-NoProfile', '-EncodedCommand', $guardCoreChildEncoded) `
             -Environment @{
                 CODEX_TEST_SERENA_GUARD_PATH = $behaviorGuardPath
@@ -601,7 +601,7 @@ exit 0
     Assert-True ($concurrentCleanupSeed.ok -and (Test-Path -LiteralPath (Join-Path $guardFixtureHome "hook_data\$concurrentCleanupSession") -PathType Container)) '并发 cleanup fixture 必须先建立 session state。'
     $concurrentCleanupName = Get-CodexSerenaSessionMutexName -SerenaHome $guardFixtureHome -SessionId $concurrentCleanupSession
     $concurrentCleanupReady = Join-Path $guardFixtureRoot 'cleanup-concurrent-ready.txt'
-    $concurrentCleanupHolder = Start-NoWindowProcess -FilePath 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' `
+    $concurrentCleanupHolder = Start-NoWindowProcess -FilePath 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' `
         -Arguments @('-NoProfile', '-EncodedCommand', $mutexHolderEncoded) `
         -Environment @{ CODEX_TEST_SERENA_MUTEX_NAME = $concurrentCleanupName; CODEX_TEST_SERENA_MUTEX_READY = $concurrentCleanupReady; CODEX_TEST_SERENA_MUTEX_HOLD_SECONDS = '2' }
     $concurrentCleanupFirst = $null
@@ -922,13 +922,13 @@ foreach ($hookId in $expectedBehaviorModes.Keys) {
     $expectedArguments = @(
         '-I', '-S', '-B', '-X', 'utf8',
         'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py',
-        'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe',
+        'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe',
         '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
         '-File', 'D:\Codex\.codex\hooks\serena-behavior-guard.ps1',
         '-Mode', $expectedMode,
         ';', 'exit', '$LASTEXITCODE'
     )
-    Assert-Equal ([string]$hook.commandPath) 'D:\Codex\tools\python315-official\python.exe' "$hookId 必须通过受管 python.exe 直接调用 hidden-console-launcher.py。"
+    Assert-Equal ([string]$hook.commandPath) 'D:\Dev\runtimes\python\3.15\python.exe' "$hookId 必须通过受管 python.exe 直接调用 hidden-console-launcher.py。"
     Assert-True ($null -eq $hook.wrapperPath) "$hookId wrapperPath 必须为 null（脱离 .cmd 包装器）。"
     Assert-Equal ([string]$hook.launcherRuntimeId) 'python' "$hookId launcherRuntimeId 必须固定为 python。"
     Assert-Equal ([string]$hook.launcherImplementationPath) 'D:\Codex\.codex\hooks\lib\hidden-console-launcher.py' "$hookId launcherImplementationPath 必须固定。"

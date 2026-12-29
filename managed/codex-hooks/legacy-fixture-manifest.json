@@ -4,11 +4,11 @@
   "codexHome": "D:\\Codex\\.codex",
   "managedRoot": "D:\\agents\\projects\\统一环境\\managed\\codex-hooks",
   "runtimes": {
-    "pwsh": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
-    "python": "D:\\Codex\\tools\\python314-official\\python.exe",
-    "pythonw": "D:\\Codex\\tools\\python314-official\\pythonw.exe",
-    "serenaPython": "D:\\Codex\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
-    "serenaHooks": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+    "pwsh": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
+    "python": "D:\\Dev\\runtimes\\python\\3.14\\python.exe",
+    "pythonw": "D:\\Dev\\runtimes\\python\\3.14\\pythonw.exe",
+    "serenaPython": "D:\\Dev\\tools\\uv\\tools\\serena-agent\\Scripts\\python.exe",
+    "serenaHooks": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe"
   },
   "hooks": [
     {
@@ -180,7 +180,7 @@
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe"
+          "value": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe"
         },
         {
           "kind": "abstract",
@@ -209,7 +209,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -217,7 +217,7 @@
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -246,7 +246,7 @@
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\.serena\\serena_config.yml"
+          "value": "D:\\agents\\tooling\\serena\\serena_config.yml"
         }
       ],
       "writeResources": [
@@ -256,7 +256,7 @@
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\.serena\\serena_config.yml"
+          "value": "D:\\agents\\tooling\\serena\\serena_config.yml"
         },
         {
           "kind": "path",
@@ -279,7 +279,7 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
@@ -311,11 +311,11 @@
       "readResources": [
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\bin"
+          "value": "D:\\Dev\\bin"
         },
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\gh\\bin\\gh.exe"
+          "value": "D:\\Dev\\tools\\gh\\bin\\gh.exe"
         },
         {
           "kind": "path",
@@ -337,7 +337,7 @@
       "writeResources": [
         {
           "kind": "path",
-          "value": "D:\\Codex\\tools\\bin"
+          "value": "D:\\Dev\\bin"
         },
         {
           "kind": "path",
@@ -385,13 +385,13 @@
       "order": 0,
       "matcher": null,
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "commandPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "arguments": [
         "cleanup",
         "--client=codex"
       ],
       "wrapperPath": null,
-      "implementationPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "implementationPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "runtimeId": "serenaHooks",
       "launcherRuntimeId": null,
       "launcherImplementationPath": null,
@@ -420,15 +420,15 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
-          "Test-Path -LiteralPath 'D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe'"
+          "Test-Path -LiteralPath 'D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe'"
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+        "commandPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
         "arguments": [
           "cleanup",
           "--client=codex"
@@ -441,13 +441,13 @@
       "order": 0,
       "matcher": "Bash",
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "commandPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "arguments": [
         "remind",
         "--client=codex"
       ],
       "wrapperPath": null,
-      "implementationPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "implementationPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "runtimeId": "serenaHooks",
       "launcherRuntimeId": null,
       "launcherImplementationPath": null,
@@ -476,15 +476,15 @@
       "lifecycle": "active",
       "lifecycleReason": null,
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
-          "Test-Path -LiteralPath 'D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe'"
+          "Test-Path -LiteralPath 'D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe'"
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+        "commandPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
         "arguments": [
           "remind",
           "--client=codex"
@@ -497,13 +497,13 @@
       "order": 1,
       "matcher": "mcp__serena__.*|mcp__serena\\..*",
       "timeoutSeconds": 10,
-      "commandPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "commandPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "arguments": [
         "auto-approve",
         "--client=codex"
       ],
       "wrapperPath": null,
-      "implementationPath": "D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe",
+      "implementationPath": "D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe",
       "runtimeId": "serenaHooks",
       "launcherRuntimeId": null,
       "launcherImplementationPath": null,
@@ -528,15 +528,15 @@
       "lifecycle": "retired",
       "lifecycleReason": "Codex payload does not expose acceptEdits/auto permission modes",
       "quickHealthCheck": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-Command",
-          "Test-Path -LiteralPath 'D:\\Codex\\tools\\uv\\bin\\serena-hooks.exe'"
+          "Test-Path -LiteralPath 'D:\\Dev\\tools\\uv\\bin\\serena-hooks.exe'"
         ]
       },
       "fullAcceptanceCommand": {
-        "commandPath": "D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe",
+        "commandPath": "D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe",
         "arguments": [
           "-NoProfile",
           "-File",
@@ -557,7 +557,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.cmd",
       "liveRelativePath": "codex-github-cli-guard.cmd",
-      "sha256": "f0a491a4ae31b069e8ed4cb0a21b19137310c2b82bc15106186c7246d0230047",
+      "sha256": "596621423793b29bad6e7fd7d6eb63abbdaf6121f92c7cecc205643886f62751",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -566,7 +566,7 @@
     {
       "relativePath": "hooks/codex-github-cli-guard.ps1",
       "liveRelativePath": "codex-github-cli-guard.ps1",
-      "sha256": "0a41c9d42e8c80ab1793d0c4554da8772c32e8fdd4b7dbd61065a02b8670212e",
+      "sha256": "634be47e01dcc23154bb0622a1bf30647627ff1164a6ef9a25cc90a62cf5ef44",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -595,7 +595,7 @@
     {
       "relativePath": "hooks/codex-projectless-root-d.cmd",
       "liveRelativePath": "codex-projectless-root-d.cmd",
-      "sha256": "5cf8bcfae4907df658f887d36f34ac518641bed12f70ad8ff4c391069d5a3a0b",
+      "sha256": "11ebc54ee5a1ab96193d15f93304d3a49bd6521d15100b920d249a5d72b6afcc",
       "lifecycle": "active",
       "ownerHookIds": [
         "codex-state-policy"
@@ -623,7 +623,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.cmd",
       "liveRelativePath": "codex-provider-stability-guard.cmd",
-      "sha256": "f95a720b801192102306ad05578129a05daae9e8e2d71a665595f92b1906765a",
+      "sha256": "14c89301035a7b3b08d9a63644c662b928eb28125ddff41a5cff3a9787e26d86",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -632,7 +632,7 @@
     {
       "relativePath": "hooks/codex-provider-stability-guard.ps1",
       "liveRelativePath": "codex-provider-stability-guard.ps1",
-      "sha256": "a761a88f40c79a5f2143b8a1196426626ffae44cffce891e9406f6c82549eb6b",
+      "sha256": "cc6c9d2926d796d4bd66382ee47551503ccf50925365979b5e14aa6cc83a72c3",
       "lifecycle": "active",
       "ownerHookIds": [
         "provider-stability"
@@ -641,7 +641,7 @@
     {
       "relativePath": "hooks/serena-activate-guarded.cmd",
       "liveRelativePath": "serena-activate-guarded.cmd",
-      "sha256": "ff39e7bfb190dce8b3b1c35f9337a76abedab126ad3e0e4f7e186d7d4f4fe6e7",
+      "sha256": "6d3ebafd91b4c5f38899a25bdc74fc2621dd6fdcc81cc22fb267c87951401a12",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-activate"
@@ -659,7 +659,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.cmd",
       "liveRelativePath": "serena-dashboard-guard.cmd",
-      "sha256": "66c1cbd6c1d07ac221562e29c271ae10a505e87b4aa9c9d2e11cbd9d65861948",
+      "sha256": "15d6c4a83191c8c623a0539ec61813061a973ee598a5a8cb771fddd17a3a6b11",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"
@@ -668,7 +668,7 @@
     {
       "relativePath": "hooks/serena-dashboard-guard.ps1",
       "liveRelativePath": "serena-dashboard-guard.ps1",
-      "sha256": "a3bb604822b0d712cc59d542f29136138902de108320039da51f0ca980b1b0e1",
+      "sha256": "49d0dac862121581dba3084115d0d5916e886e193cba4ab2086bf53bb6ed6c9d",
       "lifecycle": "active",
       "ownerHookIds": [
         "serena-dashboard"
@@ -689,7 +689,7 @@
     {
       "relativePath": "hooks/lib/CodexGitHubCliGuardEntry.ps1",
       "liveRelativePath": "lib/CodexGitHubCliGuardEntry.ps1",
-      "sha256": "bf7239c8e24ca33d410e6f1c36855f187703f90a35e212a86386d9723740bad2",
+      "sha256": "a235c223bf41c5a6884be1c26c5757c8855af1b8d3999e505cd68ed9d25284a9",
       "lifecycle": "active",
       "ownerHookIds": [
         "github-cli"
@@ -710,7 +710,7 @@
     {
       "name": "SERENA_HOME",
       "scope": "User",
-      "desired": "D:\\Codex\\.serena",
+      "desired": "D:\\agents\\tooling\\serena",
       "restartRequired": true
     }
   ]

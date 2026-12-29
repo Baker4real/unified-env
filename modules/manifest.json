@@ -195,6 +195,7 @@
           "tests/Test-CodexHostHookAuthority.ps1",
           "tests/Test-CodexHostHookReconciliation.ps1",
           "tests/Test-CodexLocalHealthGuards.ps1",
+          "tests/Test-CodexPretoolGuard.ps1",
           "tests/Test-CodexRemotePluginCatalogGuard.ps1",
           "tests/Test-CodexRemotePluginCatalogGuardDeployment.ps1",
           "tests/Test-CodexRemotePluginCatalogGuardHardening.ps1",

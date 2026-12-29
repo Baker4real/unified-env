@@ -49,9 +49,9 @@ $fixture=Join-Path $projectRoot 'reports\codex-hook-config-test'
 if(Test-Path -LiteralPath $fixture){Remove-Item -LiteralPath $fixture -Recurse -Force}
 [IO.Directory]::CreateDirectory($fixture)|Out-Null
 try{
-$toml=Join-Path $fixture 'fixture.toml';[IO.File]::WriteAllText($toml,$output,[Text.UTF8Encoding]::new($false));$python='D:\Codex\tools\python314-official\python.exe'
+$toml=Join-Path $fixture 'fixture.toml';[IO.File]::WriteAllText($toml,$output,[Text.UTF8Encoding]::new($false));$python='D:\Dev\runtimes\python\3.14\python.exe'
 $tomlResult=Invoke-HiddenProcess $python @('-c','import pathlib,sys,tomllib; tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))',$toml);if($tomlResult.exitCode -ne 0){throw 'Python tomllib 验证失败'}
-$yamlPath=Join-Path $fixture 'fixture.yml';[IO.File]::WriteAllText($yamlPath,$yamlOut,[Text.UTF8Encoding]::new($false));$serenaPython='D:\Codex\tools\uv\tools\serena-agent\Scripts\python.exe'
+$yamlPath=Join-Path $fixture 'fixture.yml';[IO.File]::WriteAllText($yamlPath,$yamlOut,[Text.UTF8Encoding]::new($false));$serenaPython='D:\Dev\tools\uv\tools\serena-agent\Scripts\python.exe'
 $yamlResult=Invoke-HiddenProcess $serenaPython @('-c','import pathlib,sys,yaml; value=yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")); assert isinstance(value,dict)',$yamlPath);if($yamlResult.exitCode -ne 0){throw 'PyYAML shape 验证失败'}
 foreach($tomlText in @($scalarArrayOut,$scalarTableOut)){[IO.File]::WriteAllText($toml,$tomlText,[Text.UTF8Encoding]::new($false));$scalarResult=Invoke-HiddenProcess $python @('-c','import pathlib,sys,tomllib; value=tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")); assert isinstance(value,dict)',$toml);if($scalarResult.exitCode -ne 0){throw 'scalar replacement 后 tomllib 验证失败'}}
 $badYaml=Join-Path $fixture 'malformed.yml';[IO.File]::WriteAllText($badYaml,"web_dashboard: [`n",[Text.UTF8Encoding]::new($false));$badYamlResult=Invoke-HiddenProcess $serenaPython @('-c','import pathlib,sys,yaml; yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))',$badYaml);Assert-True ($badYamlResult.exitCode -ne 0) 'malformed YAML 必须被 PyYAML 拒绝'
@@ -99,11 +99,11 @@ Assert-True (($providerHook.quickHealthCheck.arguments -join ',') -ceq '-CheckOn
 Assert-True (($providerHook.fullAcceptanceCommand.arguments -join ',') -ceq '-Json,-CheckNetwork') 'provider full acceptance 必须保留 Task 8 的真实 network 验收；Task 7 另走只读 quick check'
 Assert-True (($stateHook.quickHealthCheck.arguments -join ',') -ceq '--check-only,--json') 'state quick check 必须只读'
 Assert-True (($stateHook.fullAcceptanceCommand.arguments -join ',') -ceq '--check-only,--json') 'state postcheck 必须只读'
-Assert-True ($dashboardHook.quickHealthCheck.commandPath -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and ($dashboardHook.quickHealthCheck.arguments -join ' ') -ceq "-NoProfile -Command Test-Path -LiteralPath 'D:\Codex\.codex\hooks\serena-dashboard-guard.cmd'") 'dashboard quick check 必须为固定 wrapper 存在性 static acceptance'
+Assert-True ($dashboardHook.quickHealthCheck.commandPath -ceq 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' -and ($dashboardHook.quickHealthCheck.arguments -join ' ') -ceq "-NoProfile -Command Test-Path -LiteralPath 'D:\Codex\.codex\hooks\serena-dashboard-guard.cmd'") 'dashboard quick check 必须为固定 wrapper 存在性 static acceptance'
 Assert-True (($dashboardHook.fullAcceptanceCommand.arguments -join ',') -ceq '-CheckOnly,-Json') 'dashboard acceptance 必须只读'
 $expectedActivateFullAcceptance = @('-NoProfile','-File','D:\Codex\.codex\hooks\serena-behavior-guard.ps1','-Mode','ActivationAcceptance')
 Assert-True (
-    $activateHook.fullAcceptanceCommand.commandPath -ceq 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe' -and
+    $activateHook.fullAcceptanceCommand.commandPath -ceq 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe' -and
     (@($activateHook.fullAcceptanceCommand.arguments) -join "`0") -ceq ($expectedActivateFullAcceptance -join "`0")
 ) 'activate full acceptance 必须走固定、无残留的受控验收模式'
 foreach($hook in @($providerHook,$stateHook,$dashboardHook)){

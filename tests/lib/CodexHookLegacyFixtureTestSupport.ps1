@@ -46,7 +46,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/codex-projectless-root-d.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\python314-official\python.exe" "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*'
+                '"D:\Dev\runtimes\python\3.14\python.exe" "D:\Codex\.codex\hooks\codex-state-policy-guard.py" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -54,7 +54,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/codex-provider-stability-guard.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1" %*'
+                '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\codex-provider-stability-guard.ps1" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -62,7 +62,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/serena-activate-guarded.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-activate-guarded.ps1" %*'
+                '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-activate-guarded.ps1" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -70,7 +70,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/serena-dashboard-guard.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-dashboard-guard.ps1" %*'
+                '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\serena-dashboard-guard.ps1" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -78,7 +78,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/codex-state-preflight.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\python315-official\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Codex\tools\python315-official\python.exe" -I -S -B -X utf8 "%~dp0codex-state-preflight.py" %*'
+                '"D:\Dev\runtimes\python\3.15\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Dev\runtimes\python\3.15\python.exe" -I -S -B -X utf8 "%~dp0codex-state-preflight.py" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -86,7 +86,7 @@ function Get-CodexHookRemovedLegacyCmdSamples {
         'hooks/codex-github-cli-guard.cmd' = (
             @(
                 '@echo off'
-                '"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\codex-github-cli-guard.ps1" %*'
+                '"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -File "D:\Codex\.codex\hooks\codex-github-cli-guard.ps1" %*'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -95,8 +95,8 @@ function Get-CodexHookRemovedLegacyCmdSamples {
             @(
                 '@echo off'
                 'setlocal'
-                'set "SERENA_HOME=D:\Codex\.serena"'
-                '"D:\Codex\tools\python315-official\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Activation'
+                'set "SERENA_HOME=D:\agents\tooling\serena"'
+                '"D:\Dev\runtimes\python\3.15\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Activation'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -105,8 +105,8 @@ function Get-CodexHookRemovedLegacyCmdSamples {
             @(
                 '@echo off'
                 'setlocal'
-                'set "SERENA_HOME=D:\Codex\.serena"'
-                '"D:\Codex\tools\python315-official\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Cleanup'
+                'set "SERENA_HOME=D:\agents\tooling\serena"'
+                '"D:\Dev\runtimes\python\3.15\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Cleanup'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"
@@ -115,8 +115,8 @@ function Get-CodexHookRemovedLegacyCmdSamples {
             @(
                 '@echo off'
                 'setlocal'
-                'set "SERENA_HOME=D:\Codex\.serena"'
-                '"D:\Codex\tools\python315-official\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Codex\tools\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Reminder'
+                'set "SERENA_HOME=D:\agents\tooling\serena"'
+                '"D:\Dev\runtimes\python\3.15\pythonw.exe" -I -S -B -X utf8 "%~dp0lib\hidden-console-launcher.py" "D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0serena-behavior-guard.ps1" -Mode Reminder'
                 'exit /b %ERRORLEVEL%'
                 ''
             ) -join "`r`n"

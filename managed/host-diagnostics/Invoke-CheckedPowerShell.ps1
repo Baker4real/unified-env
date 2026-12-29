@@ -225,6 +225,30 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
     }
 }
 
+# PowerShell splits an unquoted single-dash argument starting with a letter/underscore at '.', turning e.g.
+# '-deepseek-v4.1-flash-1214' or '-Dfoo.bar=1' into two adjacent argv tokens ('-deepseek-v4' and '.1-flash-1214'),
+# even after '--'. Double-dash flags ('--http1.1'), negative numbers ('-1.5'), colon-bound parameters
+# ('-Path:a.txt'), quoted arguments and tokens after '--%' do not produce adjacent CommandParameterAst + '.' elements.
+foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    $elements = @($command.CommandElements)
+    for ($index = 1; $index -lt $elements.Count - 1; $index++) {
+        $current = $elements[$index]
+        $next = $elements[$index + 1]
+        $isSplitParamHead =
+            ($current -is [System.Management.Automation.Language.CommandParameterAst] -and $null -eq $current.Argument) -or
+            ($current -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+             $current.StringConstantType -eq 'BareWord' -and
+             $current.Extent.Text -cmatch '^-[A-Za-z_]')
+        if ($isSplitParamHead -and
+            $current.Extent.EndOffset -eq $next.Extent.StartOffset -and
+            $next.Extent.Text.StartsWith('.')) {
+            [Console]::Error.WriteLine(('CheckedPowerShell native-argument-error reason=unquoted-parameter-dot line={0} column={1}; PowerShell splits unquoted ''.'' after ''-flag'' into two argv tokens (quote the whole argument, e.g. ''-deepseek-v4.1-flash-1214'')' -f
+                $current.Extent.StartLineNumber, $current.Extent.StartColumnNumber))
+            exit 2
+        }
+    }
+}
+
 # Native argv does not expand Windows wildcard paths, and in non-TTY subshells rg without a
 # search path or upstream pipeline waits on stdin (or reads empty stdin) instead of searching ".".
 # Classify only a completely static, recognized rg invocation; a glob or regexp option's value

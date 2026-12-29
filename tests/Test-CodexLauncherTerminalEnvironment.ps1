@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
-$launcherRoot = 'D:\Codex\tools\codex-launcher'
+$launcherRoot = 'D:\Codex\launcher'
 $projectPath = Join-Path $launcherRoot 'CodexLauncher.csproj'
 $assemblyPath = Join-Path $launcherRoot 'bin\Release\net6.0\codex-launcher.dll'
-$dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+$dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 function Invoke-HiddenProcess {
     param([Parameter(Mandatory)][string]$FilePath,[Parameter()][string[]]$Arguments=@())

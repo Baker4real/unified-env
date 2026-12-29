@@ -117,6 +117,16 @@ function runSelfTest() {
       'deny'
     ],
     [
+      'deny unquoted single-dash dot argument',
+      { toolCall: { name: 'run_command', args: { CommandLine: "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214" } }, cwd: 'D:\\repo' },
+      'deny'
+    ],
+    [
+      'allow quoted single-dash dot argument',
+      { toolCall: { name: 'run_command', args: { CommandLine: "& 'D:\\Apps\\magpie\\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'" } }, cwd: 'D:\\repo' },
+      'allow'
+    ],
+    [
       'deny trailing exit',
       { toolCall: { name: 'run_command', args: { CommandLine: 'Get-ChildItem .; exit 0' } }, cwd: 'D:\\repo' },
       'deny'

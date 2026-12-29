@@ -69,13 +69,13 @@ $fullOutput = Join-Path $testRoot "full"
 $pathReparseOutput = Join-Path $testRoot "path-reparse"
 $deviceNamespaceOutput = Join-Path $testRoot "device-namespace"
 $unsafeEnvBaseOutput = Join-Path $testRoot "unsafe-env-base"
-$managedPythonLauncher = "D:\Codex\tools\bin\python.exe"
-$managedPythonRuntime = "D:\Codex\tools\python315-official\python.exe"
+$managedPythonLauncher = "D:\Dev\bin\python.exe"
+$managedPythonRuntime = "D:\Dev\runtimes\python\3.15\python.exe"
 $managedPythonAliases = @(
     $managedPythonLauncher,
-    "D:\Codex\tools\bin\python3.exe",
-    "D:\Codex\tools\bin\python3.15.exe",
-    "D:\Codex\tools\bin\python315.exe"
+    "D:\Dev\bin\python3.exe",
+    "D:\Dev\bin\python3.15.exe",
+    "D:\Dev\bin\python315.exe"
 )
 
 $testSource = Get-Content -Raw -LiteralPath $PSCommandPath

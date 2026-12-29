@@ -88,6 +88,10 @@
 //  27. Write and Edit tool calls whose existing target file starts with `<!-- AGENTS-SYNC:GENERATED`: editing a
 //      generated host loading file causes Target drift (exit 3) on the next sync. Changes go to AGENTS.shared.md or
 //      AGENTS.<host>.md, followed by Manual-Sync-AgentsMd.ps1 -Mode Apply.
+//  28. PowerShell single-dash arguments starting with a letter/underscore that contain an unquoted dot (e.g.
+//      `-deepseek-v4.1-flash-1214`, `-Dfoo.bar=1`, `-v1.0`, even after `--`): PowerShell splits them at `.` into two
+//      argv tokens (`-deepseek-v4` and `.1-flash-1214`). Double-dash flags (`--http1.1`), negative numbers (`-1.5`),
+//      colon-bound parameters (`-Path:a.txt`), quoted strings, here-strings, comments and tokens after `--%` pass.
 // The Stop hook file is imported for rules 23 and 24 after stdin is read; if it fails to load or lacks the exports,
 // those two allow and the rest still run.
 // Each rule's scope, workarounds and live checks are documented in
@@ -483,6 +487,37 @@ function explorerDecision(command, cwd, io) {
 // Quoted values, variables ($x), subexpressions and splats are skipped. The value stops at parens or shell
 // separators (`;`, `|`, `&`, `}`), so neither a trailing `;` nor an array comma between subexpressions is captured.
 const UNQUOTED_COMMA_LIST = /(?:^|\s)(--[a-z][\w-]*)\s+(?!['"$@({])([^\s'"`();|&}]*,[^\s'"`();|&}]*)/i
+
+// Rule 28. Unquoted single-dash arguments starting with a letter/underscore and containing a dot: PowerShell splits
+// `-foo.bar` into `-foo` and `.bar` (even after `--`). Double-dash flags, negative numbers, colon-bound parameters
+// (`-Path:a.txt`), quoted strings, here-strings, comments and tokens after `--%` are unaffected.
+const UNQUOTED_DOT_PARAMETER = /(?:[ \t]|\x01\r?\n[ \t]*)(-[A-Za-z_][^\s:,.'"`\x01;|&(){}<>$]*)(\.[^\s'"`\x01;|&(){}<>]*)/g
+
+export function unquotedDotParameter(command) {
+  const code = powerShellCode(command).replace(/(?:^|[ \t])--%[^\r\n]*/gm, m => ' '.repeat(m.length))
+  for (const match of code.matchAll(UNQUOTED_DOT_PARAMETER)) {
+    const prefix = match[1]
+    const dotTail = match[2]
+    const start = match.index + match[0].length - prefix.length - dotTail.length
+    let end = start + prefix.length + dotTail.length
+    if (SINGLE_QUOTES.has(command[end]) || DOUBLE_QUOTES.has(command[end])) {
+      end = skipQuotedText(command, end)
+    }
+    return {
+      prefix,
+      suffix: command.slice(start + prefix.length, end),
+      token: command.slice(start, end)
+    }
+  }
+  return null
+}
+
+function unquotedDotParameterReason(hit) {
+  const quoted = `'${hit.token.replace(/'/g, "''")}'`
+  return `PowerShell 会把未加引号、以单连字符开头且含点号的参数在 . 处拆成两段 argv：${hit.token} 会被拆成 ${hit.prefix} 和 ${hit.suffix}（即使前面有 -- 也会拆）。` +
+    `请用单引号整体包裹写成 ${quoted}，先赋给字符串变量再传入，或改由 Python subprocess.run([...]) 列表传参` +
+    `（${GUIDANCE}\\windows-pwsh-command-guidelines\\native-cli-arguments.md）。`
+}
 
 // git clone options that take a separate value, so the value is not mistaken for the source repository.
 const CLONE_VALUE_OPTIONS = new Set([
@@ -1983,6 +2018,8 @@ export function evaluate(payload, io = defaultIo) {
     if (match) {
       return `PowerShell 会把未加引号的逗号列表拆成多个参数：${match[1]} ${match[2]} 要写成 ${match[1]} '${match[2]}'，或先放进变量再传入（D:\\Codex\\.codex\\docs\\agent-guidance\\windows-pwsh-command-guidelines.md 第 9 条）。`
     }
+    const dotParam = unquotedDotParameter(command)
+    if (dotParam) return unquotedDotParameterReason(dotParam)
     const wildPath = rgWildcardPath(command)
     if (wildPath) return rgWildcardReason(wildPath)
     if (LIKE_DOUBLE_QUESTION.test(command)) {
@@ -2079,6 +2116,32 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'Select-Object Name,Length', false],
     ['PowerShell', '"{0} {1}" -f (git -C a rev-parse --short HEAD), (git -C b rev-parse --short HEAD)', false],
     ['Bash', 'gh issue list --json number,title', false],
+    // Rule 28: PowerShell splits unquoted single-dash arguments starting with a letter/underscore at '.'.
+    ['PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214", true],
+    [TERMINAL_TOOL, 'magpie provider models ai -deepseek-v4.1-flash-1214', true],
+    ['PowerShell', 'java -Dfoo.bar=1 Main', true],
+    ['PowerShell', 'foo -v1.0', true],
+    ['PowerShell', 'foo -flag=1.2', true],
+    ['PowerShell', 'foo -- -a.b', true],
+    ['PowerShell', 'foo -Dfoo.bar="baz"', true],
+    ['PowerShell', 'magpie provider models ai `\n  -deepseek-v4.1-flash-1214', true],
+    ['PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai '-deepseek-v4.1-flash-1214'", false],
+    ['PowerShell', 'magpie provider models ai "-deepseek-v4.1-flash-1214"', false],
+    ['PowerShell', 'curl --http1.1 https://example.com', false],
+    ['PowerShell', 'foo --deepseek-v4.1-flash-1214', false],
+    ['PowerShell', 'git log -1.5', false],
+    ['PowerShell', 'foo -1a.b', false],
+    ['PowerShell', 'foo -.5', false],
+    ['PowerShell', 'Get-Item -Path:foo.bar', false],
+    ['PowerShell', 'git diff -U0 .', false],
+    ['PowerShell', 'python -m http.server', false],
+    ['PowerShell', "foo -flag='1.2'", false],
+    ['PowerShell', 'foo --% -a.b', false],
+    ['PowerShell', 'python -c "print(-a.b)"', false],
+    ['PowerShell', 'Write-Output "note: -deepseek-v4.1-flash-1214"', false],
+    ['PowerShell', "# magpie -deepseek-v4.1-flash-1214\nGet-Date", false],
+    ['PowerShell', "git commit -m @'\nfix: -deepseek-v4.1-flash-1214\n'@", false],
+    ['Bash', 'magpie provider models ai -deepseek-v4.1-flash-1214', false],
     ['Read', 'Remove-Item -Recurse x', false],
     ['Bash', 'git clone /d/agents/knowledge-base /d/Codex/temp/kb', true],
     ['PowerShell', 'git clone D:\\agents\\knowledge-base D:\\agents\\tmp\\kb', true],
@@ -2597,7 +2660,11 @@ if (process.argv.includes('--self-test')) {
       'Rule 3 empty-bin reason points to governed EmptyPlan under explicit user permission'],
     [reason('PowerShell', 'gh search repos x --json fullName,language; Write-Output ok').includes("--json 'fullName,language'") &&
       !reason('PowerShell', 'gh search repos x --json fullName,language; Write-Output ok').includes("language;'"),
-      'Rule 4 strips trailing statement separator ; from unquoted comma list suggestion']
+      'Rule 4 strips trailing statement separator ; from unquoted comma list suggestion'],
+    [reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes("'-deepseek-v4.1-flash-1214'") &&
+      reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes('-deepseek-v4') &&
+      reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes('.1-flash-1214'),
+      'Rule 28 explains the split and suggests quoting the full token']
   ]
   for (const [ok, label] of checks) {
     if (!ok) {

@@ -1304,6 +1304,38 @@ Assert-Case 'preflight diagnoses unquoted comma after parameter token on native 
     }
 }
 
+Assert-Case 'preflight rejects unquoted dot in single-dash native argument without exposing source' {
+    $invalidCases = @(
+        "& 'D:/Apps/magpie/magpie.com' provider models ai -deepseek-v4.1-flash-1214; 'PARAM-DOT-SECRET-SENTINEL'",
+        "java -Dfoo.bar=1 Main",
+        "foo -v1.0",
+        "foo -- -a.b"
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'native-argument-error reason=unquoted-parameter-dot line=1 column=\d+') {
+            throw "Unquoted parameter dot was not diagnosed ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('PARAM-DOT-SECRET-SENTINEL')) {
+            throw 'Unquoted parameter dot rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "& 'D:/Apps/magpie/magpie.com' provider models ai '-deepseek-v4.1-flash-1214'",
+        "curl --http1.1 https://example.com",
+        "git log -1.5",
+        "Get-Item -Path:foo.bar",
+        "git diff -U0 .",
+        "foo --% -a.b"
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Valid quoted or non-splitting dot argument was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
+    }
+}
+
 Assert-Case 'preflight rejects Get-PnpDevice -Class without -ErrorAction Ignore or SilentlyContinue' {
     $invalidCases = @(
         "Get-PnpDevice -Class @('Keyboard', 'Bluetooth') -ErrorAction Stop; 'PNP-CLASS-SECRET-SENTINEL'",

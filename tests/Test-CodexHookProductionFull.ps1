@@ -52,7 +52,7 @@ function Invoke-CompetingFileWrite {
     $literal="'"+$Path.Replace("'","''")+"'";$payload=[Convert]::ToBase64String($Bytes)
     $command="try { [IO.File]::WriteAllBytes($literal,[Convert]::FromBase64String('$payload')); exit 0 } catch [IO.IOException] { exit (`$_.Exception.HResult -band 0xffff) } catch { exit 254 }"
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $startInfo=[Diagnostics.ProcessStartInfo]::new();$startInfo.FileName='D:\Codex\tools\PowerShell\7.7.1\pwsh.exe';$startInfo.UseShellExecute=$false;$startInfo.CreateNoWindow=$true;$startInfo.RedirectStandardOutput=$true;$startInfo.RedirectStandardError=$true
+    $startInfo=[Diagnostics.ProcessStartInfo]::new();$startInfo.FileName='D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe';$startInfo.UseShellExecute=$false;$startInfo.CreateNoWindow=$true;$startInfo.RedirectStandardOutput=$true;$startInfo.RedirectStandardError=$true
     foreach($argument in @('-NoProfile','-EncodedCommand',$encoded)){[void]$startInfo.ArgumentList.Add($argument)}
     $process=[Diagnostics.Process]::new();$process.StartInfo=$startInfo;$started=$false
     try{
@@ -249,7 +249,7 @@ try {
 
     $result = Invoke-CodexHookProductionFullApplyCore -Profile $fixture.profile -EnvironmentReadValue $readEnvironment -EnvironmentWriteValue $writeEnvironment
     Assert-True ($result.applied -and -not $result.noOp) 'production full fixture apply 必须成功'
-    Assert-True ($environment.value -ceq 'D:\Codex\.serena') 'apply 必须写唯一 User SERENA_HOME'
+    Assert-True ($environment.value -ceq 'D:\agents\tooling\serena') 'apply 必须写唯一 User SERENA_HOME'
     $evidenceText = (Get-ChildItem -LiteralPath ([string]$result.evidenceDirectory) -File -Recurse | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue }) -join "`n"
     Assert-True ($evidenceText -notmatch 'D:\\Private\\serena-secret') 'evidence 不得明文保存 User SERENA_HOME 原值'
     foreach ($file in @($fixture.manifest.files)) {
@@ -312,7 +312,7 @@ try {
         Restore-CodexHookProductionFullCore -Profile $fixture.profile -EvidenceDirectory ([string]$result.evidenceDirectory) -EnvironmentReadValue $readEnvironment -EnvironmentWriteValue $writeEnvironment -TestBeforeEnvironmentRestoreWrite $environmentRace | Out-Null
     } 'environment restore 临写前 race 必须被 CAS 拒绝'
     Assert-True ($environmentRaceError -match 'environment restore CAS') 'environment race 必须命中临写前 CAS gate'
-    $environment.value='D:\Codex\.serena'
+    $environment.value='D:\agents\tooling\serena'
     $restore = Restore-CodexHookProductionFullCore -Profile $fixture.profile -EvidenceDirectory ([string]$result.evidenceDirectory) -EnvironmentReadValue $readEnvironment -EnvironmentWriteValue $writeEnvironment
     Assert-True ($restore.restored -and -not $restore.noOp) 'external restore 必须恢复完整状态'
     Assert-True ($environment.value -ceq 'D:\Private\serena-secret') 'restore 必须恢复 User SERENA_HOME 原值'

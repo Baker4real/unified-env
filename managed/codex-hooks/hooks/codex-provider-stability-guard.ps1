@@ -12,7 +12,7 @@ $scriptRoot=Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $configPath='D:\Codex\.codex\config.toml'
 $backupRoot='D:\Codex\.codex\backups_state\provider-stability-guard'
-$pythonPath='D:\Codex\tools\python314-official\python.exe'
+$pythonPath='D:\Dev\runtimes\python\3.14\python.exe'
 $mutexName='Local\CodexConfigTomlGuard'
 $proxyUrl='http://127.0.0.1:10808'
 $noProxy='localhost,127.0.0.1,::1'

@@ -4,6 +4,7 @@ function Get-InventoryCanonicalSharedRoots {
     [CmdletBinding()]
     param()
     return [string[]]@(
+        "D:\Dev",
         "D:\Codex\tools",
         "D:\Codex\envs",
         "D:\uv"

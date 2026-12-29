@@ -59,7 +59,7 @@ function Get-EnvironmentFingerprint {
 
 function Invoke-Guard([string]$Path, [string[]]$Arguments, [AllowEmptyString()][string]$InputText = '') {
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = 'D:\Codex\tools\PowerShell\7.7.1\pwsh.exe'
+    $startInfo.FileName = 'D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe'
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardInput = $true
@@ -90,7 +90,7 @@ function Invoke-Guard([string]$Path, [string[]]$Arguments, [AllowEmptyString()][
 $guardedFiles = @(
     'D:\Codex\.codex\config.toml',
     'D:\Codex\.codex\hooks.json',
-    'D:\Codex\tools\bin\gh.exe',
+    'D:\Dev\bin\gh.exe',
     'D:\agents\run-evidence\codex-hook-health\provider-stability.json',
     'D:\agents\run-evidence\codex-hook-health\github-cli.json'
 )
