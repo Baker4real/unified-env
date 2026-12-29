@@ -125,8 +125,9 @@ class SyncOfficeV2rayNRulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp" if Path(r"D:\agents\tmp").is_dir() else None) as td:
             ps_file = Path(td) / "generated-apply.ps1"
             ps_file.write_text(ps_code, encoding="utf-8")
+            checked_ps1 = Path(__file__).resolve().parents[2] / "managed" / "host-diagnostics" / "Invoke-CheckedPowerShell.ps1"
             chk = subprocess.run(
-                ["pwsh", "-NoProfile", "-File", r"D:\Codex\.codex\scripts\Invoke-CheckedPowerShell.ps1",
+                ["pwsh", "-NoProfile", "-File", str(checked_ps1),
                  "-ScriptPath", str(ps_file), "-CheckOnly"],
                 capture_output=True, text=True, timeout=30,
             )
