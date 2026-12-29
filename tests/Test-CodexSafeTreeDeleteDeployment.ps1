@@ -506,7 +506,8 @@ try {
         $process = Start-Process -FilePath 'pwsh' `
             -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $s9.ShimPath, '-Mode', 'Status') `
             -PassThru -WindowStyle Hidden
-        Start-Sleep -Milliseconds 1200
+        # 保留足够裕度覆盖冷启动 pwsh 开销，确保验证的是 shim 真正卡在 WaitOne 而非仍在启动。
+        Start-Sleep -Milliseconds 2500
         Assert-True (-not $process.HasExited) '外部持锁时 shim 调用必须被 gate 等待'
         if (-not $process.HasExited) { [void]$process.Kill() }
     } finally {

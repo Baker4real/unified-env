@@ -72,6 +72,7 @@ $broken = Join-Path $FixtureRoot 'broken.ps1'
 $commaLib = Join-Path $FixtureRoot 'comma-lib.ps1'
 $commaCaller = Join-Path $FixtureRoot 'comma-caller.ps1'
 $byteUnwrap = Join-Path $FixtureRoot 'byte-unwrap.ps1'
+$closureCall = Join-Path $FixtureRoot 'closure-call.ps1'
 Assert-True (Test-Path -LiteralPath $scriptPath -PathType Leaf) "Missing lint script: $scriptPath"
 [System.IO.File]::WriteAllText($unwraps, @'
 param([string[]]$CommandForTest)
@@ -125,6 +126,17 @@ $assigned = if ($snapshot.probe.safeToRead) { $snapshot.bytes } else { $null }
 $safeBytes = $null
 if ($snapshot.probe.safeToRead) { $safeBytes = $snapshot.bytes }
 '@, $utf8)
+[System.IO.File]::WriteAllText($closureCall, @'
+. (Join-Path $PSScriptRoot 'comma-lib.ps1')
+function Assert-Fixture([bool]$Ok) { if (-not $Ok) { throw 'bad' } }
+$tag = 'a'
+$badDirect = { Assert-Fixture ($tag -eq 'a') }.GetNewClosure()
+$badParen = ({ Assert-Fixture ($tag -eq 'a') }).GetNewClosure()
+$badDotSourced = { Get-CommaItems }.GetNewClosure()
+$goodVarsOnly = { [string]::IsNullOrEmpty($tag) }.GetNewClosure()
+$goodInnerFn = { function Local-Ok { $true }; Local-Ok }.GetNewClosure()
+$goodPlain = { param($d) Assert-Fixture ($d.tag -eq 'a') }
+'@, $utf8)
 
 # Run the full repo check in 1 real outer pwsh CLI subprocess (verifying exit code + single-line JSON),
 # while running all fixture cases in-process so Add-Type compiles CodexLint.ArrayUnwrapScanner only once here.
@@ -136,6 +148,7 @@ try {
     $runs['broken'] = Invoke-LintInProcess @($broken)
     $runs['comma'] = Invoke-LintInProcess @($commaCaller)
     $runs['byte'] = Invoke-LintInProcess @($byteUnwrap)
+    $runs['closure'] = Invoke-LintInProcess @($closureCall)
     $runs['repo'] = Complete-LintProcess $repoHandle
 } finally {
     if ($null -ne $repoHandle -and -not $repoHandle.process.HasExited) {
@@ -185,6 +198,12 @@ $byteRes = $runs['byte']
 Assert-True ($byteRes.exitCode -eq 1 -and $byteRes.report.errors -eq 3) "Expected 3 byte-array-expression-unwrap findings, got $($byteRes.report.errors)"
 Assert-True (@($byteRes.report.findings | Where-Object { $_.code -cne 'byte-array-expression-unwrap' }).Count -eq 0) 'Expected byte-array-expression-unwrap code'
 Assert-True ((@($byteRes.report.findings | ForEach-Object { $_.line }) -join ',') -ceq '3,4,8') "Expected byte unwrap findings on lines 3,4,8, got $((@($byteRes.report.findings | ForEach-Object { $_.line }) -join ','))"
+
+# .GetNewClosure() binds to a dynamic module skipping child script scopes, losing script-defined helpers.
+$closureRes = $runs['closure']
+Assert-True ($closureRes.exitCode -eq 1 -and $closureRes.report.errors -eq 3) "Expected 3 closure-script-function-call findings, got $($closureRes.report.errors)"
+Assert-True (@($closureRes.report.findings | Where-Object { $_.code -cne 'closure-script-function-call' }).Count -eq 0) 'Expected closure-script-function-call code'
+Assert-True ((@($closureRes.report.findings | ForEach-Object { $_.line }) -join ',') -ceq '4,5,6') "Expected closure findings on lines 4,5,6, got $((@($closureRes.report.findings | ForEach-Object { $_.line }) -join ','))"
 
 # The repository's tracked PowerShell is clean.
 $result = $runs['repo']

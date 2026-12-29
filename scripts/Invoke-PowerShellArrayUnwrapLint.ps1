@@ -11,7 +11,7 @@ inside it. Write such a value as @(...). Not listed: a target cast to an array t
 wraps the value again; compound assignments such as +=; ,@(...), which keeps the array; and the bare form
 $x = if (...) { @(...) }, whose branches may output scalars on purpose.
 
-Errors: parse-error, subexpression-array-unwrap, double-wrapped-comma-return, byte-array-expression-unwrap.
+Errors: parse-error, subexpression-array-unwrap, double-wrapped-comma-return, byte-array-expression-unwrap, closure-script-function-call.
 Without -Path it checks every tracked *.ps1 and *.psm1 file of this repository.
 Prints one JSON report and writes nothing; exit 0 when there is no finding, 1 otherwise.
 
@@ -76,6 +76,7 @@ namespace CodexLint
         public ScriptBlockAst Ast;
         public ParseError[] ParseErrors;
         public HashSet<string> CommaFunctions;
+        public HashSet<string> AllFunctions;
     }
 
     public static class ArrayUnwrapScanner
@@ -245,6 +246,7 @@ namespace CodexLint
             public readonly List<AssignmentStatementAst> Assignments = new List<AssignmentStatementAst>();
             public readonly List<HashtableAst> Hashtables = new List<HashtableAst>();
             public readonly List<ArrayExpressionAst> ArrayExpressions = new List<ArrayExpressionAst>();
+            public readonly List<InvokeMemberExpressionAst> ClosureInvocations = new List<InvokeMemberExpressionAst>();
 
             public override AstVisitAction VisitAssignmentStatement(AssignmentStatementAst stmt)
             {
@@ -259,6 +261,44 @@ namespace CodexLint
             public override AstVisitAction VisitArrayExpression(ArrayExpressionAst arr)
             {
                 ArrayExpressions.Add(arr);
+                return AstVisitAction.Continue;
+            }
+            public override AstVisitAction VisitInvokeMemberExpression(InvokeMemberExpressionAst expr)
+            {
+                if (expr.Member is StringConstantExpressionAst str &&
+                    string.Equals(str.Value, "GetNewClosure", StringComparison.OrdinalIgnoreCase))
+                {
+                    ClosureInvocations.Add(expr);
+                }
+                return AstVisitAction.Continue;
+            }
+        }
+
+        private static ScriptBlockAst UnwrapClosureScriptBlock(ExpressionAst expr)
+        {
+            while (expr is ParenExpressionAst paren &&
+                   paren.Pipeline is PipelineAst pipe &&
+                   pipe.PipelineElements.Count == 1 &&
+                   pipe.PipelineElements[0] is CommandExpressionAst cmdExpr)
+            {
+                expr = cmdExpr.Expression;
+            }
+            return expr is ScriptBlockExpressionAst sbExpr ? sbExpr.ScriptBlock : null;
+        }
+
+        private sealed class ClosureCommandCollector : AstVisitor2
+        {
+            public readonly List<CommandAst> Commands = new List<CommandAst>();
+            public readonly HashSet<string> LocalFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            public override AstVisitAction VisitFunctionDefinition(FunctionDefinitionAst fn)
+            {
+                LocalFunctions.Add(fn.Name);
+                return AstVisitAction.Continue;
+            }
+            public override AstVisitAction VisitCommand(CommandAst cmd)
+            {
+                Commands.Add(cmd);
                 return AstVisitAction.Continue;
             }
         }
@@ -353,14 +393,17 @@ namespace CodexLint
                 ParseError[] errors;
                 var ast = Parser.ParseFile(p, out tokens, out errors);
                 HashSet<string> commaFns = null;
+                HashSet<string> allFns = null;
                 if (errors == null || errors.Length == 0)
                 {
                     var fnList = new List<FunctionDefinitionAst>();
                     var fnCollector = new FunctionOnlyCollector(fnList);
                     ast.Visit(fnCollector);
                     commaFns = ExtractCommaFunctions(ast, fnList);
+                    allFns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var fn in fnList) allFns.Add(fn.Name);
                 }
-                return new ParsedScriptEntry { Ast = ast, ParseErrors = errors, CommaFunctions = commaFns };
+                return new ParsedScriptEntry { Ast = ast, ParseErrors = errors, CommaFunctions = commaFns, AllFunctions = allFns };
             });
         }
 
@@ -469,13 +512,48 @@ namespace CodexLint
                 }
 
                 var commaFns = new HashSet<string>(entry.CommaFunctions ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                var scriptFns = new HashSet<string>(entry.AllFunctions ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
                 string scriptDir = Path.GetDirectoryName(fullPath);
                 foreach (var dotPath in GetStaticDotSourcedPaths(ast, scriptDir))
                 {
                     var dotEntry = GetOrParse(dotPath, cache);
-                    if ((dotEntry.ParseErrors == null || dotEntry.ParseErrors.Length == 0) && dotEntry.CommaFunctions != null)
+                    if (dotEntry.ParseErrors == null || dotEntry.ParseErrors.Length == 0)
                     {
-                        foreach (var fnName in dotEntry.CommaFunctions) commaFns.Add(fnName);
+                        if (dotEntry.CommaFunctions != null)
+                        {
+                            foreach (var fnName in dotEntry.CommaFunctions) commaFns.Add(fnName);
+                        }
+                        if (dotEntry.AllFunctions != null)
+                        {
+                            foreach (var fnName in dotEntry.AllFunctions) scriptFns.Add(fnName);
+                        }
+                    }
+                }
+
+                if (scriptFns.Count > 0 && collector.ClosureInvocations.Count > 0)
+                {
+                    foreach (var inv in collector.ClosureInvocations)
+                    {
+                        var sbAst = UnwrapClosureScriptBlock(inv.Expression);
+                        if (sbAst == null) continue;
+                        var closureCollector = new ClosureCommandCollector();
+                        sbAst.Visit(closureCollector);
+                        foreach (var cmd in closureCollector.Commands)
+                        {
+                            var calledName = cmd.GetCommandName();
+                            if (!string.IsNullOrEmpty(calledName) &&
+                                scriptFns.Contains(calledName) &&
+                                !closureCollector.LocalFunctions.Contains(calledName))
+                            {
+                                list.Add(new ArrayUnwrapFinding
+                                {
+                                    Code = "closure-script-function-call",
+                                    Path = name,
+                                    Line = cmd.Extent.StartLineNumber,
+                                    Detail = string.Format("{0} is defined in script scope and disappears inside .GetNewClosure() under a child scope; pass data explicitly to a plain scriptblock instead", calledName)
+                                });
+                            }
+                        }
                     }
                 }
 

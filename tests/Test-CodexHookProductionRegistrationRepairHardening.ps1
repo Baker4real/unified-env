@@ -367,11 +367,13 @@ switch ($Case) {
         $injectStaticDrift = {
             [IO.File]::WriteAllText($sourcePath, 'source-drift', [Text.UTF8Encoding]::new($false))
         }.GetNewClosure()
+        $rollbackCasExpectedRegistryPath = $registryPath
+        $rollbackCasThirdBytes = $thirdBytes
         $winRollbackRace = {
             param($Target)
-            Assert-True ($Target -ceq $registryPath) 'rollback race seam target 必须是 fixture registry'
-            [IO.File]::WriteAllBytes($Target, $thirdBytes)
-        }.GetNewClosure()
+            Assert-True ($Target -ceq $rollbackCasExpectedRegistryPath) 'rollback race seam target 必须是 fixture registry'
+            [IO.File]::WriteAllBytes($Target, $rollbackCasThirdBytes)
+        }
         $failureMessage = Assert-Throws {
             Invoke-CodexHookProductionRegistrationRepairApplyCore `
                 -Profile $fixture.profile `
@@ -402,14 +404,16 @@ switch ($Case) {
         $injectStaticDrift = {
             [IO.File]::WriteAllText($sourcePath, 'source-drift', [Text.UTF8Encoding]::new($false))
         }.GetNewClosure()
+        $rollbackLeaseExpectedRegistryPath = $registryPath
+        $rollbackLeaseThirdBytes = $thirdBytes
         $rollbackLeaseAttempts = [ordered]@{ writeExit = $null }
         $attackAfterSnapshot = {
             param($Target)
-            Assert-True ($Target -ceq $registryPath) 'rollback target lease seam 必须命中 fixture registry'
+            Assert-True ($Target -ceq $rollbackLeaseExpectedRegistryPath) 'rollback target lease seam 必须命中 fixture registry'
             $rollbackLeaseAttempts.writeExit = Invoke-HiddenPowerShellFileWrite `
                 -TargetPath $Target `
-                -Bytes $thirdBytes
-        }.GetNewClosure()
+                -Bytes $rollbackLeaseThirdBytes
+        }
         $failureMessage = Assert-Throws {
             Invoke-CodexHookProductionRegistrationRepairApplyCore `
                 -Profile $fixture.profile `

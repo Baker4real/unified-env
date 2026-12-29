@@ -486,11 +486,11 @@ try {
     $conditionalDeletePath=Join-Path ([string]$fixture.profile.hooksRoot) 'conditional-delete.tmp'
     [byte[]]$conditionalDeleteBytes=[Text.UTF8Encoding]::new($false).GetBytes('deployed-delete-target')
     [IO.File]::WriteAllBytes($conditionalDeletePath,$conditionalDeleteBytes)
-    $deleteRace=[ordered]@{exit=$null}
-    $deleteAttack={param($Target)$deleteRace.exit=Invoke-CompetingFileWrite -Path $Target -Bytes ([Text.UTF8Encoding]::new($false).GetBytes('attacker-replacement'))}.GetNewClosure()
+    $conditionalDeleteRace=[ordered]@{exit=$null}
+    $deleteAttack={param($Target)$conditionalDeleteRace.exit=Invoke-CompetingFileWrite -Path $Target -Bytes ([Text.UTF8Encoding]::new($false).GetBytes('attacker-replacement'))}
     Remove-CodexHookCapabilityFile -Path $conditionalDeletePath -ExpectedSha256 (Get-CodexHookBytesSha256 $conditionalDeleteBytes) -CapabilityRoot ([string]$fixture.profile.hooksRoot) -AllowedExactPaths @($conditionalDeletePath) -TestAfterSnapshot $deleteAttack
     Assert-True (-not [IO.File]::Exists($conditionalDeletePath)) 'handle-bound conditional delete 必须删除已验证 identity'
-    Assert-True ($deleteRace.exit -eq 32) "target lease 必须阻止并发 writer；actual=$($deleteRace.exit)"
+    Assert-True ($conditionalDeleteRace.exit -eq 32) "target lease 必须阻止并发 writer；actual=$($conditionalDeleteRace.exit)"
 
     $activeLineage=$null
     foreach($generation in 1..40){
