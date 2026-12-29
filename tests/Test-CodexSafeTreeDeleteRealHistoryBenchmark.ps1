@@ -131,7 +131,7 @@ try {
     Assert-RealHistory ($skip.skipped -and $skip.skipReason -ceq 'evidence-root-absent') 'Absent evidence must skip the real-history profile by name.'
     Assert-RealHistory (-not [IO.Directory]::Exists($absentEvidence)) 'Skip must not create the evidence root.'
     Assert-RealHistory ((Get-TreeManifest $evidence) -ceq $evidenceBefore) 'Skips must not touch evidence.'
-    Assert-RealHistory (@(Compare-Object $scratchBefore (Get-ScratchEntryNames)).Count -eq 0) 'Skips must not write artifacts.'
+    Assert-RealHistory ((@($scratchBefore | Sort-Object) -join '|') -ceq (@(Get-ScratchEntryNames | Sort-Object) -join '|')) 'Skips must not write artifacts.'
     Assert-RealHistory ((Get-WorktreeChanges) -ceq $worktreeBefore) 'Skips must not write into the worktree.'
 
     $report = & $benchmark -RealHistory -EvidenceRoot $evidence -ShimPath $standIn

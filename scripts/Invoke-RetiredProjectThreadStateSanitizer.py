@@ -253,7 +253,11 @@ def check_live_cold_maintenance() -> None:
     try:
         import subprocess
 
-        pwsh = Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe")
+        pwsh_candidates = (
+            Path(r"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe"),
+            Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe"),
+        )
+        pwsh = next((candidate for candidate in pwsh_candidates if candidate.exists()), pwsh_candidates[0])
         assert_ordinary_file(pwsh, "固定 PowerShell runtime")
         command = (
             "$ErrorActionPreference='Stop';"

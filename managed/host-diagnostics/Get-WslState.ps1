@@ -61,17 +61,21 @@ $featureNames = @(
     'Microsoft-Hyper-V-All',
     'Containers-DisposableClientVM'
 )
+$isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator
+)
 $onlineFeaturesByName = @{}
-if (-not $ForceFeatureFallbackForTest) {
-    try {
-        foreach ($onlineFeature in @(Get-WindowsOptionalFeature -Online -ErrorAction Stop)) {
-            if ($null -ne $onlineFeature -and -not [string]::IsNullOrWhiteSpace([string]$onlineFeature.FeatureName)) {
-                $onlineFeaturesByName[[string]$onlineFeature.FeatureName] = $onlineFeature
+if (-not $ForceFeatureFallbackForTest -and $isElevated) {
+    foreach ($featureName in $featureNames) {
+        try {
+            $onlineFeature = Get-WindowsOptionalFeature -Online -FeatureName $featureName -ErrorAction Stop
+            if ($null -ne $onlineFeature) {
+                $onlineFeaturesByName[$featureName] = $onlineFeature
             }
         }
-    }
-    catch {
-        $onlineFeaturesByName = @{}
+        catch {
+            # Feature absent on this OS SKU (e.g. Server 2025) or DISM transient failure; fall back to Win32_OptionalFeature below.
+        }
     }
 }
 $cimFeaturesByName = $null

@@ -11,7 +11,11 @@ const { spawnSync } = require('node:child_process');
 const repoRoot = path.resolve(__dirname, '..');
 const sourceRoot = path.join(repoRoot, 'scripts');
 const deployScript = path.join(sourceRoot, 'Deploy-RetiredSkillCleanup.ps1');
-const pwshPath = 'D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe';
+const pwshPath = [
+  'D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe',
+  'D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe',
+  'D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe',
+].find((candidate) => fs.existsSync(candidate)) || process.env.PWSH_PATH || 'pwsh';
 const controlledRoot = 'D:\\agents\\run-evidence\\retired-skill-cleanup';
 const deployedFiles = ['retired-skill-menu-surface.cjs', 'purge-retired-skill-backups.cjs'];
 

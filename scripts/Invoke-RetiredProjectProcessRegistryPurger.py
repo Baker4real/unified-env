@@ -18,7 +18,11 @@ PROJECT_ROOT = Path(r"D:\agents\projects\统一环境")
 LIVE_CODEX_HOME = Path(r"D:\Codex\.codex")
 MANIFEST_PATH = PROJECT_ROOT / "managed" / "codex-hooks" / "host-preflight-manifest.json"
 HANDLE_BOUND_POLICY_PATH = PROJECT_ROOT / "scripts" / "lib" / "CodexHookPolicy.ps1"
-FIXED_PWSH = Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe")
+FIXED_PWSH_CANDIDATES = (
+    Path(r"D:\Dev\runtimes\PowerShell\7.7.1\pwsh.exe"),
+    Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe"),
+)
+FIXED_PWSH = FIXED_PWSH_CANDIDATES[0]
 REGISTRY_RELATIVE_PATH = Path("process_manager") / "chat_processes.json"
 FIXTURE_MARKER_NAME = ".retired-project-process-registry-purger-fixture"
 FIXTURE_MARKER_VALUE = "retired-project-process-registry-purger-fixture-v1\n"
@@ -187,8 +191,15 @@ def _base64_text(value: str) -> str:
     return base64.b64encode(value.encode("utf-8")).decode("ascii")
 
 
+def resolve_fixed_pwsh() -> Path:
+    for candidate in FIXED_PWSH_CANDIDATES:
+        if candidate.exists():
+            return assert_ordinary_file(candidate, "固定 PowerShell runtime")
+    return assert_ordinary_file(FIXED_PWSH_CANDIDATES[0], "固定 PowerShell runtime")
+
+
 def _run_handle_bound_powershell(script: str, label: str, *, stdin_bytes: bytes = b"") -> str:
-    pwsh = assert_ordinary_file(FIXED_PWSH, "固定 PowerShell runtime")
+    pwsh = resolve_fixed_pwsh()
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     completed = subprocess.run(
         [str(pwsh), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
@@ -262,7 +273,7 @@ def read_registry(path: Path, root: Path) -> tuple[bytes, list[Any], dict[str, A
 
 
 def check_live_cold_maintenance() -> None:
-    pwsh = assert_ordinary_file(Path(r"D:\Codex\tools\PowerShell\7.7.1\pwsh.exe"), "固定 PowerShell runtime")
+    pwsh = resolve_fixed_pwsh()
     command = (
         "$ErrorActionPreference='Stop';"
         "$root='C:\\Program Files\\WindowsApps\\OpenAI.Codex_';"

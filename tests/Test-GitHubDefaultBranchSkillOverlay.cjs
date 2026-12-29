@@ -721,8 +721,13 @@ fs.copyFileSync(
   path.join(repoRoot, 'scripts', 'github-default-branch-skill-overlay-catalog.json'),
   path.join(deploymentSourceRoot, 'scripts', 'github-default-branch-skill-overlay-catalog.json'),
 );
-const deploymentProcess = childProcess.spawnSync(
+const pwshPath = [
+  'D:\\Dev\\runtimes\\PowerShell\\7.7.1\\pwsh.exe',
+  'D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe',
   'D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe',
+].find((candidate) => fs.existsSync(candidate)) || process.env.PWSH_PATH || 'pwsh';
+const deploymentProcess = childProcess.spawnSync(
+  pwshPath,
   [
     '-NoProfile',
     '-File',
@@ -750,7 +755,7 @@ assert.equal(
   false,
 );
 const concurrentRollbackProcess = childProcess.spawnSync(
-  'D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe',
+  pwshPath,
   [
     '-NoProfile',
     '-File',
@@ -772,7 +777,7 @@ assert.match(
   /concurrent change detected during rollback/,
 );
 const outsideDeployment = childProcess.spawnSync(
-  'D:\\Codex\\tools\\PowerShell\\7.7.1\\pwsh.exe',
+  pwshPath,
   [
     '-NoProfile',
     '-File',
