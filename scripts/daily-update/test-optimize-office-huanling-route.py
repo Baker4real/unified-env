@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "optimize-office-huanling-route.py"
+TEST_TMP_DIR = r"D:\agents\tmp" if Path(r"D:\agents\tmp").is_dir() else None
 
 
 def load_module():
@@ -128,7 +129,7 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
                 return mock.Mock(returncode=0, stdout="206 0.40 0.90 1048576")
             return mock.Mock(returncode=0, stdout='<script src="/assets/vendor-misc-test.js"></script>')
 
-        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_DIR) as td:
             payload = Path(td) / "up.bin"
             payload.write_bytes(b"x" * 1024)
             with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
@@ -140,7 +141,7 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
             self.assertIn("--ssl-no-revoke", cmd, f"Missing --ssl-no-revoke in {cmd}")
 
     def test_intermediate_tick_keeps_fast_active_node_and_escalates_on_degradation(self) -> None:
-        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_DIR) as td:
             td_path = Path(td)
             sel_tag = "office-huanling-proxy-Huanling"
             auto_tag = f"{sel_tag}-auto"
@@ -205,7 +206,7 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
                 self.assertEqual(put_calls, [us_tag])
 
     def test_graceful_fallback_to_auto_when_stage1_empty(self) -> None:
-        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_DIR) as td:
             td_path = Path(td)
             sel_tag = "office-huanling-proxy-Huanling"
             auto_tag = f"{sel_tag}-auto"

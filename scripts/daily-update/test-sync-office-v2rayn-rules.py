@@ -110,7 +110,7 @@ class SyncOfficeV2rayNRulesTests(unittest.TestCase):
         orig = mod.run_office_ps1
         mod.run_office_ps1 = fake_run_ps1
         try:
-            with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+            with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp" if Path(r"D:\agents\tmp").is_dir() else None) as td:
                 res = mod.apply_to_office(managed, meta["canonicalSha256"], Path(td))
             self.assertEqual("applied", res["status"])
         finally:
@@ -122,7 +122,7 @@ class SyncOfficeV2rayNRulesTests(unittest.TestCase):
         enc_len = len(base64.b64encode(ps_code.encode("utf-16le")).decode("ascii"))
         self.assertLess(enc_len, 24000, f"Office encoded PS payload too close to 30000 limit: {enc_len}")
 
-        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp") as td:
+        with tempfile.TemporaryDirectory(dir=r"D:\agents\tmp" if Path(r"D:\agents\tmp").is_dir() else None) as td:
             ps_file = Path(td) / "generated-apply.ps1"
             ps_file.write_text(ps_code, encoding="utf-8")
             chk = subprocess.run(
