@@ -817,20 +817,19 @@ def optimize(
             v = probe_delay(api_base, node, AI_TEST_URL, 2500)
             if v is not None:
                 ai_vals.append(v)
-        api_v = probe_delay(api_base, node, API_TEST_URL, 2500)
-        api_vals = [api_v] if api_v is not None else []
 
-        strict_ok = (len(ai_vals) == 3 and len(api_vals) == 1)
+        # Strict health depends solely on the actual image-gen origin ai.huanling.icu (3/3),
+        # never on Cloudflare-fronted api.huanling.icu which intermittently returns HTTPError on JP pops.
+        strict_ok = (len(ai_vals) == 3)
         relaxed_ok = (len(ai_vals) >= 2)
         lat_score = None
-        ai_med = ai_min = ai_max = ai_jitter = api_med = None
+        ai_med = ai_min = ai_max = ai_jitter = None
         if ai_vals:
             ai_med = round(statistics.median(ai_vals), 1)
             ai_min = min(ai_vals)
             ai_max = max(ai_vals)
             ai_jitter = ai_max - ai_min
-            api_med = float(api_vals[0]) if api_vals else ai_med
-            lat_score = round(ai_med + 0.6 * ai_jitter + 0.15 * api_med, 1)
+            lat_score = round(ai_med + 0.6 * ai_jitter, 1)
         return {
             "node": node,
             "short": short_label(node, selector_tag),
@@ -838,11 +837,9 @@ def optimize(
             "strictOk": strict_ok,
             "relaxedOk": relaxed_ok,
             "aiSamples": ai_vals,
-            "apiSamples": api_vals,
             "aiMed": ai_med,
             "aiMax": ai_max,
             "aiJitter": ai_jitter,
-            "apiMed": api_med,
             "latScore": lat_score,
         }
 
@@ -1138,16 +1135,14 @@ def offline_verify() -> tuple[int, dict]:
                 v = probe_delay(api_base, node, AI_TEST_URL, 2500)
                 if v is not None:
                     ai_vals.append(v)
-            api_v = probe_delay(api_base, node, API_TEST_URL, 2500)
             ai_med = round(statistics.median(ai_vals), 1) if ai_vals else None
             ai_jitter = (max(ai_vals) - min(ai_vals)) if ai_vals else None
-            api_med = float(api_v) if api_v is not None else ai_med
-            lat_score = round(ai_med + 0.6 * ai_jitter + 0.15 * api_med, 1) if ai_med is not None else None
+            lat_score = round(ai_med + 0.6 * ai_jitter, 1) if ai_med is not None else None
             return {
                 "node": node,
                 "short": short_label(node, DEFAULT_SELECTOR),
                 "region": region_bucket(short_label(node, DEFAULT_SELECTOR)),
-                "strictOk": len(ai_vals) == 3 and api_v is not None,
+                "strictOk": len(ai_vals) == 3,
                 "relaxedOk": len(ai_vals) >= 2,
                 "aiSamples": ai_vals,
                 "aiMed": ai_med,

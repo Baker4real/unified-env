@@ -233,6 +233,58 @@ class OptimizeOfficeHuanlingRouteTests(unittest.TestCase):
             self.assertEqual(summary["action"], "fallback-auto")
             self.assertEqual(put_calls, [auto_tag])
 
+    def test_api_huanling_cloudflare_error_never_disqualifies_healthy_ai_node(self) -> None:
+        # Regression from 2026-12-29 23:05 live Office run: Cloudflare on api.huanling.icu returned
+        # HTTPError on 10/11 Japan nodes while ai.huanling.icu was fast (464ms). api_vals failure must
+        # never disqualify ai.huanling.icu-healthy nodes from strictOk / Stage-3 finalists.
+        with tempfile.TemporaryDirectory(dir=TEST_TMP_DIR) as td:
+            td_path = Path(td)
+            sel_tag = "office-huanling-proxy-Huanling"
+            auto_tag = f"{sel_tag}-auto"
+            jp_tag = f"{sel_tag}-58-Japan F02"
+            hk_tag = f"{sel_tag}-12-AC Series - HK 02"
+            proxies_payload = {
+                "proxies": {
+                    sel_tag: {"type": "Selector", "now": hk_tag, "all": [auto_tag, jp_tag, hk_tag]},
+                    auto_tag: {"type": "URLTest", "now": hk_tag, "all": [jp_tag, hk_tag]},
+                }
+            }
+            put_calls = []
+            seen_finalists: list[list[str]] = []
+
+            def fake_delay(base, node, url, timeout_ms=2500):
+                if "api.huanling.icu" in url:
+                    return None if node == jp_tag else 250
+                return 464 if node == jp_tag else 550
+
+            def fake_shootout(finalist_tags, cached_asset_url=None):
+                seen_finalists.append(list(finalist_tags))
+                return (
+                    {
+                        jp_tag: {"ok": True, "upBodyKBs": 900.0, "dlBodyKBs": 2500.0},
+                        hk_tag: {"ok": True, "upBodyKBs": 450.0, "dlBodyKBs": 1300.0},
+                    },
+                    "https://ai.huanling.icu/assets/vendor-misc-test.js",
+                    None,
+                )
+
+            with (
+                mock.patch.object(self.mod, "LAST_JSON", td_path / "last.json"),
+                mock.patch.object(self.mod, "HISTORY_JSONL", td_path / "history.jsonl"),
+                mock.patch.object(self.mod, "STATE_JSON", td_path / "state.json"),
+                mock.patch.object(self.mod, "LOG_ROOT", td_path),
+                mock.patch.object(self.mod, "api_get_json", side_effect=lambda b, p, timeout=4.0: proxies_payload if p == "/proxies" else {"now": put_calls[-1] if put_calls else hk_tag}),
+                mock.patch.object(self.mod, "api_put_json", side_effect=lambda b, p, body, timeout=4.0: put_calls.append(body["name"]) or 204),
+                mock.patch.object(self.mod, "probe_delay", side_effect=fake_delay),
+                mock.patch.object(self.mod, "run_out_of_band_bw_shootout", side_effect=fake_shootout),
+            ):
+                rc, summary = self.mod.optimize("http://127.0.0.1:10813", sel_tag, force=True, force_bw=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(seen_finalists), 1)
+            self.assertIn(jp_tag, seen_finalists[0], "Japan node healthy on ai.huanling.icu must not be excluded by api.huanling.icu error")
+            self.assertEqual(summary["action"], "switched")
+            self.assertEqual(put_calls, [jp_tag])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
