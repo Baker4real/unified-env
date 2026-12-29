@@ -307,18 +307,18 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
     $pooledNames = @('projection', 'session-document', 'screenshot-geometry', 'sensitive-log')
     $priorityOrder = @(
         'powershell',
-        'display-topology',
         'recycle',
-        'local-perf',
         'explorer',
+        'local-perf',
         'wsl-launch',
         'wsl-state',
         'console',
+        'browser',
+        'display-topology',
         'power-crash',
         'vcpkg',
         'github-target',
         'nvidia',
-        'browser',
         'codex-diagnostics',
         'benchmark-reset'
     )

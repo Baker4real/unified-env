@@ -307,14 +307,21 @@ if (-not $SkipGpuCounters) {
     }
 }
 
+$partitionsByDisk = @{}
+foreach ($part in @(Get-Partition -ErrorAction SilentlyContinue)) {
+    if ($null -ne $part.DriveLetter -and [char]$part.DriveLetter -ne [char]0) {
+        $diskNum = [int]$part.DiskNumber
+        if (-not $partitionsByDisk.ContainsKey($diskNum)) {
+            $partitionsByDisk[$diskNum] = [Collections.Generic.List[string]]::new()
+        }
+        $partitionsByDisk[$diskNum].Add("$($part.DriveLetter):")
+    }
+}
 $disks = @(
     Get-Disk -ErrorAction SilentlyContinue | Sort-Object -Property Number | ForEach-Object {
         $diskObj = $_
-        $letters = @(
-            Get-Partition -DiskNumber $diskObj.Number -ErrorAction SilentlyContinue |
-                Where-Object { $null -ne $_.DriveLetter -and [char]$_.DriveLetter -ne [char]0 } |
-                ForEach-Object { "$($_.DriveLetter):" }
-        )
+        $diskNum = [int]$diskObj.Number
+        $letters = @(if ($partitionsByDisk.ContainsKey($diskNum)) { $partitionsByDisk[$diskNum] })
         [pscustomobject]@{
             diskNumber = $diskObj.Number
             model = $diskObj.FriendlyName
@@ -388,8 +395,9 @@ if (-not $SkipEvents) {
     $cpEvents = @(
         Get-WinEvent -FilterHashtable @{
             LogName = 'Microsoft-Windows-Storage-ClassPnP/Operational'
+            Id = @(502, 505)
             StartTime = $since
-        } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in @(502, 505) }
+        } -ErrorAction SilentlyContinue
     )
     $eventsResult['classPnp502_505'] = [pscustomobject]@{
         count = $cpEvents.Count

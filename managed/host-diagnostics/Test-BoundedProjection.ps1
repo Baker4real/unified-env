@@ -16,8 +16,8 @@ $sourceHashes = @{}
 
 function Invoke-Case([string]$Name, [object[]]$Sources, [int]$Budget, [switch]$Subprocess) {
     foreach ($source in $Sources) {
-        if (-not $sourceHashes.ContainsKey($source.path) -and (Test-Path -LiteralPath $source.path -PathType Leaf)) {
-            $sourceHashes[$source.path] = (Get-FileHash -LiteralPath $source.path).Hash
+        if (-not $sourceHashes.ContainsKey($source.path) -and [IO.File]::Exists($source.path)) {
+            $sourceHashes[$source.path] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($source.path)))
         }
     }
     $specPath = Join-Path $runRoot ($Name + '.spec.json')

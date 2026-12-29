@@ -477,6 +477,70 @@ public static class DisplayTopologyNative
         }
         catch { return null; }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVPROPKEY { public Guid fmtid; public uint pid; }
+
+    private const uint CR_SUCCESS = 0;
+    private const uint CR_BUFFER_SMALL = 0x0000001A;
+    private const uint CM_LOCATE_DEVNODE_PHANTOM = 0x00000001;
+    private const uint DEVPROP_TYPE_FILETIME = 0x00000010;
+    private const uint DEVPROP_TYPE_STRING = 0x00000012;
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_DevNode_PropertyW(
+        uint dnDevInst, ref DEVPROPKEY PropertyKey, out uint PropertyType,
+        byte[] PropertyBuffer, ref uint PropertyBufferSize, uint ulFlags);
+
+    private static byte[] ReadDevPropRaw(uint devInst, Guid fmtid, uint pid, out uint propType)
+    {
+        propType = 0;
+        var key = new DEVPROPKEY { fmtid = fmtid, pid = pid };
+        uint size = 0;
+        uint cr = CM_Get_DevNode_PropertyW(devInst, ref key, out propType, null, ref size, 0);
+        if (cr != CR_BUFFER_SMALL || size == 0) return null;
+        byte[] buf = new byte[size];
+        cr = CM_Get_DevNode_PropertyW(devInst, ref key, out propType, buf, ref size, 0);
+        return cr == CR_SUCCESS ? buf : null;
+    }
+
+    private static string ReadDevPropString(uint devInst, Guid fmtid, uint pid)
+    {
+        uint propType;
+        byte[] buf = ReadDevPropRaw(devInst, fmtid, pid, out propType);
+        if (buf == null || propType != DEVPROP_TYPE_STRING) return null;
+        return System.Text.Encoding.Unicode.GetString(buf).TrimEnd('\0');
+    }
+
+    private static DateTime? ReadDevPropFileTimeUtc(uint devInst, Guid fmtid, uint pid)
+    {
+        uint propType;
+        byte[] buf = ReadDevPropRaw(devInst, fmtid, pid, out propType);
+        if (buf == null || propType != DEVPROP_TYPE_FILETIME || buf.Length < 8) return null;
+        long ft = BitConverter.ToInt64(buf, 0);
+        if (ft <= 0 || ft > 2650467743999999999L) return null;
+        return DateTime.FromFileTimeUtc(ft);
+    }
+
+    public static object GetMonitorDeviceProperties(string instanceId)
+    {
+        string parent = null;
+        DateTime? lastArrival = null;
+        DateTime? lastRemoval = null;
+        uint devInst;
+        if (!string.IsNullOrEmpty(instanceId) && CM_Locate_DevNodeW(out devInst, instanceId, CM_LOCATE_DEVNODE_PHANTOM) == CR_SUCCESS)
+        {
+            var gParent = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7");
+            var gTime = new Guid("83da6326-97a6-4088-9453-a1923f573b29");
+            parent = ReadDevPropString(devInst, gParent, 8);
+            lastArrival = ReadDevPropFileTimeUtc(devInst, gTime, 102);
+            lastRemoval = ReadDevPropFileTimeUtc(devInst, gTime, 103);
+        }
+        return new { parent = parent, lastArrival = lastArrival, lastRemoval = lastRemoval };
+    }
 }
 '@
     Add-Type -TypeDefinition $csharp
@@ -500,25 +564,20 @@ $availableTargets = @($allAvailRaw | Group-Object { "$($_.adapterLuid)|$($_.targ
     }
 })
 
-function Get-PnpPropData([string]$InstId, [string]$KeyName) {
-    $prop = Get-PnpDeviceProperty -InstanceId $InstId -KeyName $KeyName -ErrorAction Ignore
-    if ($null -eq $prop) { return $null }
-    return $prop.PSObject.Properties['Data']?.Value
-}
-
-$displayAdapters = @(Get-PnpDevice -Class Display -ErrorAction Ignore | Select-Object FriendlyName, Status, Problem, Present, InstanceId)
-$monitors = @(Get-PnpDevice -Class Monitor -ErrorAction Ignore | ForEach-Object {
+$pnpDisplayAndMonitor = @(Get-PnpDevice -Class @('Display', 'Monitor') -ErrorAction Ignore)
+$displayAdapters = @($pnpDisplayAndMonitor | Where-Object { $_.Class -eq 'Display' } | Select-Object FriendlyName, Status, Problem, Present, InstanceId)
+$monitors = @($pnpDisplayAndMonitor | Where-Object { $_.Class -eq 'Monitor' } | ForEach-Object {
     $instId = $_.InstanceId
-    $parent = Get-PnpPropData $instId 'DEVPKEY_Device_Parent'
-    $lastArr = Get-PnpPropData $instId 'DEVPKEY_Device_LastArrivalDate'
-    $lastRem = Get-PnpPropData $instId 'DEVPKEY_Device_LastRemovalDate'
+    $devProps = [DisplayTopologyNative]::GetMonitorDeviceProperties($instId)
+    $lastArr = $devProps.lastArrival
+    $lastRem = $devProps.lastRemoval
     [pscustomobject]@{
         friendlyName = $_.FriendlyName
         status = $_.Status
         problem = $_.Problem
         present = $_.Present
         instanceId = $instId
-        parent = $parent
+        parent = $devProps.parent
         lastArrival = if ($lastArr -is [datetime]) { $lastArr.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { $null }
         lastRemoval = if ($lastRem -is [datetime]) { $lastRem.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { $null }
     }

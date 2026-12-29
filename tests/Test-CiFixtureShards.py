@@ -241,7 +241,7 @@ class FixtureShardTests(unittest.TestCase):
                 )
 
     def test_total_jobs_within_github_free_concurrency_cap(self):
-        # Routine commits stay at <= 13 total jobs (12 Windows) to avoid GitHub Free Windows VM burst queueing;
+        # Routine commits stay at <= 14 total jobs (13 Windows) to avoid GitHub Free Windows VM burst queueing;
         # full-scale commits stay <= 16 total jobs (<= 20 overall free concurrency cap).
         self.assertEqual(set(self.jobs), {'changes', 'fixtures', MANIFEST_JOB, DOCS_SKIPPABLE_JOB})
         static_jobs = sum(
@@ -256,7 +256,7 @@ class FixtureShardTests(unittest.TestCase):
             with self.subTest(mode=mode_name, total_jobs=total_jobs):
                 self.assertLessEqual(total_jobs, 20, f'{mode_name} expands to {total_jobs} jobs (> 20 cap)')
                 if mode_name == 'routine':
-                    self.assertLessEqual(total_jobs, 13, f'routine mode should stay <= 13 jobs, got {total_jobs}')
+                    self.assertLessEqual(total_jobs, 14, f'routine mode should stay <= 14 jobs, got {total_jobs}')
 
 
 if __name__ == '__main__':
