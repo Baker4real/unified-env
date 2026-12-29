@@ -169,6 +169,16 @@ function runSelfTest() {
       'deny'
     ],
     [
+      'deny MSIX OpenAI.Codex AppData junction',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Roaming\\Codex" "D:\\AppData-Moved\\Roaming\\Codex"' } }, cwd: 'D:\\repo' },
+      'deny'
+    ],
+    [
+      'allow non-MSIX .codex junction',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'cmd /c mklink /J "C:\\Users\\Administrator\\.codex" "D:\\AppData-Moved\\UserProfile\\.codex"' } }, cwd: 'D:\\repo' },
+      'allow'
+    ],
+    [
       'allow unknown tool',
       { toolCall: { name: 'read_file', args: { Path: 'D:\\agents\\projects\\home-network\\AGENTS.md' } }, cwd: 'D:\\repo' },
       'allow'

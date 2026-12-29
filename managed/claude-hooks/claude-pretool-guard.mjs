@@ -92,6 +92,12 @@
 //      `-deepseek-v4.1-flash-1214`, `-Dfoo.bar=1`, `-v1.0`, even after `--`): PowerShell splits them at `.` into two
 //      argv tokens (`-deepseek-v4` and `.1-flash-1214`). Double-dash flags (`--http1.1`), negative numbers (`-1.5`),
 //      colon-bound parameters (`-Path:a.txt`), quoted strings, here-strings, comments and tokens after `--%` pass.
+//  29. Creating an NTFS junction or symbolic link on MSIX packaged OpenAI.Codex (ChatGPT.exe) AppData directories
+//      (`AppData\Roaming\Codex`, `AppData\Local\Codex`, `AppData\Local\OpenAI\Codex`, or `$env:APPDATA`/`$env:LOCALAPPDATA`
+//      equivalents), inline or inside a .ps1/.psm1/.py script the command runs (remote Invoke-OfficeRemote/Invoke-RemotePython
+//      included): Windows bfs.sys x ntfs.sys enters an infinite reparse loop (~148k ops/s) and leaks NtFC non-paged pool
+//      until 16 GB RAM deadlocks without a BSOD. Non-MSIX `<home>\.codex` junctions, read-only checks, robocopy restores,
+//      rmdir cleanup and text-only commands (git/rg/Write-Output) pass.
 // The Stop hook file is imported for rules 23 and 24 after stdin is read; if it fails to load or lacks the exports,
 // those two allow and the rest still run.
 // Each rule's scope, workarounds and live checks are documented in
@@ -479,6 +485,75 @@ function explorerDecision(command, cwd, io) {
     if (EXPLORER_EXEMPT.has(win32.basename(script).toLowerCase())) continue
     const text = io.read(script)
     if (text && killsExplorer(text)) return explorerReason(`脚本 ${script} 里：`)
+  }
+  return null
+}
+
+// Rule 29. MSIX OpenAI.Codex AppData cross-volume junctions/symlinks trigger bfs.sys x ntfs.sys infinite reparse loop
+// and fatal NtFC kernel non-paged pool exhaustion. Non-MSIX <home>\.codex junctions and text-only commands pass.
+const MSIX_CODEX_APPDATA_PATH = /(?:Join-Path\s+\$env:(?:APPDATA|LOCALAPPDATA)\s+['"]+(?:OpenAI[\\/]+)?Codex['"]+|(?:AppData[\\/]+(?:Roaming|Local)(?:[\\/]+OpenAI)?|(?:\$env:|%)(?:APPDATA|LOCALAPPDATA)%?(?:[\\/]+OpenAI)?)[\\/]+Codex(?![A-Za-z0-9_.-]))/i
+const MSIX_JUNCTION_CREATE = /\bmklink(?:\.exe)?\b[^\r\n;|&]*?\/\/?[jd]\b|\b(?:New-Item|ni)\b[^\r\n;|&]*-(?:ItemType|Type)\s+['"]?(?:Junction|SymbolicLink)\b|\b(?:os\.symlink|fs\.symlinkSync|CreateSymbolicLink[AW]?)\s*\(/i
+const PYTHON_SCRIPT_REFERENCE = /'([^'\r\n]+?\.py)'|"([^"\r\n]+?\.py)"|([^\s'"`;|&(){}<>]+?\.py)(?![\w.])/gi
+const PYTHON_RUN_FLAG = /^-(?:pythonscriptpath|scriptpath)[,:]?$/i
+const MSIX_TEXT_ONLY_COMMANDS = new Set([
+  'git', 'rg', 'grep', 'findstr', 'select-string', 'sls', 'write-output', 'write-host', 'echo',
+  'get-content', 'gc', 'cat', 'type', 'get-filehash', 'diff'
+])
+
+function stripScriptComments(text) {
+  return text.replace(/<#[\s\S]*?#>/g, '').replace(/(?:^|\s)#[^\r\n]*/g, '')
+}
+
+function createsMsixCodexJunction(text) {
+  const cleaned = stripScriptComments(text)
+  return MSIX_JUNCTION_CREATE.test(cleaned) && MSIX_CODEX_APPDATA_PATH.test(cleaned)
+}
+
+function isPureTextOnlyShellCommand(command) {
+  if (/\$\(|`/.test(command)) return false
+  const cmds = simpleCommands(command)
+  return cmds.length > 0 && cmds.every(words => MSIX_TEXT_ONLY_COMMANDS.has(commandName(words[0])))
+}
+
+function referencedPythonScripts(command, cwd, io) {
+  const named = []
+  for (const match of command.matchAll(PYTHON_SCRIPT_REFERENCE)) {
+    const raw = (match[1] || match[2] || match[3]).replace(/^\/([a-z])(?=\/)/i, (_, drive) => `${drive}:`)
+    const path = win32.resolve(cwd || '.', raw)
+    const { outer, inner } = referenceContext(command, match.index)
+    if (inner !== null && (!outer.trim() || readsOnly(outer))) continue
+    const text = inner !== null ? inner : outer
+    const words = commandWords(text)
+    const cmd = commandName(words[0] === '&' || words[0] === '.' ? words[1] : words[0])
+    const prev = words.at(-1) || ''
+    const runs = !NON_RUNNING_COMMANDS.has(cmd) && (
+      PYTHON_RUN_FLAG.test(prev) ||
+      /^python(?:3(?:\.\d+)?)?$|^py$|^uv$/.test(cmd) ||
+      cmd === 'invoke-remotepython.ps1'
+    )
+    if (!runs) continue
+    if (!named.some(p => p.toLowerCase() === path.toLowerCase())) named.push(path)
+  }
+  return named.slice(0, MAX_SCRIPTS)
+}
+
+function msixCodexJunctionReason(where) {
+  return `${where}禁止对 MSIX 打包应用 OpenAI.Codex 的 AppData 目录（AppData\\Roaming\\Codex、AppData\\Local\\Codex、AppData\\Local\\OpenAI\\Codex）创建 NTFS Junction 或符号链接：` +
+    'Windows bfs.sys × ntfs.sys 会触发 Chromium NetworkService 重解析死循环并持续泄漏内核非分页池 NtFC，约 30 分钟耗尽内存致整机无蓝屏锁死。' +
+    `请保留上述 3 处目录为 C 盘实体目录（C:\\Users\\<user>\\.codex 跨卷 Junction 不受此限；见 ${GUIDANCE}\\storage-and-junctions.md）。${TEXT_ONLY_HINT}`
+}
+
+function msixCodexJunctionDecision(command, cwd, io) {
+  if (!isPureTextOnlyShellCommand(command) && createsMsixCodexJunction(command)) {
+    return msixCodexJunctionReason('')
+  }
+  for (const script of referencedScripts(command, cwd, io)) {
+    const text = io.read(script)
+    if (text && createsMsixCodexJunction(text)) return msixCodexJunctionReason(`脚本 ${script} 里：`)
+  }
+  for (const script of referencedPythonScripts(command, cwd, io)) {
+    const text = io.read(script)
+    if (text && createsMsixCodexJunction(text)) return msixCodexJunctionReason(`脚本 ${script} 里：`)
   }
   return null
 }
@@ -1994,6 +2069,8 @@ export function evaluate(payload, io = defaultIo) {
   if (recycle) return recycle
   const explorer = explorerDecision(command, payload?.cwd, io)
   if (explorer) return explorer
+  const msixJunction = msixCodexJunctionDecision(command, payload?.cwd, io)
+  if (msixJunction) return msixJunction
   // Rule 22. The Terminal panel's shell runs outside the MSIX package, where a GUI it starts is a normal launch.
   const dshGui = terminal ? null : dshGuiDecision(command, tool, payload?.cwd, io)
   if (dshGui) return dshGui
@@ -2537,7 +2614,30 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', 'rg -n wsl D:\\x\\resources\\app.asar.unpacked', false],
     ['PowerShell', "rg --files D:\\x\\resources -g '*.asar'", false],
     ['PowerShell', "python -B -I D:\\Dev\\tools\\asar-extract\\asar_extract.py grep 'D:\\x\\resources\\app.asar' 'wsl\\.exe' --paths '^out/' --context 120", false],
-    ['PowerShell', "rg -n 'app\\.asar' D:\\x\\notes.md", false]
+    ['PowerShell', "rg -n 'app\\.asar' D:\\x\\notes.md", false],
+    // Rule 29: MSIX OpenAI.Codex AppData junctions/symlinks cause bfs.sys x ntfs.sys NtFC non-paged pool leak.
+    ['PowerShell', 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Roaming\\Codex" "D:\\AppData-Moved\\Roaming\\Codex"', true],
+    ['PowerShell', 'cmd.exe /c "mklink /D C:\\Users\\WINDOWS\\AppData\\Local\\Codex D:\\x"', true],
+    ['PowerShell', 'New-Item -ItemType Junction -Path "$env:APPDATA\\Codex" -Target "D:\\AppData-Moved\\Roaming\\Codex"', true],
+    ['PowerShell', "New-Item -Path '$env:LOCALAPPDATA\\OpenAI\\Codex' -ItemType SymbolicLink -Value 'D:\\x'", true],
+    ['PowerShell', "ni -Type Junction 'C:\\Users\\14224\\AppData\\Local\\OpenAI\\Codex' -Target 'D:\\x'", true],
+    [TERMINAL_TOOL, 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Local\\OpenAI\\Codex" "D:\\x"', true],
+    ['Bash', "cmd.exe //c 'mklink //J C:/Users/Administrator/AppData/Roaming/Codex D:/x'", true],
+    ['PowerShell', "python -c \"import os; os.symlink(r'D:\\x', r'C:\\Users\\WINDOWS\\AppData\\Local\\OpenAI\\Codex')\"", true],
+    ['PowerShell', "pwsh -NoProfile -File 'D:\\repo\\tools\\migrate-codex.ps1'", true],
+    ['PowerShell', "& 'D:\\Codex\\.codex\\scripts\\Invoke-OfficeRemote.ps1' -Target office -ScriptPath 'D:\\repo\\tools\\migrate-codex.ps1'", true],
+    ['PowerShell', "& 'D:\\Codex\\.codex\\scripts\\Invoke-RemotePython.ps1' -Target office -PythonScriptPath 'D:\\repo\\tools\\migrate-codex.py'", true],
+    ['PowerShell', 'cmd /c mklink /J "C:\\Users\\Administrator\\.codex" "D:\\AppData-Moved\\UserProfile\\.codex"', false],
+    ['PowerShell', 'New-Item -ItemType Junction -Path "C:\\Users\\WINDOWS\\.codex" -Target "D:\\Codex\\.codex"', false],
+    ['PowerShell', 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Roaming\\Tencent\\xwechat\\radium" "D:\\AppData-Moved\\Roaming\\Tencent\\xwechat\\radium"', false],
+    ['PowerShell', 'robocopy "D:\\AppData-Moved\\Roaming\\Codex" "C:\\Users\\Administrator\\AppData\\Roaming\\Codex" /E', false],
+    ['PowerShell', 'cmd /c rmdir "C:\\Users\\Administrator\\AppData\\Roaming\\Codex"', false],
+    ['PowerShell', 'Get-Item -LiteralPath "C:\\Users\\Administrator\\AppData\\Local\\OpenAI\\Codex" -Force', false],
+    ['PowerShell', 'git commit -m "fix: block mklink /J on AppData\\Roaming\\Codex"', false],
+    ['PowerShell', "rg -n 'mklink.*AppData\\\\Roaming\\\\Codex' D:\\agents\\run-evidence\\env-governance", false],
+    ['PowerShell', 'Write-Output "never run mklink /J C:\\Users\\Administrator\\AppData\\Roaming\\Codex D:\\x"', false],
+    ['PowerShell', "Get-FileHash -LiteralPath 'D:\\repo\\tools\\migrate-codex.ps1'", false],
+    ['PowerShell', "Get-FileHash -LiteralPath 'D:\\repo\\tools\\migrate-codex.py'", false]
   ]
   const scripts = new Map(Object.entries({
     'D:\\repo\\tools\\recycle.ps1': 'Add-Type -TypeDefinition $src\n[Native]::SHFileOperationW([ref]$op)',
@@ -2612,6 +2712,16 @@ if (process.argv.includes('--self-test')) {
       'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction Ignore',
       "Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList \"`\"$Shortcut`\"\"",
       '$version = (Get-Item -LiteralPath $Exe).VersionInfo.FileVersion'
+    ].join('\n'),
+    // Rule 29: migration scripts creating cross-volume junctions on MSIX OpenAI.Codex AppData directories.
+    'D:\\repo\\tools\\migrate-codex.ps1': [
+      "$src = Join-Path $env:APPDATA 'Codex'",
+      "cmd /c mklink /J \"$src\" 'D:\\AppData-Moved\\Roaming\\Codex'"
+    ].join('\n'),
+    'D:\\repo\\tools\\migrate-codex.py': [
+      'import subprocess',
+      'src = r"C:\\Users\\Administrator\\AppData\\Local\\Codex"',
+      'subprocess.run(["cmd", "/c", "mklink", "/J", src, r"D:\\AppData-Moved\\Local\\Codex"])'
     ].join('\n')
   }).map(([path, text]) => [path.toLowerCase(), text]))
   // Rule 21: what Invoke-CheckedPowerShell.ps1 -CheckOnly reports for a script; the .psm1 must never be asked.
@@ -2667,7 +2777,9 @@ if (process.argv.includes('--self-test')) {
     [reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes("'-deepseek-v4.1-flash-1214'") &&
       reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes('-deepseek-v4') &&
       reason('PowerShell', "& 'D:\\Apps\\magpie\\magpie.com' provider models ai -deepseek-v4.1-flash-1214").includes('.1-flash-1214'),
-      'Rule 28 explains the split and suggests quoting the full token']
+      'Rule 28 explains the split and suggests quoting the full token'],
+    [reason('PowerShell', 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Roaming\\Codex" "D:\\AppData-Moved\\Roaming\\Codex"').includes('NtFC'),
+      'Rule 29 explains bfs.sys x ntfs.sys NtFC leak and points to storage-and-junctions.md']
   ]
   for (const [ok, label] of checks) {
     if (!ok) {

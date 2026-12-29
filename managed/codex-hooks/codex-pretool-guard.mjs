@@ -199,6 +199,26 @@ function runSelfTest() {
       false
     ],
     [
+      'deny Bash MSIX OpenAI.Codex AppData junction',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'cmd /c mklink /J "C:\\Users\\Administrator\\AppData\\Local\\OpenAI\\Codex" "D:\\AppData-Moved\\Local\\OpenAI\\Codex"' },
+        cwd: 'D:\\repo'
+      },
+      true
+    ],
+    [
+      'allow Bash non-MSIX .codex junction',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'cmd /c mklink /J "C:\\Users\\Administrator\\.codex" "D:\\AppData-Moved\\UserProfile\\.codex"' },
+        cwd: 'D:\\repo'
+      },
+      false
+    ],
+    [
       'allow unknown tool (apply_patch)',
       {
         hook_event_name: 'PreToolUse',
