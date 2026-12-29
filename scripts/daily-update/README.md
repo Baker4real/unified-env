@@ -59,7 +59,7 @@ python scripts/daily-update/post-update-closeout.py check --run-directory <当�
 python scripts/daily-update/post-update-closeout.py repair --run-directory <全新修复目录>
 ~~~
 
-check 仅调用现有 system provenance status、菜单/closure/catalog 审计；每个 `<yyyyMMdd-HHmmss>[-suffix]` 运行目录内仅以 create-only 写入一次 `post-refresh/result.json`，健康状态不改 active（在全部技能/插件变动后运行一次，复检另建同级 `<yyyyMMdd-HHmmss>-closeout` 目录，拒绝当次目录下的嵌套子目录）。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。当 Store/PrimaryRuntime 刷新同时覆盖 `.system` 且随附插件引入未译新英文串时，先跑 `repair` 保存 `.system` 官方英文基线，再以 `apply-skill-menu-i18n-overlay.cjs --merge-pack <pack.json> --apply` 补译，随后在全新修复目录重跑 `repair`；只读核查退役菜单面直接调 `node D:/Codex/.codex/scripts/retired-skill-menu-surface.cjs`（默认输出 JSON，不传 `--json`），若 `remote_plugin_catalog` 检出已退役条目，运行 `retired-skill-menu-surface.cjs --apply --include-remote-catalog` 清理后再做最终审计。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
+check 仅调用现有 system provenance status、菜单/closure/catalog 审计；每个 `<yyyyMMdd-HHmmss>[-suffix]` 运行目录内仅以 create-only 写入一次 `post-refresh/result.json`，健康状态不改 active（在全部技能/插件变动后运行一次，复检另建同级 `<yyyyMMdd-HHmmss>-closeout` 目录，拒绝当次目录下的嵌套子目录）。repair 使用已有授权，按已证实状态依次 preserve-official → system-only 菜单 dry-run/apply → 来源计划 → guarded dry-run/apply → skill-creator 兼容 overlay → 最终菜单、closure、catalog、来源状态。当 Store/PrimaryRuntime 刷新同时覆盖 `.system` 且随附插件引入未译新英文串时，先跑 `repair` 保存 `.system` 官方英文基线，再以 `apply-skill-menu-i18n-overlay.cjs --merge-pack <pack.json> --apply` 补译，随后在全新修复目录重跑 `repair`；若随附插件刷新后 `generate_skill_catalog.py` 报 `scan_complete: false` / `skipped_reparse`，先核对并重指 `D:\Codex\.codex\plugins\cache\*\*\latest` 下指向已删除旧版本的悬空 junction 再复跑 catalog；只读核查退役菜单面直接调 `node D:/Codex/.codex/scripts/retired-skill-menu-surface.cjs`（默认输出 JSON，不传 `--json`），若 `remote_plugin_catalog` 检出已退役条目，运行 `retired-skill-menu-surface.cjs --apply --include-remote-catalog` 清理后再做最终审计。所有 active/SOURCE/ledger 写入由原 wrapper 执行，不执行工具返回的可读 next 命令串。已有中文化但无官方原文、部分缺来源、未知状态或身份警告一律 manual-review，保留证据。最终同时要求退出码与业务状态通过，不能用先前 healthy 快照代替最后一次写后的验收。
 
 ### 审计摘要默认出口
 
@@ -200,8 +200,10 @@ python scripts/daily-update/daily-update-step.py run --spec <outDir>/magpie-libr
 spec 示例（参数为字典，bool/int/string 保留类型，不放秘密）：
 
 ~~~json
-{"command_id":"magpie-library-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-MagpieSkillLibraryState.ps1","parameters":{},"required_fields":["process_query_ok","running","processes","library.status","library.active_skill_count","library.system_skill_count"],"equals":{"process_query_ok":true,"library.status":"ok"},"timeout_seconds":60}
+{"command_id":"magpie-library-state","kind":"powershell","script":"D:/agents/projects/统一环境/scripts/daily-update/Get-MagpieSkillLibraryState.ps1","parameters":{},"required_fields":["ok","process_query_ok","running","processes","library.status","library.active_skill_count","library.system_skill_count"],"equals":{"ok":true,"process_query_ok":true,"library.status":"ok"},"timeout_seconds":60}
 ~~~
+
+注意：`finalize-run.py` 校验 `daily-update-step.py` 步进收据时强制要求 spec 的 `equals` 包含 `"ok": true`（否则以 `step-business-ok-predicate-required` 拒绝发布）；`Get-MagpieSkillLibraryState.ps1` 顶层输出 `ok = ($library.status -eq 'ok')` 以满足该契约。
 
 原生 JSON 命令改为 `kind=native` 和 `argv` 字符串数组，例如 runtime-health.py；不与 powershell 的 script/parameters 混用。required_fields 只检查非 null 存在性，false/0 合法；equals 逐字段严格比较类型和值，`ok=false` 不会匹配 true。输出非空且单份 JSON、退出码 0、字段与谓词全部通过才记 ok。字段可用点分路径。receipt 只留 command_id、spec/输出哈希、字节数、退出码、超时和合同结果，不保存命令、原始 stdout/stderr 或配置内容；原始错误需要另走脱敏证据入口。新建收据拒绝覆盖，重试另取文件名，汇总不得把失败收据改成成功。receipt 必须与 spec 推导出的当次 run 一致，跨 run 在执行命令前拒绝；spec 位于其他位置时用 `--run-directory` 显式绑定。此入口只用于同步验收，不负责后台服务生命周期。
 
@@ -308,7 +310,7 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 ## 逐项暂存技能候选
 
-**分发主本与离线副本**：每轮日更开始和结束、以及每次整组更新前后，都从项目根运行 `python -B -I scripts/daily-update/check-skill-mirrors.py --root D:/agents/skills-manager/skills`。四组分发主本分别为 `animate/CHOREOGRAPH.md`、`animate/CHOREOGRAPH-RECIPES.md`、`to-spec/scripts/glossary_hits.py`、`to-spec/scripts/pending_hits.py`。其余副本供离线使用。检查退出非零时停止对应组，核清差异后按受管流程将副本与主本对齐，再执行同一检查；通过后才继续该组或记为完成。
+**分发主本与离线副本**：每轮日更开始和结束、以及每次整组更新前后，都从项目根运行 `python -B -I scripts/daily-update/check-skill-mirrors.py --root D:/agents/skills-manager/skills`。两组分发主本分别为 `to-spec/scripts/glossary_hits.py`、`to-spec/scripts/pending_hits.py`（原 `animate/CHOREOGRAPH*.md` 镜像组已随 `emilkowalski/skills@3ee2f065` 拆分独立 `choreograph` 与退役旧 `animate` 退出）。其余副本供离线使用。检查退出非零时停止对应组，核清差异后按受管流程将副本与主本对齐，再执行同一检查；通过后才继续该组或记为完成。
 
 使用已有本地仓库和精确 Git 提交对象 SHA（附注 tag 须解析 `<tag>^{commit}`，传 tag 对象 OID 会触发 `commit-object-id-required`）。多技能大仓可先查 `gh api repos/<owner>/<repo>/compare/<old>...<new>`。仅当差异完整、覆盖改名前后路径且已证明实装基线、`upstream_path`、全部映射目录及共用依赖均无变化时，才跳过拉取。否则优先在空目录 `git init` + `git config core.autocrlf false` + `git fetch --depth 1 <repoUrl> <oldRefOrCommit> <newRefOrCommit>` 只取两个目标提交。
 
@@ -316,8 +318,7 @@ python -B scripts/daily-update/finalize-run.py --run-directory <当次目录> --
 
 映射示例见 `{"schema_version":1,"owner":"gsap-core","entries":[{"name":"gsap-react","upstream_path":"skills/gsap-react","target":"references/react.md"}]}`。
 
-- `improve-animations` 只映射 `skills/find-animation-opportunities` 到 `references/opportunities/guide.md`，复用 owner 根的 `CHOREOGRAPH.md` 和 `CHOREOGRAPH-RECIPES.md`。
-- `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。
+- `transitions-dev` 只映射 `skills/transitions-polish` 到 `references/polish/guide.md`。同目录的 `_root.css`、`_refine-rules.md` 和 `LICENSE.txt` 保留现役原件；原版规则首行的来源标注不是命令。（原 `improve-animations` 的 `skills/find-animation-opportunities` 映射及 `CHOREOGRAPH*.md` 复用已随 `emilkowalski/skills@3ee2f065` 合入 `improve-animations/FIND.md` 与独立 `choreograph` 退出。）
 - `animate` 将 `skills/animation-vocabulary` 映射到 `references/vocabulary.md`。
 - `vibe-idea` 的上游路径固定为 `plugins/qima/skills/vibe-idea`。原 `SKILL.md` 保留六阶段路由和第一阶段正文（调用策略与上游保持一致），第一阶段资源仍在根下的 `references/`。同级 `vibe-<slug>` 的 interaction、architecture、design、prototype、implement 五阶段必须全部映射到 `stages/<slug>/guide.md`；各自的 `references/` 子树原样保留在 `stages/<slug>/references/`，允许已审阅的本地链接改写。
 

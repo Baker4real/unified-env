@@ -114,6 +114,7 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
 
 [ordered]@{
     schema_version = 1
+    ok = ($library.status -eq 'ok')
     process_query_ok = $true
     running = ($processes.Count -gt 0)
     processes = $processes

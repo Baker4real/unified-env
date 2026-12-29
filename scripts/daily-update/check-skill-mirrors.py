@@ -8,10 +8,7 @@ from pathlib import Path
 import stat
 
 
-ANIMATION_COPIES = ('emil-design-eng', 'review-animations', 'improve-animations')
 GROUPS = (
-    ('animate', 'CHOREOGRAPH.md', ANIMATION_COPIES),
-    ('animate', 'CHOREOGRAPH-RECIPES.md', ANIMATION_COPIES),
     ('to-spec', 'scripts/glossary_hits.py', ('to-tickets',)),
     ('to-spec', 'scripts/pending_hits.py', ('to-tickets',)),
 )

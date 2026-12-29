@@ -4,6 +4,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -346,6 +347,99 @@ class EvidenceReaderTests(unittest.TestCase):
         self.assertEqual(value['status'], 'invalid-receipt-or-budget')
         self.assertEqual(value['reason'], 'decision-section-projection-failed')
         self.assertIn('需要用户裁决', value['next_action'])
+
+
+class MagpieLibraryStepContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='magpie-step-contract-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+
+    def _run_probe(self, active, lib_dir, cfg):
+        pwsh = shutil.which('pwsh')
+        self.assertTrue(pwsh, 'pwsh is required')
+        result = subprocess.run([
+            pwsh, '-NoProfile', '-File', str(ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'),
+            '-LibraryPath', str(cfg), '-LibrarySkillsDir', str(lib_dir), '-ActiveRoot', str(active),
+        ], capture_output=True, text=True, encoding='utf-8', check=True)
+        return json.loads(result.stdout)
+
+    def test_top_level_ok_matches_library_status_and_passes_finalize_step_receipt(self):
+        import datetime as dt
+        import importlib.util
+
+        active = self.root / 'active'
+        (active / 'alpha').mkdir(parents=True)
+        (active / 'alpha' / 'SKILL.md').write_text('---\nname: alpha\n---\n', encoding='utf-8')
+        lib_dir = self.root / 'lib'
+        (lib_dir / 'alpha').mkdir(parents=True)
+        (lib_dir / 'alpha' / 'SKILL.md').write_text('---\nname: alpha\n---\n', encoding='utf-8')
+
+        cfg_ok = self.root / 'library-ok.json'
+        cfg_ok.write_text(json.dumps({'skills': [{'name': 'alpha'}]}), encoding='utf-8')
+        cfg_drift = self.root / 'library-drift.json'
+        cfg_drift.write_text(json.dumps({'skills': []}), encoding='utf-8')
+        cfg_missing = self.root / 'library-missing.json'
+
+        ok_out = self._run_probe(active, lib_dir, cfg_ok)
+        drift_out = self._run_probe(active, lib_dir, cfg_drift)
+        missing_out = self._run_probe(active, lib_dir, cfg_missing)
+
+        self.assertIs(ok_out.get('ok'), True)
+        self.assertEqual(ok_out['library']['status'], 'ok')
+        self.assertIs(drift_out.get('ok'), False)
+        self.assertEqual(drift_out['library']['status'], 'drift')
+        self.assertIs(missing_out.get('ok'), False)
+        self.assertEqual(missing_out['library']['status'], 'missing')
+
+        scripts_dir = str(ROOT / 'scripts/daily-update')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        finalize_spec = importlib.util.spec_from_file_location(
+            'finalize_run_contract_test', ROOT / 'scripts/daily-update/finalize-run.py'
+        )
+        finalize_mod = importlib.util.module_from_spec(finalize_spec)
+        finalize_spec.loader.exec_module(finalize_mod)
+
+        step_spec = {
+            'command_id': 'magpie-library-state',
+            'kind': 'powershell',
+            'script': str(ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'),
+            'parameters': {},
+            'required_fields': ['ok', 'process_query_ok', 'running', 'processes', 'library.status'],
+            'equals': {'ok': True, 'process_query_ok': True, 'library.status': 'ok'},
+            'timeout_seconds': 60,
+        }
+        spec_bytes = json.dumps(step_spec).encode('utf-8')
+        now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+        receipt = {
+            'schema_version': 1,
+            'command_id': 'magpie-library-state',
+            'phase': None,
+            'spec_sha256': hashlib.sha256(spec_bytes).hexdigest(),
+            'started_at': (now - dt.timedelta(seconds=2)).isoformat(timespec='seconds'),
+            'finished_at': (now - dt.timedelta(seconds=1)).isoformat(timespec='seconds'),
+            'process_status': 'exited',
+            'exit_code': 0,
+            'timeout': False,
+            'ok': True,
+            'phase_ok': True,
+            'output_present': True,
+            'json_object': True,
+            'required_fields_ok': True,
+            'predicates_ok': True,
+            'stdout_bytes': len(json.dumps(ok_out).encode('utf-8')),
+            'stdout_sha256': hashlib.sha256(json.dumps(ok_out).encode('utf-8')).hexdigest(),
+        }
+        finalize_mod.check_step_receipt(receipt, spec_bytes, now)
+
+        # Negative control: omitting ok=True from step spec must still be refused by finalize-run.py.
+        bad_spec = dict(step_spec, equals={'process_query_ok': True, 'library.status': 'ok'})
+        bad_spec_bytes = json.dumps(bad_spec).encode('utf-8')
+        bad_receipt = dict(receipt, spec_sha256=hashlib.sha256(bad_spec_bytes).hexdigest())
+        with self.assertRaises(finalize_mod.Refusal) as ctx:
+            finalize_mod.check_step_receipt(bad_receipt, bad_spec_bytes, now)
+        self.assertEqual(str(ctx.exception), 'step-business-ok-predicate-required')
 
 
 if __name__ == '__main__':
