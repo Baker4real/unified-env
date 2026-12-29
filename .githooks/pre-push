@@ -14,7 +14,9 @@ if [ -n "$REPO_TOP" ] && [ -f "$REPO_TOP/modules/manifest.json" ] && [ -f "$REPO
   if [ -n "$BASE_REF" ]; then
     CHANGED="$(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$BASE_REF..HEAD" -- 2>/dev/null || true)"
     PY_BIN="python"
-    if [ -x "D:/Codex/tools/python315-official/python.exe" ]; then
+    if [ -x "D:/Dev/runtimes/python/3.15/python.exe" ]; then
+      PY_BIN="D:/Dev/runtimes/python/3.15/python.exe"
+    elif [ -x "D:/Codex/tools/python315-official/python.exe" ]; then
       PY_BIN="D:/Codex/tools/python315-official/python.exe"
     fi
     if printf '%s\n' "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml$|modules/manifest\.json$|scripts/Run-(PowerShell|Manifest)Tests\.cjs$|tests/Test-CiFixtureShards\.py$)'; then

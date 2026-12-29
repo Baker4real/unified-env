@@ -1336,6 +1336,17 @@ Assert-Case 'preflight rejects unquoted dot in single-dash native argument witho
     }
 }
 
+Assert-Case 'wrapper and test scripts have no UTF-8 BOM' {
+    foreach ($scriptPath in @($wrapper, $PSCommandPath)) {
+        $head = [byte[]]::new(3)
+        $stream = [IO.File]::OpenRead($scriptPath)
+        try { $read = $stream.Read($head, 0, 3) } finally { $stream.Dispose() }
+        if ($read -eq 3 -and $head[0] -eq 0xEF -and $head[1] -eq 0xBB -and $head[2] -eq 0xBF) {
+            throw "UTF-8 BOM detected in $scriptPath; strip EF BB BF before deploying or committing."
+        }
+    }
+}
+
 Assert-Case 'preflight rejects Get-PnpDevice -Class without -ErrorAction Ignore or SilentlyContinue' {
     $invalidCases = @(
         "Get-PnpDevice -Class @('Keyboard', 'Bluetooth') -ErrorAction Stop; 'PNP-CLASS-SECRET-SENTINEL'",
