@@ -646,6 +646,160 @@ function curlNullArgumentReason(hit) {
     `Windows 下请改为传入 NUL（如 curl.exe -sS ${hit.flag} NUL -w "..." <url>），不要写 ${hit.flag} ${hit.value}。`
 }
 
+// Rule 32. PowerShell -LiteralPath disables wildcard expansion, so passing '*' or '?' in a static
+// string literal or (Join-Path ... '*...') always fails with ItemNotFound or looks for a literal asterisk.
+const LITERALPATH_SKIP_COMMANDS = new Set([
+  'write-output', 'write-host', 'echo', 'git', 'git.exe', 'rg', 'rg.exe', 'grep', 'select-string', 'findstr', 'python', 'python.exe', 'node', 'node.exe'
+])
+
+function readBalancedParen(str, startIdx) {
+  let depth = 0
+  let quote = ''
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i]
+    if (quote) {
+      if (quote === '"' && ch === '`' && i + 1 < str.length) { i++; continue }
+      if (ch === quote) {
+        if (quote === "'" && str[i + 1] === "'") { i++; continue }
+        quote = ''
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function hasUnescapedWildcard(text) {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '`' && i + 1 < text.length) { i++; continue }
+    if (text[i] === '*' || text[i] === '?') return true
+  }
+  return false
+}
+
+export function literalPathWildcard(command) {
+  if (!/-literalpath\b|-lp\b/i.test(command)) return null
+  // Split into top-level statements while respecting quotes and here-strings.
+  const statements = []
+  let start = 0
+  let quote = ''
+  let parenDepth = 0
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote === "@'" || quote === '@"') {
+      const endTag = quote === "@'" ? "'@" : '"@'
+      if (ch === '\n' && command.slice(i + 1, i + 3) === endTag) {
+        quote = ''
+        i += 2
+      }
+      continue
+    }
+    if (quote) {
+      if (quote === '"' && ch === '`' && i + 1 < command.length) { i++; continue }
+      if (ch === quote) {
+        if (quote === "'" && command[i + 1] === "'") { i++; continue }
+        quote = ''
+      }
+      continue
+    }
+    if ((ch === '@' && (command[i + 1] === "'" || command[i + 1] === '"')) && (command[i + 2] === '\n' || command.slice(i + 2, i + 4) === '\r\n')) {
+      quote = command.slice(i, i + 2)
+      i++
+      continue
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '#') {
+      const nl = command.indexOf('\n', i)
+      i = nl === -1 ? command.length : nl
+      continue
+    }
+    if (ch === '(') { parenDepth++; continue }
+    if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); continue }
+    if (parenDepth === 0 && (ch === ';' || ch === '\n' || ch === '|' || (ch === '&' && command[i + 1] === '&'))) {
+      statements.push(command.slice(start, i))
+      if (ch === '&' && command[i + 1] === '&') i++
+      else if (ch === '|' && command[i + 1] === '|') i++
+      start = i + 1
+    }
+  }
+  statements.push(command.slice(start))
+
+  for (const rawStmt of statements) {
+    const stmt = rawStmt.trim()
+    if (!stmt || stmt.startsWith('#')) continue
+    // Extract leading command word (skipping assignment / & / .).
+    let scan = stmt.replace(/^(?:\[[^\]\r\n]+\]\s*)?\$[\w:]+\s*=\s*/, '').replace(/^[&.]\s*/, '').trim()
+    const headMatch = /^(?:'([^']*)'|"([^"]*)"|([^\s;|&]+))/.exec(scan)
+    if (!headMatch) continue
+    const headName = (headMatch[1] || headMatch[2] || headMatch[3] || '').replace(/.*[/\\]/, '').toLowerCase()
+    if (LITERALPATH_SKIP_COMMANDS.has(headName)) continue
+
+    // Walk statement outside quotes looking for -LiteralPath / -LP parameter token.
+    let q = ''
+    for (let i = 0; i < stmt.length; i++) {
+      const ch = stmt[i]
+      if (q) {
+        if (q === '"' && ch === '`' && i + 1 < stmt.length) { i++; continue }
+        if (ch === q) {
+          if (q === "'" && stmt[i + 1] === "'") { i++; continue }
+          q = ''
+        }
+        continue
+      }
+      if (ch === "'" || ch === '"') { q = ch; continue }
+      if (ch === '#') break
+      if (ch === '-' && (i === 0 || /[\s;(]/.test(stmt[i - 1]))) {
+        const flagMatch = /^-(?:LiteralPath|LP)(?=[\s:])/i.exec(stmt.slice(i))
+        if (!flagMatch) continue
+        let pos = i + flagMatch[0].length
+        while (pos < stmt.length && (stmt[pos] === ' ' || stmt[pos] === '\t' || stmt[pos] === ':')) pos++
+        if (pos >= stmt.length) break
+        const next = stmt[pos]
+        if (next === "'" || next === '"') {
+          let end = pos + 1
+          while (end < stmt.length) {
+            if (next === '"' && stmt[end] === '`' && end + 1 < stmt.length) { end += 2; continue }
+            if (stmt[end] === next) {
+              if (next === "'" && stmt[end + 1] === "'") { end += 2; continue }
+              break
+            }
+            end++
+          }
+          const inner = stmt.slice(pos + 1, end)
+          if (hasUnescapedWildcard(inner)) return { flag: flagMatch[0], value: stmt.slice(pos, end + 1) }
+          i = end
+        } else if (next === '(' || (next === '$' && stmt[pos + 1] === '(')) {
+          const parenStart = next === '(' ? pos : pos + 1
+          const parenEnd = readBalancedParen(stmt, parenStart)
+          if (parenEnd !== -1) {
+            const expr = stmt.slice(pos, parenEnd + 1)
+            if (hasUnescapedWildcard(expr)) return { flag: flagMatch[0], value: expr }
+            i = parenEnd
+          }
+        } else {
+          let end = pos
+          while (end < stmt.length && !/[\s;|&)]/.test(stmt[end])) end++
+          const bare = stmt.slice(pos, end)
+          if (hasUnescapedWildcard(bare)) return { flag: flagMatch[0], value: bare }
+          i = end
+        }
+      }
+    }
+  }
+  return null
+}
+
+function literalPathWildcardReason(hit) {
+  return `PowerShell 的 ${hit.flag} 禁用通配符展开，传入含 '*' 或 '?' 的路径（${hit.value}）会按字面星号/问号查找并报 ItemNotFound。` +
+    '需要展开通配符请改用 -Path，或把目录路径直接传给 -LiteralPath 并配合 -Filter。'
+}
+
 // Rule 31. Windows Hyper-V/WSL dynamic TCP excluded port ranges silently break local listeners even when an upstream
 // CLI (such as WeChat DevTools `cli auto --auto-port 9420`) exits 0, producing downstream ECONNREFUSED.
 const EXCLUDED_PORT_SKIP_COMMANDS = new Set([
@@ -2374,6 +2528,8 @@ export function evaluate(payload, io = defaultIo) {
     if (dotParam) return unquotedDotParameterReason(dotParam)
     const curlNull = curlNullArgument(command)
     if (curlNull) return curlNullArgumentReason(curlNull)
+    const litWild = literalPathWildcard(command)
+    if (litWild) return literalPathWildcardReason(litWild)
     const wildPath = rgWildcardPath(command)
     if (wildPath) return rgWildcardReason(wildPath)
     if (LIKE_DOUBLE_QUESTION.test(command)) {
@@ -2943,7 +3099,17 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     ['PowerShell', 'git commit -m "fix: cli.bat auto --auto-port 9420 excluded"', false],
     ['PowerShell', "rg -n 'auto-port 9420' D:\\repo", false],
     ['PowerShell', 'ssh -p 9420 user@host', false],
-    ['PowerShell', 'cli.bat auto --help', false]
+    ['PowerShell', 'cli.bat auto --help', false],
+    // Rule 32: PowerShell -LiteralPath disables wildcard expansion, so literal '*'/'?' always fails or looks for a literal asterisk.
+    ['PowerShell', "Copy-Item -LiteralPath (Join-Path $src 'managed\\host-diagnostics\\study-health-guard\\*') -Destination $dst", true],
+    ['PowerShell', "Copy-Item -LiteralPath 'D:\\repo\\dir\\*.ps1' -Destination 'D:\\out'", true],
+    [TERMINAL_TOOL, 'Get-Item -LiteralPath "D:\\repo\\foo\\?"', true],
+    ['PowerShell', "Get-ChildItem -LiteralPath 'D:\\agents\\run-evidence' -Directory -Filter '*skill*'", false],
+    ['PowerShell', "Copy-Item -Path (Join-Path $src 'dir\\*') -Destination $dst", false],
+    ['PowerShell', "Copy-Item -LiteralPath (Join-Path $src 'dir') -Destination $dst", false],
+    ['PowerShell', "Get-Item -LiteralPath 'D:\\dir\\file[1].txt'", false],
+    ['PowerShell', 'Write-Output "Copy-Item -LiteralPath \'D:\\foo\\*\'"', false],
+    ['PowerShell', 'git commit -m "fix: Copy-Item -LiteralPath dir\\* wildcard"', false]
   ]
   const scripts = new Map(Object.entries({
     'D:\\repo\\tools\\recycle.ps1': 'Add-Type -TypeDefinition $src\n[Native]::SHFileOperationW([ref]$op)',
@@ -3077,6 +3243,9 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
     [reason('PowerShell', 'cli.bat auto --project D:\\repo --auto-port 9420').includes('9356-9455') &&
       reason('PowerShell', 'cli.bat auto --project D:\\repo --auto-port 9420').includes('15080'),
       'Rule 31 excluded port reason names exact range 9356-9455 and suggests safe port 15080'],
+    [reason('PowerShell', "Copy-Item -LiteralPath (Join-Path $src 'dir\\*') -Destination $dst").includes('-LiteralPath') &&
+      reason('PowerShell', "Copy-Item -LiteralPath (Join-Path $src 'dir\\*') -Destination $dst").includes('-Path'),
+      'Rule 32 -LiteralPath wildcard reason explains literal semantics and suggests -Path or directory path'],
     // Rule 26: writes to AllScope read-only/constant automatic variables
     [reason('PowerShell', '$pId = [int]$Matches[1]').includes('$PID'), 'Rule 26 denies $pId assignment inline'],
     [reason('PowerShell', '[int]$pid = 42').includes('$PID'), 'Rule 26 denies typed $pid assignment'],

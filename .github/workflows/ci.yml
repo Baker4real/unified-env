@@ -233,8 +233,8 @@ jobs:
             name: host-safety fixtures (rest)
             checkout_mode: sparse-safe-delete-reports
             skip: '^Test-CodexSafeTreeDelete(([A-Q]\w*)?|(Restore|Status\w*))\.ps1(\s|$)'
-          # Host diagnostics balance Core (CheckedPowerShell + deployment checks + 4 pooled suites) against
-          # Extended (14 remaining diagnostic suites) + remote/contract suites across the two Wave 1 VMs.
+          # Host diagnostics balance Core (CheckedPowerShell + deployment checks + 8 suites) against
+          # Extended (6 remaining diagnostic suites) + diagnostics contract suites across the two Wave 1 VMs.
           - module: host-safety
             profile: diagnostics
             name: host-safety diagnostics

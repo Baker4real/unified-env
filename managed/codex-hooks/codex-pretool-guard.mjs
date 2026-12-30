@@ -260,6 +260,26 @@ function runSelfTest() {
       false
     ],
     [
+      'deny Bash Copy-Item -LiteralPath with wildcard (Rule 32)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: "Copy-Item -LiteralPath (Join-Path $src 'study-health-guard\\*') -Destination $dst" },
+        cwd: 'D:\\repo'
+      },
+      true
+    ],
+    [
+      'allow Bash Get-ChildItem -LiteralPath with separate -Filter wildcard (Rule 32)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: "Get-ChildItem -LiteralPath 'D:\\agents\\run-evidence' -Directory -Filter '*skill*'" },
+        cwd: 'D:\\repo'
+      },
+      false
+    ],
+    [
       'allow unknown tool (apply_patch)',
       {
         hook_event_name: 'PreToolUse',

@@ -131,6 +131,17 @@ function Read-ExplorerRecoveryJson {
     Get-Content -LiteralPath $Path -Raw -Encoding utf8 | ConvertFrom-Json -DateKind String -ErrorAction Stop
 }
 
+function Read-ExplorerRecoveryHandshake {
+    param([Parameter(Mandatory)][string]$Path)
+    $report = Read-ExplorerRecoveryJson -Path $Path
+    if ($null -eq $report -or -not ($report -is [pscustomobject]) -or
+        -not $report.PSObject.Properties['OwnerTokenSha256'] -or
+        [string]::IsNullOrWhiteSpace([string]$report.OwnerTokenSha256)) {
+        throw 'TestChildHandshakeMalformed'
+    }
+    return $report
+}
+
 function Get-ExplorerRecoveryPins {
     $entries = [Collections.Generic.List[string]]::new()
     $complete = $true
@@ -221,8 +232,7 @@ function Start-ExplorerRecoveryTestProcess {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (-not (Test-Path -LiteralPath $reportPath) -and -not $child.HasExited -and $timer.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 50 }
     if (-not (Test-Path -LiteralPath $reportPath)) { throw [InvalidOperationException]::new('TestChildHandshakeTimeout; no ownership-based stop is permitted without its handshake.') }
-    $report = Read-ExplorerRecoveryJson -Path $reportPath
-    if ($null -eq $report -or -not $report.PSObject.Properties['OwnerTokenSha256']) { throw 'TestChildHandshakeMalformed' }
+    $report = Read-ExplorerRecoveryHandshake -Path $reportPath
     $intent.Identity = Get-ExplorerRecoveryIdentity -TargetId $child.Id
     if ($report.OwnerTokenSha256 -cne $session.OwnerTokenSha256 -or $report.ParentId -ne $PID -or $report.Id -ne $child.Id -or
         $report.StartTimeTicks -cne $intent.Identity.StartTimeTicks -or $report.ExePath -ine $intent.Identity.ExePath) { throw 'TestChildHandshakeMismatch' }

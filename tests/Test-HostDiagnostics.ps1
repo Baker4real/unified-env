@@ -145,6 +145,29 @@ Assert-True (($partitionUnion -join ',') -ceq ($declaredSorted -join ',')) (
     ($partitionUnion -join ',') + '] declared=[' + ($declaredSorted -join ',') + ']'
 )
 
+# Guard against silent drift between scripts/Deploy-HostDiagnostics.ps1 ($allowlist) and managed/host-diagnostics/Test-HostDiagnostics.ps1 ($files).
+function Get-DeclaredStringArray([Management.Automation.Language.Ast]$Ast, [string]$VarName) {
+    $assign = $Ast.Find({
+        param($node)
+        $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+            $node.Left.VariablePath.UserPath -eq $VarName
+    }, $true)
+    Assert-True ($null -ne $assign) "Expected variable `$$VarName assignment in AST."
+    @($assign.Right.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object Value)
+}
+$deployTokens = $null; $deployParseErrors = $null
+$deployAst = [Management.Automation.Language.Parser]::ParseFile($deployEntry, [ref]$deployTokens, [ref]$deployParseErrors)
+Assert-True ($deployParseErrors.Count -eq 0) 'Host diagnostics deployment script must parse cleanly.'
+$deployAllowlist = @(Get-DeclaredStringArray $deployAst 'allowlist')
+$managedFilesList = @(Get-DeclaredStringArray $managedAst 'files')
+Assert-True ($deployAllowlist.Count -eq (@($deployAllowlist | Sort-Object -Unique)).Count) 'Deploy-HostDiagnostics.ps1 $allowlist must not contain duplicates.'
+Assert-True ($managedFilesList.Count -eq (@($managedFilesList | Sort-Object -Unique)).Count) 'Test-HostDiagnostics.ps1 $files must not contain duplicates.'
+Assert-True (((@($deployAllowlist | Sort-Object)) -join ',') -ceq ((@($managedFilesList | Sort-Object)) -join ',')) (
+    'Allowlist drift between Deploy-HostDiagnostics.ps1 and managed/host-diagnostics/Test-HostDiagnostics.ps1: deploy=[' +
+    ((@($deployAllowlist | Sort-Object)) -join ',') + '] managed=[' + ((@($managedFilesList | Sort-Object)) -join ',') + ']'
+)
+
 $runDeploymentAndCore = ($Slice -ceq 'All' -or $Slice -ceq 'Core')
 $runExtended = ($Slice -ceq 'All' -or $Slice -ceq 'Extended')
 $diagnosticsArgs = @('-EvidenceRoot', $EvidenceRoot)
@@ -303,6 +326,29 @@ if ($runExtended) {
     Assert-True ([regex]::IsMatch($resetWindowMatch.Groups['body'].Value, '\bInvoke-EntrySubprocess\b')) 'Test-ManagedRecycle.ps1 must invoke Check via Invoke-EntrySubprocess after deleting BitBucket settings so shell32.dll per-process cache does not hide key recreation on CI.'
     Assert-True ($explorerSuite.skippedChecks -eq 1 -and $recycleSuite.skippedChecks -eq 1 -and $report.skippedChecks -eq 2) 'Skipped checks must be counted separately from passes.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $explorer.EvidenceDirectory 'real-before.json'))) 'CI must not capture the real Explorer snapshot.'
+    # Guard against regression to non-atomic Set-Content handshake publishing in Test-ExplorerShellRecovery.ps1 -Worker.
+    $explorerTestSource = [IO.File]::ReadAllText((Join-Path $sourceRoot 'Test-ExplorerShellRecovery.ps1'))
+    $workerBlockMatch = [regex]::Match($explorerTestSource, 'if\s*\(\$Worker\)\s*\{(?<body>[\s\S]*?)exit\s+71\s*\}')
+    Assert-True $workerBlockMatch.Success 'Test-ExplorerShellRecovery.ps1 must retain the -Worker handshake block.'
+    Assert-True ([regex]::IsMatch($workerBlockMatch.Groups['body'].Value, '\[IO\.File\]::Move\(\$tmpReportPath,\s*\$reportPath\)')) 'Test-ExplorerShellRecovery.ps1 -Worker must publish $reportPath atomically via [IO.File]::Move.'
+    Assert-True (-not [regex]::IsMatch($workerBlockMatch.Groups['body'].Value, 'Set-Content\s+-LiteralPath\s+\$reportPath\b')) 'Test-ExplorerShellRecovery.ps1 -Worker must not write $reportPath non-atomically via Set-Content.'
+    . (Join-Path $sourceRoot 'lib/ExplorerShellRecovery.ps1')
+    $handshakeCheckDir = Join-Path $report.evidenceDirectory 'handshake-guard-check'
+    [void][IO.Directory]::CreateDirectory($handshakeCheckDir)
+    $emptyHandshake = Join-Path $handshakeCheckDir 'empty.json'
+    $missingFieldHandshake = Join-Path $handshakeCheckDir 'missing-field.json'
+    $validHandshake = Join-Path $handshakeCheckDir 'valid.json'
+    [IO.File]::WriteAllText($emptyHandshake, '', $utf8)
+    [IO.File]::WriteAllText($missingFieldHandshake, '{}', $utf8)
+    [IO.File]::WriteAllText($validHandshake, '{"OwnerTokenSha256":"abc123"}', $utf8)
+    foreach ($badHandshake in @($emptyHandshake, $missingFieldHandshake)) {
+        $threwMalformed = $false
+        try { [void](Read-ExplorerRecoveryHandshake -Path $badHandshake) }
+        catch { $threwMalformed = ($_.Exception.Message -eq 'TestChildHandshakeMalformed') }
+        Assert-True $threwMalformed "Read-ExplorerRecoveryHandshake must reject malformed/empty handshake with TestChildHandshakeMalformed: $badHandshake"
+    }
+    $parsedHandshake = Read-ExplorerRecoveryHandshake -Path $validHandshake
+    Assert-True ($parsedHandshake.OwnerTokenSha256 -ceq 'abc123') 'Read-ExplorerRecoveryHandshake must return valid handshake objects.'
 }
 if ($runDeploymentAndCore) {
     $powershellSuite = @($report.suites | Where-Object name -eq 'powershell')[0]
