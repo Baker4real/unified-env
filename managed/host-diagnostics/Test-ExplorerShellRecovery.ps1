@@ -35,7 +35,9 @@ if ($Worker) {
         ExePath = [string]$self.Path
         Ready = $true
     }
-    $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8
+    $tmpReportPath = "$reportPath.$PID.tmp"
+    [IO.File]::WriteAllText($tmpReportPath, ($report | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($tmpReportPath, $reportPath)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 90) {
         if (Test-Path -LiteralPath $stopPath) {

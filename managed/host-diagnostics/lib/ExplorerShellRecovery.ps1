@@ -219,9 +219,10 @@ function Start-ExplorerRecoveryTestProcess {
     $intent.ProcessState = 'awaiting_handshake'
     Write-ExplorerRecoveryJson -Path $SessionPath -Value $session
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-Path -LiteralPath $reportPath) -and -not $child.HasExited -and $timer.Elapsed.TotalSeconds -lt 8) { Start-Sleep -Milliseconds 50 }
+    while (-not (Test-Path -LiteralPath $reportPath) -and -not $child.HasExited -and $timer.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 50 }
     if (-not (Test-Path -LiteralPath $reportPath)) { throw [InvalidOperationException]::new('TestChildHandshakeTimeout; no ownership-based stop is permitted without its handshake.') }
     $report = Read-ExplorerRecoveryJson -Path $reportPath
+    if ($null -eq $report -or -not $report.PSObject.Properties['OwnerTokenSha256']) { throw 'TestChildHandshakeMalformed' }
     $intent.Identity = Get-ExplorerRecoveryIdentity -TargetId $child.Id
     if ($report.OwnerTokenSha256 -cne $session.OwnerTokenSha256 -or $report.ParentId -ne $PID -or $report.Id -ne $child.Id -or
         $report.StartTimeTicks -cne $intent.Identity.StartTimeTicks -or $report.ExePath -ine $intent.Identity.ExePath) { throw 'TestChildHandshakeMismatch' }
