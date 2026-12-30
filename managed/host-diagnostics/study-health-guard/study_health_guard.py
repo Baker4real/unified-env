@@ -11,12 +11,16 @@ import time
 import winreg
 
 ntdll = ctypes.WinDLL('ntdll')
-k32 = ctypes.WinDLL('kernel32')
+k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
 pdh = ctypes.WinDLL('pdh')
-powrprof = ctypes.WinDLL('powrprof')
+powrprof = ctypes.WinDLL('powrprof', use_last_error=True)
 
 k32.GetFileAttributesW.argtypes = [wt.LPCWSTR]
 k32.GetFileAttributesW.restype = wt.DWORD
+k32.GetCurrentProcess.restype = wt.HANDLE
+k32.CloseHandle.argtypes = [wt.HANDLE]
+k32.CloseHandle.restype = wt.BOOL
 
 pdh.PdhOpenQueryW.argtypes = [wt.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(wt.HANDLE)]
 pdh.PdhOpenQueryW.restype = wt.DWORD
@@ -35,6 +39,25 @@ pdh.PdhExpandWildCardPathW.restype = wt.DWORD
 
 powrprof.SetSuspendState.argtypes = [wt.BOOLEAN, wt.BOOLEAN, wt.BOOLEAN]
 powrprof.SetSuspendState.restype = wt.BOOLEAN
+powrprof.IsPwrHibernateAllowed.restype = wt.BOOLEAN
+
+class LUID(ctypes.Structure):
+    _fields_ = [('LowPart', wt.DWORD), ('HighPart', wt.LONG)]
+
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [('Luid', LUID), ('Attributes', wt.DWORD)]
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [('PrivilegeCount', wt.DWORD), ('Privileges', LUID_AND_ATTRIBUTES * 1)]
+
+advapi32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+advapi32.OpenProcessToken.restype = wt.BOOL
+advapi32.LookupPrivilegeValueW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, ctypes.POINTER(LUID)]
+advapi32.LookupPrivilegeValueW.restype = wt.BOOL
+advapi32.AdjustTokenPrivileges.argtypes = [wt.HANDLE, wt.BOOL, ctypes.POINTER(TOKEN_PRIVILEGES), wt.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+advapi32.AdjustTokenPrivileges.restype = wt.BOOL
+advapi32.GetTokenInformation.argtypes = [wt.HANDLE, wt.DWORD, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+advapi32.GetTokenInformation.restype = wt.BOOL
 
 DEFAULT_MSIX_PATHS = [
     r'C:\Users\14224\AppData\Roaming\Codex',
@@ -204,12 +227,22 @@ def check_unattended_remote(auto_heal=False):
     want_running = None
     ts_online = None
     ts_backend = None
-    try:
+    unattended_healed = False
+
+    def _read_ts_prefs():
         pr = subprocess.run([ts_exe, 'debug', 'prefs'], capture_output=True, timeout=10, creationflags=0x08000000)
         if pr.returncode == 0:
             pj = json.loads(pr.stdout.decode('utf-8', errors='replace'))
-            force_daemon = bool(pj.get('ForceDaemon', False))
-            want_running = bool(pj.get('WantRunning', False))
+            return bool(pj.get('ForceDaemon', False)), bool(pj.get('WantRunning', False))
+        return None, None
+
+    try:
+        force_daemon, want_running = _read_ts_prefs()
+        if auto_heal and force_daemon is False:
+            hr = subprocess.run([ts_exe, 'set', '--unattended'], capture_output=True, timeout=15, creationflags=0x08000000)
+            if hr.returncode == 0:
+                force_daemon, want_running = _read_ts_prefs()
+                unattended_healed = bool(force_daemon is True)
     except Exception:
         pass
     try:
@@ -234,9 +267,85 @@ def check_unattended_remote(auto_heal=False):
         'unattendedReg': unattended_reg,
         'forceDaemon': force_daemon,
         'wantRunning': want_running,
+        'unattendedHealed': unattended_healed,
         'backendState': ts_backend,
         'online': ts_online,
     }
+
+
+def enable_shutdown_privilege():
+    TOKEN_ADJUST_PRIVILEGES = 0x0020
+    TOKEN_QUERY = 0x0008
+    SE_PRIVILEGE_ENABLED = 0x00000002
+    TokenPrivileges = 3
+
+    h_tok = wt.HANDLE()
+    if not advapi32.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, ctypes.byref(h_tok)):
+        return False, ctypes.get_last_error(), False
+    try:
+        luid = LUID()
+        if not advapi32.LookupPrivilegeValueW(None, 'SeShutdownPrivilege', ctypes.byref(luid)):
+            return False, ctypes.get_last_error(), False
+
+        # Observe whether SeShutdownPrivilege was already enabled before adjusting
+        already_enabled = False
+        needed = wt.DWORD(0)
+        advapi32.GetTokenInformation(h_tok, TokenPrivileges, None, 0, ctypes.byref(needed))
+        if needed.value > 0:
+            buf = ctypes.create_string_buffer(needed.value)
+            if advapi32.GetTokenInformation(h_tok, TokenPrivileges, buf, needed.value, ctypes.byref(needed)):
+                cnt = struct.unpack_from('<I', buf.raw, 0)[0]
+                for i in range(cnt):
+                    lp, hp, attr = struct.unpack_from('<IlI', buf.raw, 4 + i * 12)
+                    if lp == luid.LowPart and hp == luid.HighPart:
+                        already_enabled = bool(attr & SE_PRIVILEGE_ENABLED)
+                        break
+
+        tp = TOKEN_PRIVILEGES()
+        tp.PrivilegeCount = 1
+        tp.Privileges[0].Luid = luid
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+        ctypes.set_last_error(0)
+        ok = advapi32.AdjustTokenPrivileges(h_tok, False, ctypes.byref(tp), 0, None, None)
+        err = ctypes.get_last_error()
+        # AdjustTokenPrivileges returns TRUE even when ERROR_NOT_ALL_ASSIGNED (1300) occurs
+        return bool(ok and err == 0), int(err), already_enabled
+    finally:
+        k32.CloseHandle(h_tok)
+
+
+def check_hibernate_readiness():
+    pwr_allowed = bool(powrprof.IsPwrHibernateAllowed())
+    hiberfil_exists = os.path.exists(r'C:\hiberfil.sys')
+    priv_ok, priv_err, already_enabled = enable_shutdown_privilege()
+    issues = []
+    if not pwr_allowed:
+        issues.append('PWR_HIBERNATE_NOT_ALLOWED')
+    if not hiberfil_exists:
+        issues.append('HIBERFIL_MISSING')
+    if not priv_ok:
+        issues.append(f'SHUTDOWN_PRIVILEGE_FAILED:{priv_err}')
+    return issues, {
+        'pwrHibernateAllowed': pwr_allowed,
+        'hiberfilExists': hiberfil_exists,
+        'shutdownPrivilegeOk': priv_ok,
+        'shutdownPrivilegeErr': priv_err,
+        'shutdownPrivilegeWasEnabled': already_enabled,
+    }
+
+
+def invoke_emergency_hibernate():
+    priv_ok, priv_err, _ = enable_shutdown_privilege()
+    if priv_ok:
+        ctypes.set_last_error(0)
+        ok = bool(powrprof.SetSuspendState(True, False, False))
+        if ok:
+            return {'ok': True, 'method': 'SetSuspendState', 'winerr': 0}
+        susp_err = int(ctypes.get_last_error())
+    else:
+        susp_err = int(priv_err)
+    r = subprocess.run(['shutdown.exe', '/h'], capture_output=True, timeout=15, creationflags=0x08000000)
+    return {'ok': r.returncode == 0, 'method': 'shutdown-h-fallback', 'setSuspendErr': susp_err, 'fallbackRc': r.returncode}
 
 
 def get_hr_handles():
@@ -303,6 +412,7 @@ def main():
     cpu_info = read_cpu_clock_and_temp()
     policy_issues, policy_details = check_battery_policy()
     unattended_issues, unattended_details = check_unattended_remote(auto_heal=args.task)
+    hib_ready_issues, hib_ready_details = check_hibernate_readiness()
 
     sps = SYSTEM_POWER_STATUS()
     k32.GetSystemPowerStatus(ctypes.byref(sps))
@@ -331,6 +441,9 @@ def main():
     for ui in unattended_issues:
         alerts.append(f'UNATTENDED_REMOTE:{ui}')
 
+    for hi in hib_ready_issues:
+        alerts.append(f'HIBERNATE_NOT_READY:{hi}')
+
     hib_action = 'none'
     if ac_online == 0 and 0 < batt_pct <= args.hibernate_battery_pct:
         alerts.append(f'LOW_BATTERY_ON_DC:{batt_pct}%<={args.hibernate_battery_pct}%')
@@ -354,6 +467,7 @@ def main():
         'power': {'acOnline': ac_online, 'batteryPct': batt_pct, 'batterySaver': int(sps.SystemStatusFlag)},
         'cpu': {**cpu_info, 'effectivePerfPct': perf_pct, 'prochotThresholdPct': args.prochot_perf_pct, 'prochotAlert': prochot_alert},
         'batteryPolicy': {'ok': len(policy_issues) == 0, 'issues': policy_issues, 'details': policy_details},
+        'hibernateReady': {'ok': len(hib_ready_issues) == 0, 'issues': hib_ready_issues, 'details': hib_ready_details},
         'unattendedRemote': {'ok': len(unattended_issues) == 0, 'issues': unattended_issues, 'details': unattended_details},
         'batteryBackstopAction': hib_action,
         'hrAppStore': hr_info,
@@ -370,8 +484,8 @@ def main():
             except OSError:
                 pass
         if hib_action == 'hibernate-invoked':
-            # Invoke real Windows Hibernate (bHibernate=True, bForce=False, bWakeupEventsDisabled=False)
-            powrprof.SetSuspendState(True, False, False)
+            report['batteryBackstopResult'] = invoke_emergency_hibernate()
+            atomic_write_json(os.path.join(args.state_dir, 'latest.json'), report)
 
     print(json.dumps(report, ensure_ascii=False))
     if args.check:

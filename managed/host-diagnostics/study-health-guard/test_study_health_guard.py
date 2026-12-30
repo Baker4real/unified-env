@@ -13,11 +13,12 @@ spec.loader.exec_module(mod)
 
 
 class StudyHealthGuardTests(unittest.TestCase):
-    def _run_main(self, argv, *, violations=None, ntfc=(0.01, 10, None), cpu=None, policy=None, unattended=None, ac=1, batt=80, hr=None):
+    def _run_main(self, argv, *, violations=None, ntfc=(0.01, 10, None), cpu=None, policy=None, unattended=None, hib_ready=None, ac=1, batt=80, hr=None):
         violations = violations or []
         cpu = cpu or {'perfPct': 102.5, 'baseMHz': 3301.0, 'estMHz': 3383.5, 'utilPct': 10.0, 'tempC': 52.0}
         policy = policy if policy is not None else ([], {'hibernateEnabled': 1, 'dcLowLevel': 20, 'dcLowAction': 2, 'dcCritLevel': 12, 'dcCritAction': 2})
         unattended = unattended if unattended is not None else ([], {'forceDaemon': True, 'wantRunning': True, 'backendState': 'Running', 'online': True})
+        hib_ready = hib_ready if hib_ready is not None else ([], {'pwrHibernateAllowed': True, 'hiberfilExists': True, 'shutdownPrivilegeOk': True, 'shutdownPrivilegeErr': 0})
 
         def fake_power_status(ref):
             st = ref._obj
@@ -33,6 +34,7 @@ class StudyHealthGuardTests(unittest.TestCase):
              mock.patch.object(mod, 'read_cpu_clock_and_temp', return_value=cpu), \
              mock.patch.object(mod, 'check_battery_policy', return_value=policy), \
              mock.patch.object(mod, 'check_unattended_remote', return_value=unattended), \
+             mock.patch.object(mod, 'check_hibernate_readiness', return_value=hib_ready), \
              mock.patch.object(mod, 'get_hr_handles', return_value=hr), \
              mock.patch.object(mod.k32, 'GetSystemPowerStatus', side_effect=fake_power_status), \
              mock.patch('builtins.print', side_effect=lambda s: stdout_chunks.append(s)):
@@ -113,6 +115,61 @@ class StudyHealthGuardTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertTrue((pathlib.Path(td) / 'latest.json').is_file())
             self.assertFalse((pathlib.Path(td) / 'ALERT-STUDY-HEALTH.json').exists())
+
+    def test_red_hibernate_not_ready_alert(self):
+        rc, rep = self._run_main(
+            ['--check'],
+            hib_ready=(['SHUTDOWN_PRIVILEGE_FAILED:1314'], {'pwrHibernateAllowed': True, 'hiberfilExists': True, 'shutdownPrivilegeOk': False, 'shutdownPrivilegeErr': 1314}),
+        )
+        self.assertEqual(rc, 2)
+        self.assertIn('HIBERNATE_NOT_READY:SHUTDOWN_PRIVILEGE_FAILED:1314', rep['alerts'])
+
+    def test_emergency_hibernate_enables_privilege_and_falls_back_to_shutdown_h(self):
+        # Case A: SetSuspendState succeeds after enabling SeShutdownPrivilege
+        with mock.patch.object(mod, 'enable_shutdown_privilege', return_value=(True, 0, False)) as m_priv, \
+             mock.patch.object(mod.powrprof, 'SetSuspendState', return_value=1) as m_susp, \
+             mock.patch.object(mod.subprocess, 'run') as m_sub:
+            res = mod.invoke_emergency_hibernate()
+        self.assertTrue(m_priv.called)
+        m_susp.assert_called_once_with(True, False, False)
+        self.assertFalse(m_sub.called)
+        self.assertEqual(res['method'], 'SetSuspendState')
+        self.assertTrue(res['ok'])
+
+        # Case B: SetSuspendState fails -> falls back to shutdown.exe /h
+        fake_proc = mock.MagicMock(returncode=0)
+        with mock.patch.object(mod, 'enable_shutdown_privilege', return_value=(True, 0, False)), \
+             mock.patch.object(mod.powrprof, 'SetSuspendState', return_value=0), \
+             mock.patch.object(mod.subprocess, 'run', return_value=fake_proc) as m_sub2:
+            res2 = mod.invoke_emergency_hibernate()
+        m_sub2.assert_called_once()
+        self.assertEqual(m_sub2.call_args[0][0], ['shutdown.exe', '/h'])
+        self.assertEqual(res2['method'], 'shutdown-h-fallback')
+        self.assertTrue(res2['ok'])
+
+    def test_unattended_auto_heal_enables_force_daemon(self):
+        prefs_calls = iter([
+            mock.MagicMock(returncode=0, stdout=b'{"ForceDaemon": false, "WantRunning": true}'),
+            mock.MagicMock(returncode=0, stdout=b'{"ForceDaemon": true, "WantRunning": true}'),
+        ])
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ['sc', 'query']:
+                return mock.MagicMock(returncode=0, stdout=b'STATE : 4 RUNNING')
+            if cmd[1:3] == ['debug', 'prefs']:
+                return next(prefs_calls)
+            if cmd[1:3] == ['set', '--unattended']:
+                return mock.MagicMock(returncode=0, stdout=b'')
+            if cmd[1:3] == ['status', '--json']:
+                return mock.MagicMock(returncode=0, stdout=b'{"BackendState":"Running","Self":{"Online":true}}')
+            return mock.MagicMock(returncode=0, stdout=b'')
+
+        with mock.patch.object(mod, 'read_reg_dword', return_value=2), \
+             mock.patch.object(mod.subprocess, 'run', side_effect=fake_run) as m_run:
+            issues, details = mod.check_unattended_remote(auto_heal=True)
+        self.assertEqual(issues, [])
+        self.assertTrue(details['forceDaemon'])
+        self.assertTrue(details['unattendedHealed'])
+        self.assertTrue(any(call[0][0][1:3] == ['set', '--unattended'] for call in m_run.call_args_list))
 
 
 if __name__ == '__main__':
