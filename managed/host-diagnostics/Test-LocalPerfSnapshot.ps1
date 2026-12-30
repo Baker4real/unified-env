@@ -200,6 +200,11 @@ try {
         Assert ($null -ne $firstLive.PSObject.Properties['singleCorePct'] -and $null -ne $firstLive.PSObject.Properties['sessionId']) 'live-cpu-schema-missing'
         Assert (@($json.topProcessesByHandles).Count -ge 1 -and @($json.topProcessesByHandles).Count -le 5) 'live-handles-missing'
         Assert ($null -ne $json.gpu.PSObject.Properties['adapterMemory']) 'gpu-adapter-memory-missing'
+        Assert ($null -ne $json.PSObject.Properties['cpuClock']) 'live-cpu-clock-missing'
+        Assert ($null -ne $json.cpuClock.baseMHz -and $json.cpuClock.baseMHz -gt 0) ('live-cpu-base-mhz-invalid:' + $json.cpuClock.baseMHz)
+        Assert ($null -ne $json.cpuClock.perfPct -and $json.cpuClock.perfPct -gt 0) ('live-cpu-perf-pct-invalid:' + $json.cpuClock.perfPct)
+        Assert ($null -ne $json.cpuClock.estMHz -and $json.cpuClock.estMHz -gt 0) ('live-cpu-est-mhz-invalid:' + $json.cpuClock.estMHz)
+        Assert ($json.cpuClock.prochotSuspected -is [bool]) 'live-prochot-not-bool'
         if (@($json.gpu.topVramProcesses).Count -gt 0) {
             Assert ($null -ne @($json.gpu.topVramProcesses)[0].PSObject.Properties['committedMB']) 'gpu-committed-mb-missing'
         }
@@ -219,6 +224,29 @@ try {
             $rawDoc.Dispose()
         }
         Assert ($json.recentEvents.status -eq 'ok') 'live-events-failed'
+    }
+
+    Check 'cpu-clock-prochot-assessment-catches-391mhz-and-allows-healthy' {
+        $tokens = $null
+        $parseErrors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile($entry, [ref]$tokens, [ref]$parseErrors)
+        Assert ($parseErrors.Count -eq 0) 'parse-errors'
+        $fnAst = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'ConvertTo-CpuClockSummary' }, $true)
+        Assert ($null -ne $fnAst) 'ConvertTo-CpuClockSummary-missing'
+        $sb = [scriptblock]::Create($fnAst.Extent.Text + '; ConvertTo-CpuClockSummary @args')
+        # 1. Negative case: 391 MHz hardware PROCHOT lock (AC=1, perfPct=11.85, temp=41.1C, perfLimit=100, flags=0)
+        $locked = & $sb -BaseMHz 3301 -PerfPct 11.85 -UtilPct 10.79 -PerfLimitPct 100 -PerfLimitFlags 0 -TempC 41.1 -AcOnline 1 -BatteryPct 22
+        Assert ($locked.prochotSuspected -eq $true) 'failed-to-flag-391mhz-prochot'
+        Assert ($locked.estMHz -ge 390 -and $locked.estMHz -le 393) ('bad-locked-est-mhz:' + $locked.estMHz)
+        # 2. Healthy case: 3384 MHz (AC=1, perfPct=102.52, temp=60.1C)
+        $healthy = & $sb -BaseMHz 3301 -PerfPct 102.52 -UtilPct 11.04 -PerfLimitPct 100 -PerfLimitFlags 0 -TempC 60.1 -AcOnline 1 -BatteryPct 52
+        Assert ($healthy.prochotSuspected -eq $false) 'false-positive-on-healthy-clock'
+        # 3. Real thermal throttle (>=80C) should not be misclassified as false EC PROCHOT
+        $thermal = & $sb -BaseMHz 3301 -PerfPct 15.0 -UtilPct 20.0 -PerfLimitPct 100 -PerfLimitFlags 2 -TempC 95.0 -AcOnline 1 -BatteryPct 80
+        Assert ($thermal.prochotSuspected -eq $false) 'false-positive-on-real-overheat'
+        # 4. DC battery low-clock should not flag AC PROCHOT
+        $dcLow = & $sb -BaseMHz 3301 -PerfPct 18.0 -UtilPct 5.0 -PerfLimitPct 100 -PerfLimitFlags 0 -TempC 42.0 -AcOnline 0 -BatteryPct 60
+        Assert ($dcLow.prochotSuspected -eq $false) 'false-positive-on-dc-battery'
     }
 } finally {
     if ($null -ne $stubHandle -and -not $stubHandle.completed) {

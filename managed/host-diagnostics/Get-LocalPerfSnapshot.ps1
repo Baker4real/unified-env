@@ -99,6 +99,43 @@ function Parse-SmartOutput([string]$Device, [int]$ExitCode, [string]$Text) {
     return [pscustomobject]$fields
 }
 
+function ConvertTo-CpuClockSummary {
+    param(
+        [Nullable[double]]$BaseMHz,
+        [Nullable[double]]$PerfPct,
+        [Nullable[double]]$UtilPct,
+        [Nullable[double]]$PerfLimitPct,
+        [Nullable[long]]$PerfLimitFlags,
+        [Nullable[double]]$TempC,
+        [Nullable[int]]$AcOnline,
+        [Nullable[int]]$BatteryPct
+    )
+    $estMHz = if ($null -ne $BaseMHz -and $BaseMHz -gt 0 -and $null -ne $PerfPct -and $PerfPct -ge 0) {
+        [math]::Round($BaseMHz * ($PerfPct / 100.0), 1)
+    } else {
+        $null
+    }
+    $prochotSuspected = (
+        $AcOnline -eq 1 -and
+        $null -ne $PerfPct -and
+        $PerfPct -gt 0 -and
+        $PerfPct -lt 25.0 -and
+        ($null -eq $TempC -or $TempC -lt 80.0)
+    )
+    return [pscustomobject]@{
+        baseMHz = if ($null -ne $BaseMHz) { [math]::Round($BaseMHz, 1) } else { $null }
+        perfPct = if ($null -ne $PerfPct) { [math]::Round($PerfPct, 2) } else { $null }
+        estMHz = $estMHz
+        utilPct = if ($null -ne $UtilPct) { [math]::Round($UtilPct, 2) } else { $null }
+        perfLimitPct = if ($null -ne $PerfLimitPct) { [math]::Round($PerfLimitPct, 2) } else { $null }
+        perfLimitFlags = $PerfLimitFlags
+        tempC = if ($null -ne $TempC) { [math]::Round($TempC, 1) } else { $null }
+        acOnline = $AcOnline
+        batteryPct = $BatteryPct
+        prochotSuspected = [bool]$prochotSuspected
+    }
+}
+
 $now = Get-Date
 $cimProps = @('ProcessId', 'Name', 'SessionId', 'KernelModeTime', 'UserModeTime', 'HandleCount', 'ThreadCount', 'PrivatePageCount')
 $liveSw = [Diagnostics.Stopwatch]::StartNew()
@@ -148,6 +185,65 @@ $memoryInfo = [pscustomobject]@{
     poolNonpagedGB = $poolNonpagedGB
     poolPagedGB = $poolPagedGB
 }
+
+$cpuBaseMHz = $null
+$cpuPerfPct = $null
+$cpuUtilPct = $null
+$cpuPerfLimitPct = $null
+$cpuPerfLimitFlags = $null
+$cpuTempC = $null
+$acOnline = $null
+$batteryPct = $null
+try {
+    $cpuPerf = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction Stop | Select-Object -First 1
+    if ($null -ne $cpuPerf) {
+        if ($null -ne $cpuPerf.ProcessorFrequency) { $cpuBaseMHz = [double]$cpuPerf.ProcessorFrequency }
+        if ($null -ne $cpuPerf.PercentProcessorPerformance) { $cpuPerfPct = [double]$cpuPerf.PercentProcessorPerformance }
+        if ($null -ne $cpuPerf.PercentProcessorUtility) { $cpuUtilPct = [double]$cpuPerf.PercentProcessorUtility }
+        if ($null -ne $cpuPerf.PercentPerformanceLimit) { $cpuPerfLimitPct = [double]$cpuPerf.PercentPerformanceLimit }
+        if ($null -ne $cpuPerf.PerformanceLimitFlags) { $cpuPerfLimitFlags = [long]$cpuPerf.PerformanceLimitFlags }
+    }
+} catch {}
+try {
+    $tzRows = @(Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop)
+    $temps = [Collections.Generic.List[double]]::new()
+    foreach ($tz in $tzRows) {
+        if ($null -ne $tz.HighPrecisionTemperature -and [double]$tz.HighPrecisionTemperature -gt 2000) {
+            $temps.Add(([double]$tz.HighPrecisionTemperature / 10.0) - 273.15)
+        } elseif ($null -ne $tz.Temperature -and [double]$tz.Temperature -gt 200) {
+            $temps.Add([double]$tz.Temperature - 273.15)
+        }
+    }
+    if ($temps.Count -gt 0) {
+        $cpuTempC = ($temps | Measure-Object -Maximum).Maximum
+    }
+} catch {}
+try {
+    if (-not ('LocalPerfPowerNative' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class LocalPerfPowerNative {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+}
+'@ -ErrorAction Stop
+    }
+    $pwrStatus = New-Object LocalPerfPowerNative+SYSTEM_POWER_STATUS
+    if ([LocalPerfPowerNative]::GetSystemPowerStatus([ref]$pwrStatus)) {
+        $acOnline = [int]$pwrStatus.ACLineStatus
+        $batteryPct = if ($pwrStatus.BatteryLifePercent -le 100 -and ($pwrStatus.BatteryFlag -band 128) -eq 0) { [int]$pwrStatus.BatteryLifePercent } else { $null }
+    }
+} catch {}
+$cpuClockInfo = ConvertTo-CpuClockSummary -BaseMHz $cpuBaseMHz -PerfPct $cpuPerfPct -UtilPct $cpuUtilPct -PerfLimitPct $cpuPerfLimitPct -PerfLimitFlags $cpuPerfLimitFlags -TempC $cpuTempC -AcOnline $acOnline -BatteryPct $batteryPct
 
 $allProcs = @(Get-Process -ErrorAction SilentlyContinue)
 $procNameById = @{}
@@ -471,6 +567,7 @@ $snapshot = [pscustomobject]@{
     uptimeDays = $uptimeDays
     lastBootUpTime = $os.LastBootUpTime.ToString('o')
     liveCpuWindowSeconds = $liveCpuWindowSec
+    cpuClock = $cpuClockInfo
     memory = $memoryInfo
     gpu = [pscustomobject]$gpuResult
     topLiveCpuProcesses = $topLiveCpu
