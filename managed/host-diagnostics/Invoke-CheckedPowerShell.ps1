@@ -1290,8 +1290,8 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
     }
 }
 
-# Windows OEM CLI tools (pnputil/netsh/ipconfig/route/arp/nbtstat/chcp) emit localized OEM codepage bytes (e.g. CP936)
-# rather than UTF-8; ProcessStartInfo RedirectStandardOutput/Error without StandardOutputEncoding/ErrorEncoding corrupts output into U+FFFD.
+# Redirected Windows CLI output can use a different encoding from the parent process.
+# Check each redirected stream; the caller must match the encoding used by the child.
 $oemExePattern = '(?:^|[\\/])(?:pnputil|netsh|ipconfig|route|arp|nbtstat|chcp)(?:\.exe)?$'
 $psiVarTracker = @{}
 # Reusing a variable must not erase the checks for the previous ProcessStartInfo.
@@ -1394,7 +1394,7 @@ foreach ($entry in $psiEntries) {
             $null
         }
         if ($null -ne $badExtent) {
-            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=OemProcessRedirectMissingEncoding command=ProcessStartInfo line={0} column={1}; Windows OEM utilities (pnputil/netsh/ipconfig/route/arp/nbtstat/chcp) emit localized OEM codepage bytes rather than UTF-8, so RedirectStandardOutput/Error without StandardOutputEncoding/StandardErrorEncoding corrupts non-ASCII output into U+FFFD; assign [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)' -f
+            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=OemProcessRedirectMissingEncoding command=ProcessStartInfo line={0} column={1}; Windows OEM utilities (pnputil/netsh/ipconfig/route/arp/nbtstat/chcp) may emit localized text; set StandardOutputEncoding/StandardErrorEncoding for each redirected stream to match the child output, e.g. [Console]::OutputEncoding when using the same console' -f
                 $badExtent.StartLineNumber, $badExtent.StartColumnNumber))
             exit 2
         }

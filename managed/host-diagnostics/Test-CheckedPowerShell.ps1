@@ -1525,12 +1525,12 @@ Assert-Case 'preflight rejects ProcessStartInfo stdout/stderr redirect on Window
         }
     }
     $validCases = @(
-        "`$oemEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)`n`$psi = [Diagnostics.ProcessStartInfo]::new()`n`$psi.FileName = (Join-Path `$env:SystemRoot 'System32\pnputil.exe')`n`$psi.RedirectStandardOutput = `$true`n`$psi.RedirectStandardError = `$true`n`$psi.StandardOutputEncoding = `$oemEnc`n`$psi.StandardErrorEncoding = `$oemEnc",
+        "`$consoleEnc = [Console]::OutputEncoding`n`$psi = [Diagnostics.ProcessStartInfo]::new()`n`$psi.FileName = (Join-Path `$env:SystemRoot 'System32\pnputil.exe')`n`$psi.RedirectStandardOutput = `$true`n`$psi.RedirectStandardError = `$true`n`$psi.StandardOutputEncoding = `$consoleEnc`n`$psi.StandardErrorEncoding = `$consoleEnc",
         "`$psi = [Diagnostics.ProcessStartInfo]::new('git.exe', 'status')`n`$psi.RedirectStandardOutput = `$true",
         '$psi = [Diagnostics.ProcessStartInfo]::new(''rg.exe'', ''netsh.exe''); $psi.RedirectStandardOutput = $true',
         '$psi = [Diagnostics.ProcessStartInfo]@{ FileName = ''rg.exe''; Arguments = ''route''; RedirectStandardError = $true }',
         '$psi = [Diagnostics.ProcessStartInfo]::new(''git.exe''); $psi.RedirectStandardOutput = $true; [Diagnostics.Process]::Start($psi); $psi = [Diagnostics.ProcessStartInfo]::new(''netsh.exe'')',
-        "`$psi = [Diagnostics.ProcessStartInfo]@{ FileName = 'pnputil.exe'; RedirectStandardOutput = `$true; StandardOutputEncoding = [Text.Encoding]::GetEncoding(936) }"
+        "`$psi = [Diagnostics.ProcessStartInfo]@{ FileName = 'pnputil.exe'; RedirectStandardOutput = `$true; StandardOutputEncoding = [Console]::OutputEncoding }"
     )
     foreach ($src in $validCases) {
         $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
