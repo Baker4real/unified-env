@@ -255,6 +255,8 @@
         "scripts/install_skill_guarded.py",
         "scripts/purge-retired-skill-backups.cjs",
         "scripts/reconcile_skill_source_records.py",
+        "modules/skill-supply-chain/implementation/externalize_system_skill_ledger.py",
+        "modules/skill-supply-chain/targets/office.json",
         "scripts/retired-skill-menu-surface.cjs",
         "scripts/verify_skill_openai_yaml_parity.py",
         "scripts/verify-component-retirement.py",
@@ -286,6 +288,7 @@
           "modules/skill-supply-chain/implementation/",
           "modules/skill-supply-chain/overlays/skill-creator-quick-validate/",
           "modules/skill-supply-chain/overlays/retro/",
+          "modules/skill-supply-chain/targets/",
           "modules/skill-supply-chain/tests/"
         ]
       },
@@ -310,6 +313,7 @@
             "modules/skill-supply-chain/tests/Test-SkillInstallGuardedStructure.py",
             "modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemOverlay.py",
             "modules/skill-supply-chain/tests/Test-SkillInstallGuardedSystemRepair.py",
+            "modules/skill-supply-chain/tests/Test-ExternalSystemLedger.py",
             "tests/Test-SkillOpenAIYamlParity.py",
             "tests/Test-RetroTranscriptAudit.py",
             "tests/Test-ComponentRetirement.py",

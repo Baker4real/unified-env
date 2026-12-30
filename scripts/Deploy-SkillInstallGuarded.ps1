@@ -4,6 +4,7 @@ param(
     [string]$CodexRoot = 'D:\Codex\.codex',
     [string]$EvidenceRoot = 'D:\agents\run-evidence\skill-install-guarded-deployment',
     [string]$PythonPath = 'D:\Dev\runtimes\python\3.15\python.exe',
+    [string]$TargetProfilePath = '',
     [switch]$AllowUncommittedSource
 )
 
@@ -34,6 +35,86 @@ function Get-FileHashUpper {
     return (Get-FileHash -LiteralPath $PathValue -Algorithm SHA256).Hash.ToUpperInvariant()
 }
 
+function Test-TargetProfile {
+    param(
+        [Parameter(Mandatory = $true)][string]$PathValue,
+        [Parameter(Mandatory = $true)][string]$GeneratorPath,
+        [Parameter(Mandatory = $true)][string]$InterpreterPath
+    )
+    $profilePath = Resolve-DDrivePath $PathValue
+    if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf) -or (Test-ReparsePoint $profilePath)) {
+        throw "Target profile 必须是安全的 D 盘普通文件：$profilePath"
+    }
+    if ((Get-Item -LiteralPath $profilePath).Length -gt 65536) { throw 'Target profile 过大。' }
+    $profile = Get-Content -LiteralPath $profilePath -Raw -Encoding utf8 | ConvertFrom-Json
+    $required = @('schema_version', 'active_root', 'plugin_cache_root', 'ledger', 'catalog', 'closure_script', 'system_mode', 'system_root', 'system_skills')
+    foreach ($field in $required) {
+        if ($null -eq $profile.PSObject.Properties[$field]) { throw "Target profile 缺少字段：$field" }
+    }
+    if ($profile.schema_version -isnot [long] -or $profile.schema_version -ne 1 -or
+        $profile.system_mode -isnot [string] -or $profile.system_mode -cne 'external') {
+        throw 'Target profile schema 或 system_mode 不受支持。'
+    }
+    foreach ($field in @('active_root', 'plugin_cache_root', 'ledger', 'catalog', 'closure_script', 'system_root')) {
+        if ($profile.$field -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($profile.$field)) {
+            throw "Target profile $field 必须是绝对路径。"
+        }
+    }
+    $activeRoot = Resolve-DDrivePath ([string]$profile.active_root)
+    $cacheRoot = Resolve-DDrivePath ([string]$profile.plugin_cache_root)
+    $ledger = Resolve-DDrivePath ([string]$profile.ledger)
+    $catalog = Resolve-DDrivePath ([string]$profile.catalog)
+    $closure = Resolve-DDrivePath ([string]$profile.closure_script)
+    foreach ($path in @($activeRoot, $cacheRoot)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Container) -or (Test-ReparsePoint $path)) { throw "Target profile 目录不可用：$path" }
+    }
+    foreach ($path in @($ledger, $closure)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Test-ReparsePoint $path)) { throw "Target profile 文件不可用：$path" }
+    }
+    $systemRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($profile.system_root))
+    if ($systemRoot -eq $activeRoot -or $systemRoot.StartsWith($activeRoot + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        $activeRoot.StartsWith($systemRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'External system root 必须是独立的真实路径。'
+    }
+    if (-not (Test-Path -LiteralPath $systemRoot -PathType Container) -or (Test-ReparsePoint $systemRoot)) {
+        throw "External system root 不可用：$systemRoot"
+    }
+    $marker = Join-Path $systemRoot '.codex-system-skills.marker'
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or (Test-ReparsePoint $marker)) {
+        throw "External system marker 缺失或不是普通文件：$marker"
+    }
+    $systemSkills = $profile.system_skills
+    if ($systemSkills -isnot [array] -or $systemSkills.Count -lt 1) { throw 'Target profile system_skills 必须是非空数组。' }
+    foreach ($name in $systemSkills) {
+        if ($name -isnot [string] -or $name -notmatch '^[a-z0-9][a-z0-9-]*$') { throw 'Target profile system skill 名称不合法。' }
+        $path = Join-Path $systemRoot $name
+        if (-not (Test-Path -LiteralPath $path -PathType Container) -or (Test-ReparsePoint $path)) {
+            throw "External system skill 缺失或不是普通目录：$path"
+        }
+    }
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $catalogOutput = & $InterpreterPath -X utf8 -I $GeneratorPath --dry-run --active-root $activeRoot --plugin-cache-root $cacheRoot --ledger $ledger --output $catalog --closure-script $closure 2>&1 | Out-String
+        $catalogExit = $LASTEXITCODE
+    }
+    finally { $PSNativeCommandUseErrorActionPreference = $previousNativePreference }
+    if ($catalogExit -ne 0) { throw "Target profile catalog dry-run 失败，exit=$catalogExit" }
+    $catalogResult = $catalogOutput.Trim() | ConvertFrom-Json
+    if (-not $catalogResult.checks.scan_complete -or $catalogResult.checks.ledger.status -eq 'conflict' -or $catalogResult.checks.resource_closure.status -ne 'pass') {
+        throw 'Target profile catalog、ledger 或 strict closure 未通过。'
+    }
+    [pscustomobject]@{
+        status = 'passed'
+        profileSha256 = Get-FileHashUpper $profilePath
+        activeRoot = $activeRoot
+        systemRoot = $systemRoot
+        systemSkillCount = $systemSkills.Count
+        catalogArtifactCount = $catalogResult.artifact_count
+        closureFindingCount = $catalogResult.checks.resource_closure.finding_count
+    }
+}
+
 function Get-FileIdentity {
     param([Parameter(Mandatory = $true)][string]$PathValue)
     if (-not (Test-Path -LiteralPath $PathValue -PathType Leaf)) { return $null }
@@ -50,6 +131,9 @@ function Get-SourceCommitState {
     # Sources inside a git work tree must match its HEAD as git status sees them: through git's clean filter or byte for
     # byte, since status leaves CRLF already committed alone while hash-object still normalizes it under core.autocrlf.
     param([Parameter(Mandatory = $true)][string[]]$PathValues)
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+    $PSNativeCommandUseErrorActionPreference = $false
     $inWorkTree = $false
     $uncommitted = @()
     foreach ($group in @($PathValues | Group-Object { Split-Path -Parent $_ })) {
@@ -75,6 +159,8 @@ function Get-SourceCommitState {
         }
     }
     return [pscustomobject]@{ inWorkTree = $inWorkTree; uncommitted = $uncommitted }
+    }
+    finally { $PSNativeCommandUseErrorActionPreference = $previousNativePreference }
 }
 
 function Write-JsonAtomic {
@@ -138,6 +224,7 @@ $manifest = [ordered]@{
     pythonPath = $pythonPathResolved
     yamlDependency = 'pending'
     sourceCommitCheck = 'pending'
+    targetPreflight = 'not-requested'
     files = @()
     changed = @()
 }
@@ -172,12 +259,22 @@ try {
     if (-not (Test-Path -LiteralPath $pythonPathResolved -PathType Leaf)) { throw "受管 Python 不存在：$pythonPathResolved" }
     if (Test-ReparsePoint $pythonPathResolved) { throw "受管 Python 不能是 reparse point：$pythonPathResolved" }
     $pythonProbeArgs = @('-I', '-c', 'import yaml; assert callable(yaml.safe_load)')
-    & $pythonPathResolved @pythonProbeArgs
-    $pythonProbeExitCode = $LASTEXITCODE
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $pythonPathResolved @pythonProbeArgs
+        $pythonProbeExitCode = $LASTEXITCODE
+    }
+    finally { $PSNativeCommandUseErrorActionPreference = $previousNativePreference }
     if ($pythonProbeExitCode -ne 0) {
         throw "受管 Python 缺少 PyYAML 或 yaml.safe_load 不可用，拒绝部署 guarded skill wrapper：exit=$pythonProbeExitCode"
     }
     $manifest.yamlDependency = 'passed'
+    if (-not [string]::IsNullOrWhiteSpace($TargetProfilePath)) {
+        $targetPreflightResult = Test-TargetProfile -PathValue $TargetProfilePath -GeneratorPath ([string]$sources['generate_skill_catalog.py']) -InterpreterPath $pythonPathResolved
+        $manifest.targetPreflight = 'passed'
+        $manifest.targetPreflightEvidence = $targetPreflightResult
+    }
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
     if (Test-ReparsePoint $targetRoot) { throw "目标 scripts 目录不能是 reparse point：$targetRoot" }
     New-Item -ItemType Directory -Path $evidenceDirectory -Force | Out-Null
@@ -255,6 +352,7 @@ try {
         pythonPath = $pythonPathResolved
         yamlDependency = $manifest.yamlDependency
         sourceCommitCheck = $manifest.sourceCommitCheck
+        targetPreflight = $manifest.targetPreflight
         changed = $manifest.changed
         files = $manifest.files
     }

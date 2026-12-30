@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,57 @@ def candidate_payload_inventory(root: Path) -> tuple[list[str], dict[str, str]]:
 def candidate_payload_file_hashes(root: Path) -> dict[str, str]:
     """Compatibility helper for callers that only need eligible file hashes."""
     return candidate_payload_inventory(root)[1]
+
+
+def validate_candidate_line_endings(candidate: Path) -> dict[str, int]:
+    """Reject Git checkout CRLF drift before staging; local non-Git payloads keep their contract."""
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    root_result = subprocess.run(
+        ["git", "-C", str(candidate), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=no_window, timeout=30,
+    )
+    if root_result.returncode != 0:
+        return {"text_file_count": 0, "git_backed": 0}
+    git_root = Path(root_result.stdout.strip()).resolve()
+    candidate_root = candidate.resolve()
+    prefix = candidate_root.relative_to(git_root).as_posix()
+    tracked = subprocess.run(
+        ["git", "-C", str(candidate), "ls-files", "--eol", "-z"],
+        capture_output=True, creationflags=no_window, timeout=30,
+    )
+    if tracked.returncode != 0:
+        raise InstallError("无法读取 candidate 的 Git tracked 文件清单")
+    included = candidate_payload_file_hashes(candidate)
+    findings: list[str] = []
+    text_count = 0
+    for record in tracked.stdout.split(b"\0"):
+        if not record:
+            continue
+        # Git classifies the working bytes, including dotfiles and extensionless text.
+        metadata, relative_bytes = record.split(b"\t", 1)
+        working_eol = metadata.split()[1]
+        relative = relative_bytes.decode("utf-8", errors="surrogateescape")
+        if relative not in included or working_eol == b"w/-text":
+            continue
+        text_count += 1
+        if working_eol not in (b"w/crlf", b"w/mixed"):
+            continue
+        repo_relative = relative if prefix == "." else f"{prefix}/{relative}"
+        baseline = subprocess.run(
+            ["git", "-C", str(git_root), "show", f"HEAD:{repo_relative}"],
+            capture_output=True, creationflags=no_window, timeout=30,
+        )
+        if baseline.returncode != 0:
+            raise InstallError(f"无法读取 candidate 的 HEAD 原始字节：{relative}")
+        if b"\r\n" not in baseline.stdout:
+            findings.append(relative)
+    if findings:
+        raise InstallError(
+            "candidate-line-ending-crlf: Git 工作树把 HEAD 中的 LF 改成了 CRLF；"
+            "请以 core.autocrlf=false 重新取得原始字节或先转换候选：" + ", ".join(findings[:20])
+        )
+    return {"text_file_count": text_count, "git_backed": 1}
 
 
 def candidate_copy_ignore(directory: str, names: list[str]) -> set[str]:

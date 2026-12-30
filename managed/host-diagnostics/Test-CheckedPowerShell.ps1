@@ -1376,15 +1376,20 @@ Assert-Case 'preflight rejects Get-PnpDevice -Class without -ErrorAction Ignore 
     }
 }
 
-Assert-Case 'preflight rejects Get-NetAdapterPowerManagement without -ErrorAction Ignore/SilentlyContinue or try block' {
+Assert-Case 'preflight rejects *-NetAdapterPowerManagement without -ErrorAction Ignore/SilentlyContinue or try block' {
     $invalidCases = @(
-        "Get-NetAdapterPowerManagement -Name 'Ethernet'; 'NETPM-SECRET-SENTINEL'",
-        "Get-NetAdapterPowerManagement -Name `$ad.Name -ErrorAction Stop"
+        @{ cmd = 'Get-NetAdapterPowerManagement'; src = "Get-NetAdapterPowerManagement -Name 'Ethernet'; 'NETPM-SECRET-SENTINEL'" },
+        @{ cmd = 'Get-NetAdapterPowerManagement'; src = "Get-NetAdapterPowerManagement -Name `$ad.Name -ErrorAction Stop" },
+        @{ cmd = 'Set-NetAdapterPowerManagement'; src = "Set-NetAdapterPowerManagement -Name 'Ethernet' -WakeOnMagicPacket Enabled; 'NETPM-SECRET-SENTINEL'" },
+        @{ cmd = 'Enable-NetAdapterPowerManagement'; src = "Enable-NetAdapterPowerManagement -Name 'Ethernet'; 'NETPM-SECRET-SENTINEL'" },
+        @{ cmd = 'Disable-NetAdapterPowerManagement'; src = "Disable-NetAdapterPowerManagement -Name 'Ethernet' -WakeOnPattern; 'NETPM-SECRET-SENTINEL'" }
     )
-    foreach ($src in $invalidCases) {
+    foreach ($case in $invalidCases) {
+        $src = $case.src
+        $expectedCmd = $case.cmd
         $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
-        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command=Get-NetAdapterPowerManagement') {
-            throw "Unsafe Get-NetAdapterPowerManagement was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch ("parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command=" + [regex]::Escape($expectedCmd))) {
+            throw "Unsafe $expectedCmd was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
         }
         if ($res.stdout -or $res.stderr.Contains('NETPM-SECRET-SENTINEL')) {
             throw 'GetNetAdapterPowerManagementThrowsWhenUnsupported rejection exposed source.'
@@ -1393,12 +1398,13 @@ Assert-Case 'preflight rejects Get-NetAdapterPowerManagement without -ErrorActio
     $validCases = @(
         "Get-NetAdapterPowerManagement -Name 'Ethernet' -ErrorAction Ignore",
         "Get-NetAdapterPowerManagement -Name `$ad.Name -ea SilentlyContinue",
-        "try { Get-NetAdapterPowerManagement -Name 'Ethernet' -ErrorAction Stop } catch { }"
+        "Set-NetAdapterPowerManagement -Name 'Ethernet' -WakeOnMagicPacket Enabled -ErrorAction Ignore",
+        "try { Set-NetAdapterPowerManagement -Name 'Ethernet' -WakeOnPattern Disabled -ErrorAction Stop } catch { }"
     )
     foreach ($src in $validCases) {
         $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
         if ($ok.exitCode -ne 0) {
-            throw "Safe Get-NetAdapterPowerManagement was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+            throw "Safe NetAdapterPowerManagement call was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
         }
     }
 }
@@ -1497,6 +1503,40 @@ Assert-Case 'public subprocess CLI enforces CheckOnly pass and rejection' {
     $bad = Invoke-PublicCliSubprocess @('-CommandText', 'Get-ChildItem | Select-Object Name; Get-ChildItem | Select-Object Length', '-CheckOnly')
     if ($bad.exitCode -ne 2 -or $bad.stderr -notmatch 'id=MixedSelectObjectFormatting') {
         throw "Subprocess CheckOnly rejection failed: exit=$($bad.exitCode) stderr=$($bad.stderr)"
+    }
+}
+
+Assert-Case 'preflight rejects ProcessStartInfo stdout/stderr redirect on Windows OEM tools without StandardOutputEncoding' {
+    $invalidCases = @(
+        "`$psi = [Diagnostics.ProcessStartInfo]::new()`n`$psi.FileName = (Join-Path `$env:SystemRoot 'System32\pnputil.exe')`n`$psi.RedirectStandardOutput = `$true`n'OEM-PSI-SECRET-SENTINEL'",
+        "`$psi = [System.Diagnostics.ProcessStartInfo]::new('netsh.exe', 'interface ipv4 show config')`n`$psi.RedirectStandardOutput = `$true`n`$psi.RedirectStandardError = `$true`n`$psi.StandardOutputEncoding = [Text.Encoding]::GetEncoding(936)",
+        '$psi = [Diagnostics.ProcessStartInfo]::new(''netsh.exe''); $psi.RedirectStandardOutput = $true; [Diagnostics.Process]::Start($psi); $psi = [Diagnostics.ProcessStartInfo]::new(''git.exe'')',
+        '$psi = [Diagnostics.ProcessStartInfo]@{ FileName = ''route.exe''; RedirectStandardError = $true; StandardErrorEncoding = $null }',
+        '$psi = [Diagnostics.ProcessStartInfo]::new(''netsh.exe''); $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = $null',
+        "`$psi = [Diagnostics.ProcessStartInfo]@{ FileName = 'ipconfig.exe'; RedirectStandardOutput = `$true }"
+    )
+    foreach ($src in $invalidCases) {
+        $res = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($res.exitCode -ne 2 -or $res.stderr -notmatch 'parameter-error id=OemProcessRedirectMissingEncoding command=ProcessStartInfo') {
+            throw "OEM ProcessStartInfo missing encoding was not rejected ($src): exit=$($res.exitCode) stderr=$($res.stderr)"
+        }
+        if ($res.stdout -or $res.stderr.Contains('OEM-PSI-SECRET-SENTINEL')) {
+            throw 'OemProcessRedirectMissingEncoding rejection exposed source.'
+        }
+    }
+    $validCases = @(
+        "`$oemEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)`n`$psi = [Diagnostics.ProcessStartInfo]::new()`n`$psi.FileName = (Join-Path `$env:SystemRoot 'System32\pnputil.exe')`n`$psi.RedirectStandardOutput = `$true`n`$psi.RedirectStandardError = `$true`n`$psi.StandardOutputEncoding = `$oemEnc`n`$psi.StandardErrorEncoding = `$oemEnc",
+        "`$psi = [Diagnostics.ProcessStartInfo]::new('git.exe', 'status')`n`$psi.RedirectStandardOutput = `$true",
+        '$psi = [Diagnostics.ProcessStartInfo]::new(''rg.exe'', ''netsh.exe''); $psi.RedirectStandardOutput = $true',
+        '$psi = [Diagnostics.ProcessStartInfo]@{ FileName = ''rg.exe''; Arguments = ''route''; RedirectStandardError = $true }',
+        '$psi = [Diagnostics.ProcessStartInfo]::new(''git.exe''); $psi.RedirectStandardOutput = $true; [Diagnostics.Process]::Start($psi); $psi = [Diagnostics.ProcessStartInfo]::new(''netsh.exe'')',
+        "`$psi = [Diagnostics.ProcessStartInfo]@{ FileName = 'pnputil.exe'; RedirectStandardOutput = `$true; StandardOutputEncoding = [Text.Encoding]::GetEncoding(936) }"
+    )
+    foreach ($src in $validCases) {
+        $ok = Invoke-PublicCli @('-CommandText', $src, '-CheckOnly')
+        if ($ok.exitCode -ne 0) {
+            throw "Safe ProcessStartInfo encoding pattern was rejected ($src): exit=$($ok.exitCode) stderr=$($ok.stderr)"
+        }
     }
 }
 

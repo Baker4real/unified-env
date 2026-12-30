@@ -1004,8 +1004,8 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             exit 2
         }
     }
-    # Get-NetAdapterPowerManagement throws ObjectNotFound on virtual, tunnel, or unsupported adapters lacking MSFT_NetAdapterPowerManagementSettingData.
-    if ($name -ieq 'Get-NetAdapterPowerManagement') {
+    # *-NetAdapterPowerManagement throws ObjectNotFound on Windows 11 NetAdapterCx (NDIS 6.89, e.g. Realtek 1125/1168) and virtual/tunnel adapters lacking MSFT_NetAdapterPowerManagementSettingData.
+    if ($name -iin @('Get-NetAdapterPowerManagement', 'Set-NetAdapterPowerManagement', 'Enable-NetAdapterPowerManagement', 'Disable-NetAdapterPowerManagement')) {
         $elements = @($command.CommandElements)
         $hasSafeNetPmEa = $false
         for ($elIdx = 1; $elIdx -lt $elements.Count; $elIdx++) {
@@ -1039,8 +1039,8 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
             $anc = $anc.Parent
         }
         if (-not $hasSafeNetPmEa -and -not $inTryBody) {
-            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command=Get-NetAdapterPowerManagement line={0} column={1}; Get-NetAdapterPowerManagement throws ObjectNotFound on virtual/tunnel or unsupported adapters without MSFT_NetAdapterPowerManagementSettingData; pass -ErrorAction Ignore' -f
-                $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
+            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=GetNetAdapterPowerManagementThrowsWhenUnsupported command={0} line={1} column={2}; {0} throws ObjectNotFound on Windows 11 NetAdapterCx (NDIS 6.89, e.g. Realtek 1125/1168) and virtual/tunnel adapters without MSFT_NetAdapterPowerManagementSettingData; pass -ErrorAction Ignore or wrap in try/catch' -f
+                $name, $command.Extent.StartLineNumber, $command.Extent.StartColumnNumber))
             exit 2
         }
     }
@@ -1289,6 +1289,118 @@ foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Au
         exit 2
     }
 }
+
+# Windows OEM CLI tools (pnputil/netsh/ipconfig/route/arp/nbtstat/chcp) emit localized OEM codepage bytes (e.g. CP936)
+# rather than UTF-8; ProcessStartInfo RedirectStandardOutput/Error without StandardOutputEncoding/ErrorEncoding corrupts output into U+FFFD.
+$oemExePattern = '(?:^|[\\/])(?:pnputil|netsh|ipconfig|route|arp|nbtstat|chcp)(?:\.exe)?$'
+$psiVarTracker = @{}
+# Reusing a variable must not erase the checks for the previous ProcessStartInfo.
+$psiEntries = [Collections.Generic.List[hashtable]]::new()
+foreach ($assignNode in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+    if ($assignNode.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $varKey = $assignNode.Left.VariablePath.UserPath.ToLowerInvariant()
+        $rhsText = $assignNode.Right.Extent.Text
+        if ($rhsText -imatch 'ProcessStartInfo') {
+            # Only the first constructor argument names the executable. Hashtable FileName is handled below.
+            $ctor = Unwrap-SimpleAst $assignNode.Right
+            $fileExpr = if ($ctor -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+                $ctor.Member.Extent.Text -ieq 'new') {
+                if ($ctor.Arguments) { $ctor.Arguments[0] }
+            } elseif ($ctor -isnot [System.Management.Automation.Language.HashtableAst]) {
+                $assignNode.Right
+            }
+            $isOemCtor = $null -ne $fileExpr -and $null -ne $fileExpr.Find({
+                param($s)
+                $s -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $s.Value -imatch $oemExePattern
+            }, $true)
+            $psiVarTracker[$varKey] = @{
+                isPsi = $true
+                isOem = $isOemCtor
+                redirectOutExtent = $null
+                redirectErrExtent = $null
+                hasOutEnc = $false
+                hasErrEnc = $false
+            }
+            $psiEntries.Add($psiVarTracker[$varKey])
+            $convExpr = $assignNode.Right.Find({
+                param($c)
+                $c -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+                $c.Child -is [System.Management.Automation.Language.HashtableAst]
+            }, $true)
+            if ($null -ne $convExpr) {
+                foreach ($kv in $convExpr.Child.KeyValuePairs) {
+                    $kText = $kv.Item1.Extent.Text.Trim('''', '"')
+                    $vText = $kv.Item2.Extent.Text.Trim()
+                    if ($kText -ieq 'FileName') {
+                        $hasOemStr = @($kv.Item2.FindAll({
+                            param($s)
+                            $s -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $s.Value -imatch $oemExePattern
+                        }, $true)).Count -gt 0
+                        if ($hasOemStr) { $psiVarTracker[$varKey].isOem = $true }
+                    } elseif ($kText -ieq 'RedirectStandardOutput' -and $vText -ine '$false' -and $vText -ne '0') {
+                        $psiVarTracker[$varKey].redirectOutExtent = $kv.Item1.Extent
+                    } elseif ($kText -ieq 'RedirectStandardError' -and $vText -ine '$false' -and $vText -ne '0') {
+                        $psiVarTracker[$varKey].redirectErrExtent = $kv.Item1.Extent
+                    } elseif ($kText -ieq 'StandardOutputEncoding') {
+                        $psiVarTracker[$varKey].hasOutEnc = $vText -ine '$null'
+                    } elseif ($kText -ieq 'StandardErrorEncoding') {
+                        $psiVarTracker[$varKey].hasErrEnc = $vText -ine '$null'
+                    }
+                }
+            }
+        }
+    } elseif ($assignNode.Left -is [System.Management.Automation.Language.MemberExpressionAst] -and
+        $assignNode.Left.Expression -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $varKey = $assignNode.Left.Expression.VariablePath.UserPath.ToLowerInvariant()
+        if (-not $psiVarTracker.ContainsKey($varKey)) {
+            $psiVarTracker[$varKey] = @{
+                isPsi = $false
+                isOem = $false
+                redirectOutExtent = $null
+                redirectErrExtent = $null
+                hasOutEnc = $false
+                hasErrEnc = $false
+            }
+            $psiEntries.Add($psiVarTracker[$varKey])
+        }
+        $memName = $assignNode.Left.Member.Extent.Text
+        $rhsValText = $assignNode.Right.Extent.Text.Trim()
+        if ($memName -ieq 'FileName') {
+            $hasOemFile = @($assignNode.Right.FindAll({
+                param($s)
+                $s -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $s.Value -imatch $oemExePattern
+            }, $true)).Count -gt 0
+            if ($hasOemFile) { $psiVarTracker[$varKey].isOem = $true }
+        } elseif ($memName -ieq 'RedirectStandardOutput' -and $rhsValText -ine '$false' -and $rhsValText -ne '0') {
+            $psiVarTracker[$varKey].isPsi = $true
+            $psiVarTracker[$varKey].redirectOutExtent = $assignNode.Left.Extent
+        } elseif ($memName -ieq 'RedirectStandardError' -and $rhsValText -ine '$false' -and $rhsValText -ne '0') {
+            $psiVarTracker[$varKey].isPsi = $true
+            $psiVarTracker[$varKey].redirectErrExtent = $assignNode.Left.Extent
+        } elseif ($memName -ieq 'StandardOutputEncoding') {
+            $psiVarTracker[$varKey].hasOutEnc = $rhsValText -ine '$null'
+        } elseif ($memName -ieq 'StandardErrorEncoding') {
+            $psiVarTracker[$varKey].hasErrEnc = $rhsValText -ine '$null'
+        }
+    }
+}
+foreach ($entry in $psiEntries) {
+    if ($entry.isPsi -and $entry.isOem) {
+        $badExtent = if ($null -ne $entry.redirectOutExtent -and -not $entry.hasOutEnc) {
+            $entry.redirectOutExtent
+        } elseif ($null -ne $entry.redirectErrExtent -and -not $entry.hasErrEnc) {
+            $entry.redirectErrExtent
+        } else {
+            $null
+        }
+        if ($null -ne $badExtent) {
+            [Console]::Error.WriteLine(('CheckedPowerShell parameter-error id=OemProcessRedirectMissingEncoding command=ProcessStartInfo line={0} column={1}; Windows OEM utilities (pnputil/netsh/ipconfig/route/arp/nbtstat/chcp) emit localized OEM codepage bytes rather than UTF-8, so RedirectStandardOutput/Error without StandardOutputEncoding/StandardErrorEncoding corrupts non-ASCII output into U+FFFD; assign [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)' -f
+                $badExtent.StartLineNumber, $badExtent.StartColumnNumber))
+            exit 2
+        }
+    }
+}
+
 if ($CheckOnly) { exit 0 }
 
 # The bootstrap is fixed source. User input and argument values only enter through

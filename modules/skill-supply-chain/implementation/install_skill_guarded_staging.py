@@ -59,6 +59,7 @@ def stage_candidate(
         candidate = _base.d_path(args.candidate, label="candidate", must_exist=True)
         _base.ensure_tree_no_reparse(candidate, label="candidate")
         candidate_integrity = _payload.validate_candidate_integrity(candidate, decision)
+        _payload.validate_candidate_line_endings(candidate)
         name = specs[0][0]
         shutil.copytree(candidate, stage_target_root / name, ignore=_payload.candidate_copy_ignore)
         copied_seal = _tree.tree_content_seal(stage_target_root / name)

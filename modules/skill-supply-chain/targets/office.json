@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "active_root": "D:/Codex/.codex/skills",
+  "plugin_cache_root": "D:/Codex/.codex/plugins/cache",
+  "ledger": "D:/Codex/.codex/skills/.downloaded-skills-source-state.json",
+  "catalog": "D:/Codex/.codex/skill-catalog/catalog.json",
+  "closure_script": "D:/Codex/.codex/skills/skill-install-guard/scripts/skill_resource_closure.py",
+  "system_mode": "external",
+  "system_root": "C:/Users/Administrator/.codex/skills/.system",
+  "system_skills": [
+    "create-statusline",
+    "imagegen",
+    "match-settings-to-the-task",
+    "openai-docs",
+    "review-agent",
+    "skill-creator",
+    "skill-installer"
+  ]
+}

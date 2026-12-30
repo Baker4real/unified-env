@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -202,6 +203,58 @@ class SkillInstallGuardedPayloadTests(GuardedInstallTestCase):
 
         self.assertEqual(code, 2)
         self.assertFalse((self.active / "test-skill-wrapper").exists())
+
+    def test_candidate_crlf_is_rejected_before_staging_or_activation(self) -> None:
+        name = "test-skill-wrapper"
+        candidate = self.write_candidate(name, "候选行尾必须保持 LF")
+        skill_md = candidate / "SKILL.md"
+        skill_md.write_bytes(skill_md.read_bytes().replace(b"\r\n", b"\n"))
+        drift_files = (skill_md, candidate / ".gitignore", candidate / "README")
+        for path in drift_files[1:]:
+            path.write_bytes(b"# tracked text\n")
+        upstream = candidate / "original.txt"
+        upstream.write_bytes(b"official\r\n")
+        binary = candidate / "image.bin"
+        binary.write_bytes(b"\x00\n")
+        subprocess.run(["git", "init", "-q", str(candidate)], check=True, capture_output=True)
+        git = ["git", "-C", str(candidate)]
+        subprocess.run([*git, "config", "user.email", "fixture@example.invalid"], check=True)
+        subprocess.run([*git, "config", "user.name", "Fixture"], check=True)
+        subprocess.run([*git, "config", "core.autocrlf", "false"], check=True)
+        subprocess.run([*git, "add", "--", *(path.name for path in (*drift_files, upstream, binary))], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "LF baseline"], check=True, capture_output=True)
+        subprocess.run([*git, "config", "core.autocrlf", "true"], check=True)
+        for path in drift_files:
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        binary.write_bytes(b"\x00\r\n")
+        manifest = self.write_manifest(name, "install")
+        ledger_before = self.ledger.read_bytes()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            code = WRAPPER.main(self.wrapper_args(candidate, manifest))
+
+        self.assertEqual(code, 2)
+        self.assertIn("candidate-line-ending-crlf", stderr.getvalue())
+        for path in drift_files:
+            self.assertIn(path.name, stderr.getvalue())
+        self.assertFalse((self.active / name).exists())
+        self.assertEqual(self.ledger.read_bytes(), ledger_before)
+        transaction = max((self.temp / "evidence").glob("install-*"))
+        self.assertIsNone(json.loads((transaction / "manifest.json").read_bytes())["staged"])
+        self.assertEqual(list((self.temp / "staging").iterdir()), [])
+        self.assertFalse((transaction / "backups").exists())
+
+        for path in drift_files:
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        manifest = self.write_manifest(name, "install")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = WRAPPER.main(self.wrapper_args(candidate, manifest))
+        self.assertEqual(code, 0)
+        for path in drift_files:
+            self.assertNotIn(b"\r\n", (self.active / name / path.name).read_bytes())
+        self.assertEqual((self.active / name / upstream.name).read_bytes(), b"official\r\n")
+        self.assertEqual((self.active / name / binary.name).read_bytes(), b"\x00\r\n")
 
     def test_candidate_integrity_rejects_boolean_file_count(self) -> None:
         candidate = self.write_candidate("test-skill-wrapper", "拒绝布尔文件数")

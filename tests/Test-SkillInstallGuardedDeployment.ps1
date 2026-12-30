@@ -509,6 +509,8 @@ print(json.dumps({
     $failureRuntimeRoot = Join-Path $runRoot 'failure-runtime'
     $nonPythonPath = Join-Path $failureRuntimeRoot 'not-python.exe'
     $dependencyFailure = $null
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $true
     try {
         New-Item -ItemType Directory -Path $failureRuntimeRoot | Out-Null
         Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\where.exe') -Destination $nonPythonPath
@@ -533,6 +535,7 @@ print(json.dumps({
         Assert-True (-not (Test-Path -LiteralPath $failureEvidenceRoot)) 'failed dependency probe must not create deployment evidence'
     }
     finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
         Remove-Item -LiteralPath $nonPythonPath -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $failureRuntimeRoot -Force -ErrorAction SilentlyContinue
     }
@@ -603,6 +606,84 @@ print(json.dumps({
         -WhatIf
     Assert-True ($allowedResult.status -ceq 'what-if') '-AllowUncommittedSource must let an uncommitted source through'
     Assert-True ($allowedResult.sourceCommitCheck -ceq 'skipped') '-AllowUncommittedSource must record the skipped commit check'
+
+    $profileRoot = Join-Path $runRoot 'target-profile'
+    $profileActive = Join-Path $profileRoot 'active'
+    $profileCache = Join-Path $profileRoot 'cache'
+    $profileSystem = Join-Path $profileRoot 'external-system'
+    New-Item -ItemType Directory -Path $profileActive, $profileCache, $profileSystem -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $profileActive '.downloaded-skills-source-state.json'), '{"sources":[]}', [Text.UTF8Encoding]::new($false))
+    foreach ($systemSkill in @('imagegen', 'openai-docs', 'review-agent', 'skill-creator', 'skill-installer')) {
+        New-Item -ItemType Directory -Path (Join-Path $profileSystem $systemSkill) -Force | Out-Null
+    }
+    [IO.File]::WriteAllText((Join-Path $profileSystem '.codex-system-skills.marker'), 'official', [Text.UTF8Encoding]::new($false))
+    $closureFixture = Join-Path $profileRoot 'closure.py'
+    [IO.File]::WriteAllText($closureFixture, @'
+import argparse
+import json
+from pathlib import Path
+parser = argparse.ArgumentParser()
+parser.add_argument('--root', type=Path)
+parser.add_argument('--strict', action='store_true')
+parser.add_argument('--format')
+args = parser.parse_args()
+print(json.dumps({'summary': {'root': str(args.root), 'active_skill_count': 0, 'finding_count': 0, 'missing_resource_count': 0, 'missing_source_count': 0, 'missing_ledger_count': 0, 'duplicate_ledger_count': 0, 'stale_ledger_count': 0, 'retained_rename_alias_count': 0}, 'findings': []}))
+'@, [Text.UTF8Encoding]::new($false))
+    $profilePath = Join-Path $profileRoot 'target.json'
+    $profile = @{
+        schema_version = 1
+        active_root = $profileActive
+        plugin_cache_root = $profileCache
+        ledger = Join-Path $profileActive '.downloaded-skills-source-state.json'
+        catalog = Join-Path $profileRoot 'catalog.json'
+        closure_script = $closureFixture
+        system_mode = 'external'
+        system_root = $profileSystem
+        system_skills = @('imagegen', 'openai-docs', 'review-agent', 'skill-creator', 'skill-installer')
+    }
+    [IO.File]::WriteAllText($profilePath, ($profile | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    $profiledResult = & $deployPath `
+        -SourceRoot $sourceRoot `
+        -AllowUncommittedSource `
+        -CodexRoot (Join-Path $runRoot 'profiled-codex') `
+        -EvidenceRoot (Join-Path $runRoot 'profiled-evidence') `
+        -TargetProfilePath $profilePath `
+        -WhatIf
+    Assert-True ($profiledResult.targetPreflight -ceq 'passed') 'target profile preflight must pass before WhatIf deployment'
+    $failedProfileTarget = Join-Path $runRoot 'failed-profile-codex'
+    $failedProfileEvidence = Join-Path $runRoot 'failed-profile-evidence'
+    $rejectProfile = {
+        param([hashtable]$Candidate, [string]$ExpectedError)
+        [IO.File]::WriteAllText($profilePath, ($Candidate | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+        $profileFailure = $null
+        try {
+            $null = & $deployPath `
+                -SourceRoot $sourceRoot `
+                -AllowUncommittedSource `
+                -CodexRoot $failedProfileTarget `
+                -EvidenceRoot $failedProfileEvidence `
+                -TargetProfilePath $profilePath
+        }
+        catch { $profileFailure = $_ }
+        Assert-True ($null -ne $profileFailure -and $profileFailure.Exception.Message.Contains($ExpectedError)) `
+            "target preflight expected '$ExpectedError', got: $profileFailure"
+        Assert-True (-not (Test-Path -LiteralPath $failedProfileTarget)) 'failed target preflight must not create the Codex target'
+        Assert-True (-not (Test-Path -LiteralPath $failedProfileEvidence)) 'failed target preflight must not create deployment evidence'
+    }
+    $invalid = $profile.Clone()
+    $invalid.system_root = [IO.Path]::GetRelativePath([Environment]::CurrentDirectory, $profileSystem)
+    & $rejectProfile $invalid 'system_root 必须是绝对路径'
+    $invalid = $profile.Clone()
+    $invalid.system_root = (Join-Path $profileActive '.system') + '\'
+    & $rejectProfile $invalid 'External system root 必须是独立的真实路径'
+    $invalid = $profile.Clone()
+    $invalid.schema_version = $true
+    & $rejectProfile $invalid 'Target profile schema'
+    $invalid = $profile.Clone()
+    $invalid.system_skills = 'imagegen'
+    & $rejectProfile $invalid 'Target profile system_skills'
+    Remove-Item -LiteralPath (Join-Path $profileSystem '.codex-system-skills.marker') -Force
+    & $rejectProfile $profile 'External system marker'
 }
 finally {
     # A failed run keeps its own error; a cleanup error surfaces only after a passing run.
