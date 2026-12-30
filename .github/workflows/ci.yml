@@ -76,7 +76,7 @@ jobs:
           import sys
 
           # Ordered heaviest-first so the largest shards grab open Windows runner slots immediately after changes completes.
-          # 5 balanced ~40-45s test shards keep total routine jobs at 14 (13 Windows VMs, zero burst queueing).
+          # Balance routine work over five shards without changing job names or checkout modes.
           ROUTINE_SAFE_DELETE_MATRIX = [
               {
                   'module': 'host-safety',
@@ -84,7 +84,7 @@ jobs:
                   'name': 'host-safety fixtures (Core, Leaf & M-Q)',
                   'checkout_mode': 'sparse-reports',
                   'only': r'^Test-CodexSafeTreeDelete(\.ps1(\s|$)|(LeafStreamSet|[M-Q]\w*)\.ps1$)',
-                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(PurgeBatch|PurgeHashReuse|Phase1Integration|Phase3Integration|ModeDispatch)\.ps1$',
               },
               {
                   'module': 'host-safety',
@@ -99,7 +99,7 @@ jobs:
                   'profile': 'fixture',
                   'name': 'host-safety fixtures (Phase1, Phase3 & Status)',
                   'checkout_mode': 'sparse-reports',
-                  'only': r'^Test-CodexSafeTreeDelete(Phase1Integration|Phase3Integration|Restore|Status)\.ps1$',
+                  'only': r'^Test-CodexSafeTreeDelete(Phase1Integration|Phase3Integration|Restore|Status|Grace|JournalPerformance|ModeDispatch)\.ps1$',
                   'skip': '',
               },
               {
@@ -108,7 +108,7 @@ jobs:
                   'name': 'host-safety fixtures (HashReuse, Purge & D-L)',
                   'checkout_mode': 'sparse-reports',
                   'only': r'^Test-CodexSafeTreeDelete([D-L]\w*|PurgeBatch|PurgeHashReuse)\.ps1$',
-                  'skip': r'^Test-CodexSafeTreeDelete(Deployment|LeafStreamSet)\.ps1$',
+                  'skip': r'^Test-CodexSafeTreeDelete(Deployment|LeafStreamSet|Grace|JournalPerformance)\.ps1$',
               },
               {
                   'module': 'host-safety',

@@ -127,13 +127,14 @@ function New-ScaleTree {
         $payload[$index] = [byte](($index + 17) % 251)
     }
     $written = 0
+    $leafNames = for ($i = 0; $i -lt 100; $i++) { 'f{0:D2}.bin' -f $i }
     for ($directoryIndex = 0; $directoryIndex -lt $directoryCount -and $written -lt $FileCount; $directoryIndex++) {
         $directory = Join-Path $Path ('d{0:D3}' -f $directoryIndex)
         [void][IO.Directory]::CreateDirectory($directory)
         $remaining = $FileCount - $written
         $batch = [Math]::Min(100, $remaining)
         for ($fileIndex = 0; $fileIndex -lt $batch; $fileIndex++) {
-            $filePath = Join-Path $directory ('f{0:D2}.bin' -f $fileIndex)
+            $filePath = [IO.Path]::Combine($directory, $leafNames[$fileIndex])
             [IO.File]::WriteAllBytes($filePath, $payload)
             $written += 1
         }
