@@ -62,6 +62,7 @@ Assert-True (Test-Path -LiteralPath $managedHooksPath -PathType Leaf) '缺少受
 
 $selfTest = & $node $guardPath --self-test
 Assert-Equal $LASTEXITCODE 0 "antigravity guard --self-test 必须成功：$selfTest"
+Assert-True ($selfTest -match 'antigravity-pretool-guard self-test: 21/21 passed') "antigravity self-test 用例计数不符：$selfTest"
 
 # 验证 Antigravity hooks.json 结构（pwsh-preflight-guard 与 pretool-guard 共存）及与 live 副本一致。
 $managedJson = Get-Content -LiteralPath $managedHooksPath -Raw -Encoding utf8 | ConvertFrom-Json
@@ -124,9 +125,39 @@ try {
     $genOut = $genEdit.stdout | ConvertFrom-Json
     Assert-Equal $genOut.decision 'deny' '带 AGENTS-SYNC:GENERATED 头的 edit_file 必须被拦截'
     Assert-True ($genOut.reason.Contains('Manual-Sync-AgentsMd.ps1')) '拒绝原因必须指向 Manual-Sync-AgentsMd.ps1'
+
+    [IO.File]::WriteAllText($tempGenFile, "<!-- magpie:begin · written by magpie from its Library -->`n# Global Rules`n<!-- magpie:end -->`n", [Text.UTF8Encoding]::new($false))
+    $magpieEdit = Invoke-AntigravityGuard (@{ toolCall = @{ name = 'edit_file'; args = @{ Path = $tempGenFile; Target = 'Global'; Replacement = 'Edited' } }; cwd = $tempGenDir } | ConvertTo-Json -Depth 6 -Compress) -ViaCmd
+    Assert-Equal $magpieEdit.exitCode 0 'Magpie 生成物 edit_file deny 必须 exit 0'
+    $magpieOut = $magpieEdit.stdout | ConvertFrom-Json
+    Assert-Equal $magpieOut.decision 'deny' '带 magpie:begin 头的 edit_file 必须被拦截'
+    Assert-True ($magpieOut.reason.Contains('magpie\library\instructions.md')) '拒绝原因必须指向 Magpie 指令源'
 } finally {
     if (Test-Path -LiteralPath $tempGenFile) { Remove-Item -LiteralPath $tempGenFile }
     if (Test-Path -LiteralPath $tempGenDir) { [IO.Directory]::Delete($tempGenDir) }
+}
+
+# Rule 31 生产默认路径（无 seam）：经 cmd /c 实调 antigravity-pretool-guard，核验本机真实 netsh 排除端口拦截与空闲端口放行。
+$netshLines = @(& netsh int ipv4 show excludedportrange protocol=tcp 2>$null)
+$liveRanges = [System.Collections.Generic.List[pscustomobject]]::new()
+foreach ($line in $netshLines) {
+    if ($line -match '^\s*(\d{1,5})\s+(\d{1,5})(?:\s+(\*))?\s*$') {
+        $liveRanges.Add([pscustomobject]@{ start = [int]$Matches[1]; end = [int]$Matches[2] })
+    }
+}
+if ($liveRanges.Count -gt 0) {
+    $blockedPort = $liveRanges[0].start
+    $blockedRes = Invoke-AntigravityGuard (@{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "cli.bat auto --project D:\repo --auto-port $blockedPort" } }; cwd = 'D:\agents\projects\misc' } | ConvertTo-Json -Depth 6 -Compress) -ViaCmd
+    Assert-Equal $blockedRes.exitCode 0 'Antigravity Rule 31 生产路径 deny 必须 exit 0'
+    $blockedOut = $blockedRes.stdout | ConvertFrom-Json
+    Assert-Equal $blockedOut.decision 'deny' "Antigravity Rule 31 必须拦截本机排除端口 $blockedPort"
+    Assert-True ($blockedOut.reason.Contains("$($liveRanges[0].start)-$($liveRanges[0].end)")) 'Antigravity Rule 31 拒绝理由必须含排除段区间'
+
+    $freePort = 15080
+    while ($liveRanges.Where({ $freePort -ge $_.start -and $freePort -le $_.end }).Count -gt 0) { $freePort += 10 }
+    $freeRes = Invoke-AntigravityGuard (@{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = "cli.bat auto --project D:\repo --auto-port $freePort" } }; cwd = 'D:\agents\projects\misc' } | ConvertTo-Json -Depth 6 -Compress) -ViaCmd
+    Assert-Equal $freeRes.exitCode 0 'Antigravity Rule 31 生产路径 allow 必须 exit 0'
+    Assert-Equal (($freeRes.stdout | ConvertFrom-Json).decision) 'allow' "Antigravity Rule 31 必须放行空闲端口 $freePort"
 }
 
 Write-Output 'Test-AntigravityHostHooks passed.'

@@ -466,4 +466,35 @@ if (-not $projectRoot.Equals($productionProjectRoot, [StringComparison]::Ordinal
     Assert-Equal $liveJson $managedJson 'live ~/.claude/settings.json 的 hooks 必须与受管 claude-hooks.json 一致。'
 }
 
+# Rule 31 生产默认路径（无 seam）：直接走真实 netsh 查询本机排除段，验证命中的排除端口被拦、排除段外端口放行。
+$netshLines = @(& netsh int ipv4 show excludedportrange protocol=tcp 2>$null)
+$liveRanges = [System.Collections.Generic.List[pscustomobject]]::new()
+foreach ($line in $netshLines) {
+    if ($line -match '^\s*(\d{1,5})\s+(\d{1,5})(?:\s+(\*))?\s*$') {
+        $liveRanges.Add([pscustomobject]@{ start = [int]$Matches[1]; end = [int]$Matches[2] })
+    }
+}
+if ($liveRanges.Count -gt 0) {
+    $blockedPort = $liveRanges[0].start
+    $blockedRes = Invoke-Guard (@{
+        tool_name = 'PowerShell'
+        tool_input = @{ command = "cli.bat auto --project D:\repo --auto-port $blockedPort" }
+        cwd = 'D:\repo'
+    } | ConvertTo-Json -Depth 6 -Compress)
+    Assert-Equal $blockedRes.exitCode 0 'Rule 31 生产路径 deny 必须 exit 0。'
+    $blockedOut = $blockedRes.stdout | ConvertFrom-Json
+    Assert-Equal $blockedOut.hookSpecificOutput.permissionDecision 'deny' "Rule 31 生产路径必须拦截本机排除端口 $blockedPort。"
+    Assert-True ($blockedOut.hookSpecificOutput.permissionDecisionReason.Contains("$($liveRanges[0].start)-$($liveRanges[0].end)")) 'Rule 31 拦截理由必须包含真实排除段范围。'
+
+    $freePort = 15080
+    while ($liveRanges.Where({ $freePort -ge $_.start -and $freePort -le $_.end }).Count -gt 0) { $freePort += 10 }
+    $freeRes = Invoke-Guard (@{
+        tool_name = 'PowerShell'
+        tool_input = @{ command = "cli.bat auto --project D:\repo --auto-port $freePort" }
+        cwd = 'D:\repo'
+    } | ConvertTo-Json -Depth 6 -Compress)
+    Assert-Equal $freeRes.exitCode 0 'Rule 31 生产路径 allow 必须 exit 0。'
+    Assert-Equal $freeRes.stdout.Trim() '' "Rule 31 生产路径必须放行排除段外端口 $freePort。"
+}
+
 Write-Output 'Test-ClaudeHostHooks: OK'

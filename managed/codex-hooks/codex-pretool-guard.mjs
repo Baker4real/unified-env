@@ -85,7 +85,8 @@ function runSelfTest() {
   const stubIo = {
     env: process.env,
     read: () => null,
-    parameterError: () => null
+    parameterError: () => null,
+    excludedPortRanges: () => [{ start: 9356, end: 9455, administered: false }]
   }
   const cases = [
     [
@@ -234,6 +235,26 @@ function runSelfTest() {
         hook_event_name: 'PreToolUse',
         tool_name: 'Bash',
         tool_input: { command: 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com' },
+        cwd: 'D:\\repo'
+      },
+      false
+    ],
+    [
+      'deny Bash cli.bat auto --auto-port 9420 in excluded range (Rule 31)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'cli.bat auto --project D:\\repo --auto-port 9420' },
+        cwd: 'D:\\repo'
+      },
+      true
+    ],
+    [
+      'allow Bash cli.bat auto --auto-port 15080 outside excluded range (Rule 31)',
+      {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Bash',
+        tool_input: { command: 'cli.bat auto --project D:\\repo --auto-port 15080' },
         cwd: 'D:\\repo'
       },
       false

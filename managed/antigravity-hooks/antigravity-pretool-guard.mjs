@@ -2,12 +2,26 @@
 // Translates Antigravity's camelCase PreToolUse JSON payload into Claude guard's evaluate() contract
 // and emits Antigravity's { decision: "allow" | "deny", reason? } JSON on stdout.
 // Any parse or internal error fails open ("allow") so a broken guard never locks out the shell.
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+const SELF_PATH = fileURLToPath(import.meta.url)
+const IS_MAIN = process.argv[1] && SELF_PATH.toLowerCase() === process.argv[1].toLowerCase()
+const SELF_TEST = process.argv.includes('--self-test') || process.argv.includes('--antigravity-self-test')
+
+if (IS_MAIN && process.argv.includes('--self-test') && !process.env.AGY_GUARD_SUBTEST) {
+  // Re-exec with closed stdin and --antigravity-self-test so claude-pretool-guard.mjs neither
+  // exits early with its own --self-test suite nor blocks waiting on an open stdin pipe.
+  const res = spawnSync(process.execPath, [SELF_PATH, '--antigravity-self-test'], {
+    input: '',
+    stdio: ['pipe', 'inherit', 'inherit'],
+    env: { ...process.env, AGY_GUARD_SUBTEST: '1' }
+  })
+  process.exit(res.status ?? 1)
+}
+
 // Read stdin BEFORE importing claude-pretool-guard.mjs, because its top-level reads stdin on import.
-const IS_MAIN = process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase()
-const SELF_TEST = process.argv.includes('--self-test')
 const STDIN = IS_MAIN && !SELF_TEST ? readStdin() : ''
 
 // Antigravity runs outside Claude Desktop's MSIX package; ensure MSIX-only rules never fire here.
@@ -93,12 +107,14 @@ export function decide(input, io) {
 function runSelfTest() {
   const generatedMap = new Map([
     ['c:\\users\\windows\\.gemini\\config\\agents.md', '<!-- AGENTS-SYNC:GENERATED v2 -->\n# Google Antigravity 全局规则\n'],
+    ['c:\\users\\windows\\.gemini\\gemini.md', '<!-- magpie:begin · written by magpie from its Library -->\n# 全局 Agent 默认规则\n<!-- magpie:end -->\n'],
     ['d:\\codex\\.codex\\agents.shared.md', '# 全局 Agent 默认规则\n']
   ])
   const stubIo = {
     env: process.env,
     read: p => generatedMap.get(String(p).replace(/\//g, '\\').toLowerCase()) ?? null,
-    parameterError: () => null
+    parameterError: () => null,
+    excludedPortRanges: () => [{ start: 9356, end: 9455, administered: false }]
   }
   const cases = [
     [
@@ -148,6 +164,12 @@ function runSelfTest() {
       stubIo
     ],
     [
+      'deny edit_file into Magpie-managed GEMINI.md',
+      { toolCall: { name: 'edit_file', args: { Path: 'C:\\Users\\WINDOWS\\.gemini\\GEMINI.md', Target: 'a', Replacement: 'b' } }, cwd: 'D:\\repo' },
+      'deny',
+      stubIo
+    ],
+    [
       'allow edit_file on AGENTS.shared.md source',
       { toolCall: { name: 'edit_file', args: { Path: 'D:\\Codex\\.codex\\AGENTS.shared.md', Target: 'a', Replacement: 'b' } }, cwd: 'D:\\repo' },
       'allow',
@@ -187,6 +209,18 @@ function runSelfTest() {
       'allow curl -o NUL (Rule 30)',
       { toolCall: { name: 'run_command', args: { CommandLine: 'curl.exe -sS -o NUL -w "%{http_code}" https://example.com' } }, cwd: 'D:\\repo' },
       'allow'
+    ],
+    [
+      'deny WeChat cli.bat auto --auto-port 9420 in excluded range (Rule 31)',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'cli.bat auto --project D:\\repo --auto-port 9420' } }, cwd: 'D:\\repo' },
+      'deny',
+      stubIo
+    ],
+    [
+      'allow WeChat cli.bat auto --auto-port 15080 outside excluded range (Rule 31)',
+      { toolCall: { name: 'run_command', args: { CommandLine: 'cli.bat auto --project D:\\repo --auto-port 15080' } }, cwd: 'D:\\repo' },
+      'allow',
+      stubIo
     ],
     [
       'allow unknown tool',

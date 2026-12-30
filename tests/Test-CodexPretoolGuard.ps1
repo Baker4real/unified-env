@@ -63,7 +63,7 @@ Assert-True (Test-Path -LiteralPath $guardPath -PathType Leaf) '缺少 codex-pre
 
 $selfTest = & $node $guardPath --self-test
 Assert-Equal $LASTEXITCODE 0 "codex guard --self-test 必须成功：$selfTest"
-Assert-True ($selfTest -match '16/16 passed') "self-test 用例计数不符：$selfTest"
+Assert-True ($selfTest -match '18/18 passed') "self-test 用例计数不符：$selfTest"
 
 # 验证经 pwsh -NoProfile -Command（与 Codex command_runner.rs Windows 实际调用链一致）的 deny / allow / 容错。
 $viaPwsh = Test-Path -LiteralPath $pwsh -PathType Leaf
@@ -107,6 +107,29 @@ foreach ($case in $allowCases) {
 $malformed = Invoke-CodexGuard '{not-json' -ViaPwsh:$viaPwsh
 Assert-Equal $malformed.exitCode 0 '畸形 JSON 必须 fail-open 并 exit 0'
 Assert-Equal $malformed.stdout.Trim() '' '畸形 JSON 必须返回空 stdout'
+
+# Rule 31 生产默认路径（无 seam）：经真实 pwsh 调用链查本机 netsh 排除端口拦截与空闲端口放行。
+$netshLines = @(& netsh int ipv4 show excludedportrange protocol=tcp 2>$null)
+$liveRanges = [System.Collections.Generic.List[pscustomobject]]::new()
+foreach ($line in $netshLines) {
+    if ($line -match '^\s*(\d{1,5})\s+(\d{1,5})(?:\s+(\*))?\s*$') {
+        $liveRanges.Add([pscustomobject]@{ start = [int]$Matches[1]; end = [int]$Matches[2] })
+    }
+}
+if ($liveRanges.Count -gt 0) {
+    $blockedPort = $liveRanges[0].start
+    $blockedRes = Invoke-CodexGuard (@{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = "cli.bat auto --project D:\repo --auto-port $blockedPort" }; cwd = 'D:\agents\projects\misc' } | ConvertTo-Json -Depth 6 -Compress) -ViaPwsh:$viaPwsh
+    Assert-Equal $blockedRes.exitCode 0 'Codex Rule 31 生产路径 deny 必须 exit 0'
+    $blockedOut = $blockedRes.stdout | ConvertFrom-Json
+    Assert-Equal $blockedOut.hookSpecificOutput.permissionDecision 'deny' "Codex Rule 31 必须拦截本机排除端口 $blockedPort"
+    Assert-True ($blockedOut.hookSpecificOutput.permissionDecisionReason.Contains("$($liveRanges[0].start)-$($liveRanges[0].end)")) 'Codex Rule 31 拒绝理由必须含排除段区间'
+
+    $freePort = 15080
+    while ($liveRanges.Where({ $freePort -ge $_.start -and $freePort -le $_.end }).Count -gt 0) { $freePort += 10 }
+    $freeRes = Invoke-CodexGuard (@{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = "cli.bat auto --project D:\repo --auto-port $freePort" }; cwd = 'D:\agents\projects\misc' } | ConvertTo-Json -Depth 6 -Compress) -ViaPwsh:$viaPwsh
+    Assert-Equal $freeRes.exitCode 0 'Codex Rule 31 生产路径 allow 必须 exit 0'
+    Assert-Equal $freeRes.stdout.Trim() '' "Codex Rule 31 必须放行空闲端口 $freePort"
+}
 
 # 验证现役 D:\Codex\.codex\hooks.json 已以独立 PreToolUse group 注册该守卫（不与受管 serena-reminder 混在同组）。
 if (Test-Path -LiteralPath $liveHooksPath -PathType Leaf) {

@@ -85,9 +85,10 @@
 //      $PSUICulture, $EnabledExperimentalFeatures; case-insensitive) via direct assignment or foreach loop variable,
 //      inline, in referenced .ps1/.psm1 scripts, or in Write/Edit on a .ps1/.psm1. Drive-qualified vars ($env:HOME),
 //      member access ($obj.pid = 1), hashtable keys (@{ pid = 1 }), $null discard, strings and comments pass.
-//  27. Write and Edit tool calls whose existing target file starts with `<!-- AGENTS-SYNC:GENERATED`: editing a
-//      generated host loading file causes Target drift (exit 3) on the next sync. Changes go to AGENTS.shared.md or
-//      AGENTS.<host>.md, followed by Manual-Sync-AgentsMd.ps1 -Mode Apply.
+//  27. Write and Edit tool calls whose existing target file starts with `<!-- AGENTS-SYNC:GENERATED` or
+//      `<!-- magpie:begin`: editing a generated host loading file causes drift or gets overwritten on next sync.
+//      Changes go to the Magpie library source (`D:\UserData\.config\magpie\library\instructions*.md`) or legacy
+//      sync sources, followed by sync and live health verification.
 //  28. PowerShell single-dash arguments starting with a letter/underscore that contain an unquoted dot (e.g.
 //      `-deepseek-v4.1-flash-1214`, `-Dfoo.bar=1`, `-v1.0`, even after `--`): PowerShell splits them at `.` into two
 //      argv tokens (`-deepseek-v4` and `.1-flash-1214`). Double-dash flags (`--http1.1`), negative numbers (`-1.5`),
@@ -98,6 +99,14 @@
 //      included): Windows bfs.sys x ntfs.sys enters an infinite reparse loop (~148k ops/s) and leaks NtFC non-paged pool
 //      until 16 GB RAM deadlocks without a BSOD. Non-MSIX `<home>\.codex` junctions, read-only checks, robocopy restores,
 //      rmdir cleanup and text-only commands (git/rg/Write-Output) pass.
+//  30. PowerShell native `curl`/`curl.exe` output/file flags followed by bare `$null` (`-o $null`, etc.): PowerShell
+//      silently drops `$null`, shifting the next flag into the output path. Use `NUL` on Windows.
+//  31. Windows local automation CLI / dev-server commands binding a TCP port that currently falls inside a Windows
+//      Hyper-V/WSL dynamic excluded port range (`netsh int ipv4 show excludedportrange protocol=tcp`), such as WeChat
+//      DevTools `cli(.bat) auto --auto-port 9420` (or omitted default 9420), `devtools:cli auto --port <N>`, or local
+//      servers (`python -m http.server`, `uvicorn`, `vite`, `flask`, `wrangler`, `http-server`, `serve`, `magpie web`).
+//      Only probes `netsh` when a command actually matches a local-bind target (zero overhead on other commands),
+//      fails open if `netsh` cannot run, and suggests an unexcluded port in the deny reason.
 // The Stop hook file is imported for rules 23 and 24 after stdin is read; if it fails to load or lacks the exports,
 // those two allow and the rest still run.
 // Each rule's scope, workarounds and live checks are documented in
@@ -108,10 +117,16 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// Only read stdin and run main/--self-test when invoked as the entry script; importing evaluate() from another
+// adapter or test harness must never hijack stdin or exit the caller process early.
+const SELF_PATH = fileURLToPath(import.meta.url)
+const IS_MAIN = Boolean(process.argv[1] && win32.resolve(process.argv[1]).toLowerCase() === win32.resolve(SELF_PATH).toLowerCase())
 
 // The hook's payload is read before the Stop hook file is imported: a copy of that file from before 2026-11-16 runs its
 // own main() on import and would read stdin first, leaving this guard an empty payload that allows everything.
-const STDIN = process.argv.includes('--self-test') ? '' : readStdin()
+const STDIN = IS_MAIN && !process.argv.includes('--self-test') ? readStdin() : ''
 
 // Rules 23 and 24 reuse the Stop hook's rules for commands handed to the user. A Stop hook file that fails to load or
 // lacks one of these exports costs only those two rules here.
@@ -313,6 +328,14 @@ const defaultIo = {
       { encoding: 'utf8', windowsHide: true, timeout, stdio: ['ignore', 'ignore', 'pipe'] })
     if (result.status !== 2) return null
     return String(result.stderr || '').split(/\r?\n/).find(line => line.startsWith('CheckedPowerShell parameter-error ')) || null
+  },
+  // Rule 31: Windows Hyper-V/WSL dynamic TCP excluded port ranges; null on non-Windows or query failure (fail-open).
+  excludedPortRanges() {
+    if (process.platform !== 'win32') return null
+    const result = spawnSync('netsh', ['int', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp'],
+      { encoding: 'utf8', windowsHide: true, timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
+    if (result.error || result.status !== 0) return null
+    return parseWindowsExcludedPortRanges(String(result.stdout || ''))
   }
 }
 
@@ -621,6 +644,215 @@ export function curlNullArgument(command) {
 function curlNullArgumentReason(hit) {
   return `PowerShell 向原生命令 curl 传入裸 ${hit.value} 时会静默丢弃该参数，导致 ${hit.flag} 吃掉后续参数（例如把 -w 当成输出文件名、把格式串当成非法 URL 报 curl: (3) URL rejected）。` +
     `Windows 下请改为传入 NUL（如 curl.exe -sS ${hit.flag} NUL -w "..." <url>），不要写 ${hit.flag} ${hit.value}。`
+}
+
+// Rule 31. Windows Hyper-V/WSL dynamic TCP excluded port ranges silently break local listeners even when an upstream
+// CLI (such as WeChat DevTools `cli auto --auto-port 9420`) exits 0, producing downstream ECONNREFUSED.
+const EXCLUDED_PORT_SKIP_COMMANDS = new Set([
+  'rg', 'rg.exe', 'grep', 'findstr', 'git', 'git.exe', 'echo', 'write-output', 'write-host', 'select-string',
+  'get-content', 'get-filehash', 'get-item', 'test-path', 'where', 'where.exe', 'ssh', 'ssh.exe', 'scp', 'scp.exe',
+  'sftp', 'sftp.exe', 'pytest', 'vitest', 'jest', 'invoke-officeremote.ps1', 'invoke-remotestep.ps1',
+  'invoke-remotepython.ps1'
+])
+const LOCAL_SERVER_PORT_BINARIES = new Set([
+  'uvicorn', 'uvicorn.exe', 'gunicorn', 'vite', 'vite.cmd', 'flask', 'flask.exe', 'wrangler', 'wrangler.cmd',
+  'http-server', 'http-server.cmd', 'live-server', 'live-server.cmd', 'serve', 'serve.cmd'
+])
+const FRAMEWORK_DEV_BINARIES = new Set(['next', 'next.cmd', 'nuxt', 'nuxt.cmd', 'astro', 'astro.cmd'])
+const PREFERRED_SAFE_PORTS = [15080, 18420, 19420, 29420, 39420, 18080, 18888, 28080]
+
+export function parseWindowsExcludedPortRanges(output) {
+  if (typeof output !== 'string' || !output.trim()) return []
+  const ranges = []
+  for (const rawLine of output.split(/\r?\n/)) {
+    const match = /^\s*(\d{1,5})\s+(\d{1,5})(?:\s+(\*))?\s*$/.exec(rawLine)
+    if (!match) continue
+    const start = Number(match[1])
+    const end = Number(match[2])
+    if (start >= 1 && end <= 65535 && start <= end) {
+      ranges.push({ start, end, administered: Boolean(match[3]) })
+    }
+  }
+  return ranges
+}
+
+export function findExcludedPortRange(port, ranges) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !Array.isArray(ranges)) return null
+  return ranges.find(range => port >= range.start && port <= range.end) || null
+}
+
+export function suggestUnexcludedPort(port, ranges) {
+  for (const candidate of PREFERRED_SAFE_PORTS) {
+    if (candidate !== port && !findExcludedPortRange(candidate, ranges)) return candidate
+  }
+  for (let candidate = 15080; candidate <= 49000; candidate += 100) {
+    if (candidate !== port && !findExcludedPortRange(candidate, ranges)) return candidate
+  }
+  return 15080
+}
+
+function parsePortNumber(raw) {
+  const cleaned = String(raw || '').replace(/^['"]|['"]$/g, '').trim()
+  if (!/^\d{1,5}$/.test(cleaned)) return null
+  const num = Number(cleaned)
+  return Number.isInteger(num) && num >= 1 && num <= 65535 ? num : null
+}
+
+function extractFlagPort(words, startIdx, flagNames) {
+  for (let i = startIdx; i < words.length; i++) {
+    const w = words[i]
+    const low = w.toLowerCase()
+    for (const flag of flagNames) {
+      if (low === flag && i + 1 < words.length) {
+        const port = parsePortNumber(words[i + 1])
+        if (port !== null) return { port, flag }
+      }
+      if (low.startsWith(`${flag}=`)) {
+        const port = parsePortNumber(w.slice(flag.length + 1))
+        if (port !== null) return { port, flag }
+      }
+    }
+  }
+  return null
+}
+
+function flattenPortCommands(command) {
+  const out = []
+  for (const words of simpleCommands(command)) {
+    if (!words.length) continue
+    let idx = 0
+    if (words[0] === '&' || words[0] === '.') idx = 1
+    const exe = (words[idx] || '').replace(/^['"]|['"]$/g, '')
+    const base = exe.replace(/.*[/\\]/, '').toLowerCase()
+    if ((base === 'cmd' || base === 'cmd.exe') && idx + 2 < words.length && /^\/[ck]$/i.test(words[idx + 1])) {
+      const rest = words.slice(idx + 2)
+      if (rest.length === 1 && /\s/.test(rest[0])) {
+        out.push(...flattenPortCommands(rest[0]))
+      } else {
+        out.push(rest)
+      }
+      continue
+    }
+    out.push(words.slice(idx))
+  }
+  return out
+}
+
+export function localBindPortCandidates(command) {
+  const candidates = []
+  const seen = new Set()
+  const add = (port, flag, target) => {
+    const key = `${port}:${target}:${flag}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      candidates.push({ port, flag, target })
+    }
+  }
+  for (const words of flattenPortCommands(command)) {
+    if (!words.length) continue
+    const exeRaw = words[0].replace(/^['"]|['"]$/g, '')
+    const base = exeRaw.replace(/.*[/\\]/, '').toLowerCase()
+    if (!base || EXCLUDED_PORT_SKIP_COMMANDS.has(base)) continue
+    if (words.some((w, i) => i > 0 && (/^--help$/i.test(w) || w === '-h'))) continue
+    // Skip unit test runners (e.g. `node --test`, `python -m unittest`)
+    if ((base === 'node' || base === 'node.exe') && words.some(w => w === '--test' || /\.test\.[cm]?js$/i.test(w))) continue
+    if (/^(?:python|python3|py)(?:\.exe)?$/i.test(base) && words.includes('unittest')) continue
+
+    // 1. Explicit `--auto-port <N>` on any real command
+    const autoPort = extractFlagPort(words, 1, ['--auto-port'])
+    if (autoPort) {
+      add(autoPort.port, autoPort.flag, base)
+      continue
+    }
+
+    // 2. WeChat DevTools `cli(.bat|.exe) auto` without explicit `--auto-port` defaults to 9420
+    const isWeChatCli = base === 'cli.bat' || base === 'cli.exe' ||
+      (base === 'cli' && /(?:微信|wechat|devtools)/i.test(exeRaw))
+    if (isWeChatCli && words.slice(1).some(w => w.toLowerCase() === 'auto')) {
+      const explicitPort = extractFlagPort(words, 1, ['--port'])
+      if (explicitPort) add(explicitPort.port, explicitPort.flag, base)
+      else add(9420, '--auto-port (默认 9420)', base)
+      continue
+    }
+
+    // 3. Project wrapper `npm run devtools:cli -- auto [--port N]` or `node ... devtoolsCli.mjs auto`
+    const isDevtoolsWrapper = words.some(w => /devtools:cli|devtoolscli\.mjs/i.test(w))
+    if (isDevtoolsWrapper && words.slice(1).some(w => w.toLowerCase() === 'auto')) {
+      const explicitPort = extractFlagPort(words, 1, ['--port'])
+      if (explicitPort) add(explicitPort.port, explicitPort.flag, 'devtools:cli')
+      else add(9420, '--port (默认 9420)', 'devtools:cli')
+      continue
+    }
+
+    // 4. `python -m http.server [port]`
+    if (/^(?:python|python3|py)(?:\.exe)?$/i.test(base)) {
+      const mIdx = words.findIndex((w, i) => i > 0 && w === '-m' && words[i + 1] === 'http.server')
+      if (mIdx >= 0) {
+        let port = 8000
+        let flag = 'http.server (默认 8000)'
+        for (let i = mIdx + 2; i < words.length; i++) {
+          if (words[i].startsWith('-')) {
+            if (words[i] === '-b' || words[i] === '--bind' || words[i] === '-d' || words[i] === '--directory' || words[i] === '-p' || words[i] === '--protocol') i++
+            continue
+          }
+          const parsed = parsePortNumber(words[i])
+          if (parsed !== null) { port = parsed; flag = 'http.server' }
+          break
+        }
+        add(port, flag, 'python -m http.server')
+        continue
+      }
+    }
+
+    // 5. Known local dev/HTTP server binaries with explicit `--port` / `-p`
+    if (LOCAL_SERVER_PORT_BINARIES.has(base)) {
+      const flags = (base.startsWith('uvicorn') || base.startsWith('flask') || base.startsWith('wrangler'))
+        ? ['--port']
+        : ['--port', '-p', '-l']
+      const hit = extractFlagPort(words, 1, flags)
+      if (hit) add(hit.port, hit.flag, base)
+      continue
+    }
+
+    if (FRAMEWORK_DEV_BINARIES.has(base) && words.slice(1).some(w => w.toLowerCase() === 'dev')) {
+      const hit = extractFlagPort(words, 1, ['--port', '-p'])
+      if (hit) add(hit.port, hit.flag, `${base} dev`)
+      continue
+    }
+
+    // 6. `magpie web --addr host:port`
+    if (/^magpie(?:\.(?:exe|com))?$/i.test(base) && words.slice(1).some(w => w.toLowerCase() === 'web')) {
+      for (let i = 1; i < words.length; i++) {
+        let addrVal = ''
+        if (words[i].toLowerCase() === '--addr' && i + 1 < words.length) addrVal = words[i + 1]
+        else if (words[i].toLowerCase().startsWith('--addr=')) addrVal = words[i].slice('--addr='.length)
+        if (!addrVal) continue
+        const m = /:(\d{1,5})$/.exec(addrVal.replace(/^['"]|['"]$/g, ''))
+        const parsed = m ? parsePortNumber(m[1]) : null
+        if (parsed !== null) add(parsed, '--addr', 'magpie web')
+      }
+    }
+  }
+  return candidates
+}
+
+export function excludedPortDecision(command, io = defaultIo) {
+  const candidates = localBindPortCandidates(command)
+  if (!candidates.length) return null
+  const getRanges = typeof io?.excludedPortRanges === 'function' ? io.excludedPortRanges : defaultIo.excludedPortRanges
+  const ranges = getRanges()
+  if (!Array.isArray(ranges) || !ranges.length) return null
+  for (const candidate of candidates) {
+    const hit = findExcludedPortRange(candidate.port, ranges)
+    if (hit) {
+      const safePort = suggestUnexcludedPort(candidate.port, ranges)
+      return `端口 ${candidate.port}（${candidate.target} ${candidate.flag}）落入本机 Windows Hyper-V/WSL 动态 TCP 排除段 ${hit.start}-${hit.end}：` +
+        `即使上游 CLI 返回 exit 0/ok，监听也会静默失败并导致下游 ECONNREFUSED。` +
+        `请直接改用排除段外端口（如 ${safePort}，例如 --auto-port ${safePort} 或 --port ${safePort}），不要盲等超时；` +
+        `排查命令：netsh int ipv4 show excludedportrange protocol=tcp。`
+    }
+  }
+  return null
 }
 
 // git clone options that take a separate value, so the value is not mistaken for the source repository.
@@ -1450,8 +1682,11 @@ function skillsRootWriteReason(tool, payload) {
     '请先在候选目录里改好，再用受管入口安装。'
 }
 
-// Rule 27. Generated global AGENTS.md / CLAUDE.md loading files must be updated through AGENTS.shared.md / AGENTS.<host>.md + sync.
+// Rule 27. Generated global AGENTS.md / CLAUDE.md / GEMINI.md loading files must be updated through their source + sync.
 const AGENTS_SYNC_HEADER = '<!-- AGENTS-SYNC:GENERATED'
+const MAGPIE_HOST_INSTRUCTION_NAMES = new Set(['agents.md', 'claude.md', 'gemini.md'])
+const MAGPIE_BEGIN_LINE = /^<!--\s*magpie:begin\b/m
+const MAGPIE_END_LINE = /^<!--\s*magpie:end\s*-->/m
 
 function agentsSyncGeneratedWriteReason(tool, payload, io) {
   const filePath = String(payload?.tool_input?.file_path || '')
@@ -1460,10 +1695,21 @@ function agentsSyncGeneratedWriteReason(tool, payload, io) {
   let resolved = absolute
   try { resolved = realpathSync(absolute) } catch {}
   const existing = io.read(resolved) ?? (resolved !== absolute ? io.read(absolute) : null)
-  if (!existing || !existing.replace(/^\uFEFF/, '').startsWith(AGENTS_SYNC_HEADER)) return null
-  return `${tool} 要直接改全局规则同步器的生成物（${absolute}，首行含 ${AGENTS_SYNC_HEADER}）：直接编辑加载文件会让下次同步报 Target drift（退出码 3）。` +
-    '共同规则请改 D:\\Codex\\.codex\\AGENTS.shared.md，宿主差异请改同目录对应的 AGENTS.<host>.md 或 agents-sync\\config.json，' +
-    "改完运行 & 'D:/Codex/.codex/scripts/Manual-Sync-AgentsMd.ps1' -Mode Apply（说明见 D:\\Codex\\.codex\\docs\\agent-guidance\\agents-md-sync.md）。"
+  if (!existing) return null
+  const trimmed = existing.replace(/^\uFEFF/, '')
+  if (trimmed.startsWith(AGENTS_SYNC_HEADER)) {
+    return `${tool} 要直接改全局规则同步器的生成物（${absolute}，首行含 ${AGENTS_SYNC_HEADER}）：直接编辑加载文件会让下次同步报 Target drift（退出码 3）。` +
+      '共同规则请改 D:\\Codex\\.codex\\AGENTS.shared.md，宿主差异请改同目录对应的 AGENTS.<host>.md 或 agents-sync\\config.json，' +
+      "改完运行 & 'D:/Codex/.codex/scripts/Manual-Sync-AgentsMd.ps1' -Mode Apply（说明见 D:\\Codex\\.codex\\docs\\agent-guidance\\agents-md-sync.md）。"
+  }
+  const baseName = win32.basename(resolved).toLowerCase()
+  const inMagpieLibrary = /[\\/]magpie[\\/]library[\\/]/i.test(resolved)
+  if (!inMagpieLibrary && MAGPIE_HOST_INSTRUCTION_NAMES.has(baseName) && MAGPIE_BEGIN_LINE.test(trimmed) && MAGPIE_END_LINE.test(trimmed)) {
+    return `${tool} 要直接改 Magpie 分发的全局宿主指令文件（${absolute}，含 <!-- magpie:begin ... --> 区块）：手改生成物会被下次 Magpie 同步覆盖。` +
+      '请改共享源 D:\\UserData\\.config\\magpie\\library\\instructions.md 或宿主补充 instructions\\<agent>.md，' +
+      '改完执行 D:\\Apps\\magpie\\magpie.com library sync 并跑 python -B -I D:/agents/tooling/magpie-integration/test_magpie_integration.py --live（说明见 D:\\Codex\\.codex\\docs\\agent-guidance\\agents-md-sync.md）。'
+  }
+  return null
 }
 
 // Rule 15. The Grep and Glob tools stop ripgrep after 20 seconds and then report a timeout or "No files found", so a
@@ -2153,6 +2399,8 @@ export function evaluate(payload, io = defaultIo) {
     return `git clone 的源 ${source} 是本地路径：同盘本地克隆默认把源库 .git/objects 硬链进克隆，受管 safe-tree-delete 拒绝硬链文件，克隆建成后就删不掉了。` +
       '加 --no-hardlinks 后重试（--no-local 或 file:// 源也行）。如果这只是文本（提交信息、搜索模式），改用 Grep 工具，或把关键词拆开写。'
   }
+  const excludedPort = excludedPortDecision(command, io)
+  if (excludedPort) return excludedPort
   // Rule 21 goes last: it starts pwsh, so every cheaper rule answers first.
   return strictCountDecision(command, tool, payload?.cwd, io) ||
     readOnlyAutoVarDecision(command, tool, payload?.cwd, io) ||
@@ -2170,7 +2418,7 @@ function main() {
   if (reason) deny(reason)
 }
 
-if (process.argv.includes('--self-test')) {
+if (IS_MAIN && process.argv.includes('--self-test')) {
   // Rule 8 only runs under Claude Desktop; a case's fourth element is the environment it sees.
   const desktop = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }
   const cases = [
@@ -2678,7 +2926,24 @@ if (process.argv.includes('--self-test')) {
     ['PowerShell', "rg -n 'mklink.*AppData\\\\Roaming\\\\Codex' D:\\agents\\run-evidence\\env-governance", false],
     ['PowerShell', 'Write-Output "never run mklink /J C:\\Users\\Administrator\\AppData\\Roaming\\Codex D:\\x"', false],
     ['PowerShell', "Get-FileHash -LiteralPath 'D:\\repo\\tools\\migrate-codex.ps1'", false],
-    ['PowerShell', "Get-FileHash -LiteralPath 'D:\\repo\\tools\\migrate-codex.py'", false]
+    ['PowerShell', "Get-FileHash -LiteralPath 'D:\\repo\\tools\\migrate-codex.py'", false],
+    // Rule 31: Windows Hyper-V/WSL excluded TCP port ranges on local automation CLIs and local servers.
+    ['PowerShell', 'cli.bat auto --project D:\\repo --auto-port 9420', true],
+    ['PowerShell', "& 'D:\\Program Files (x86)\\Tencent\\微信web开发者工具\\cli.bat' auto --project D:\\repo", true],
+    ['PowerShell', 'npm run devtools:cli -- auto --port 9420', true],
+    ['PowerShell', 'cmd /c "cli.bat auto --project D:\\repo --auto-port 9420"', true],
+    ['Bash', 'cli.bat auto --project /d/repo --auto-port=9420', true],
+    [TERMINAL_TOOL, 'python -m http.server 9420', true],
+    ['PowerShell', 'vite --port 9420', true],
+    ['PowerShell', 'magpie web --addr 127.0.0.1:9420', true],
+    ['PowerShell', 'cli.bat auto --project D:\\repo --auto-port 15080', false],
+    ['PowerShell', 'npm run devtools:cli -- auto --port 15080', false],
+    ['PowerShell', 'python -m http.server 15080', false],
+    ['PowerShell', 'vite --port 15080', false],
+    ['PowerShell', 'git commit -m "fix: cli.bat auto --auto-port 9420 excluded"', false],
+    ['PowerShell', "rg -n 'auto-port 9420' D:\\repo", false],
+    ['PowerShell', 'ssh -p 9420 user@host', false],
+    ['PowerShell', 'cli.bat auto --help', false]
   ]
   const scripts = new Map(Object.entries({
     'D:\\repo\\tools\\recycle.ps1': 'Add-Type -TypeDefinition $src\n[Native]::SHFileOperationW([ref]$op)',
@@ -2737,6 +3002,7 @@ if (process.argv.includes('--self-test')) {
     'D:\\repo\\tools\\existing-clean.ps1': 'Set-StrictMode -Version Latest\n$files = @(Get-ChildItem $root)\nWrite-Output $files.Count',
     'D:\\Codex\\.codex\\AGENTS.md': '<!-- AGENTS-SYNC:GENERATED v2 -->\n# Codex 全局规则\n',
     'C:\\Users\\WINDOWS\\.gemini\\config\\AGENTS.md': '\uFEFF<!-- AGENTS-SYNC:GENERATED v2 -->\n# Google Antigravity 全局规则\n',
+    'C:\\Users\\WINDOWS\\.gemini\\GEMINI.md': '<!-- magpie:begin · written by magpie from its Library -->\n# 全局 Agent 默认规则\n<!-- magpie:end -->\n',
     'D:\\Codex\\.codex\\AGENTS.shared.md': '# 全局 Agent 默认规则\n',
     'D:\\repo\\AGENTS.md': '# 项目规则\n',
     // Rule 21: the 2026-11-15 cleanup script's call, and a module with the same call.
@@ -2772,7 +3038,11 @@ if (process.argv.includes('--self-test')) {
   }).map(([path, line]) => [path.toLowerCase(), line]))
   const io = {
     read: path => scripts.get(win32.normalize(path).toLowerCase()) ?? null,
-    parameterError: path => parameterErrors.get(win32.normalize(path).toLowerCase()) ?? null
+    parameterError: path => parameterErrors.get(win32.normalize(path).toLowerCase()) ?? null,
+    excludedPortRanges: () => [
+      { start: 9356, end: 9455, administered: false },
+      { start: 50000, end: 50059, administered: true }
+    ]
   }
   let failed = 0
   // A case's second element is the shell command, or for Grep and Glob the tool input plus an optional cwd.
@@ -2796,6 +3066,17 @@ if (process.argv.includes('--self-test')) {
       'the skills-root write reason names install-skill-guarded.ps1'],
     [(evaluate({ tool_name: 'Edit', tool_input: { file_path: 'D:\\Codex\\.codex\\AGENTS.md', old_string: 'a', new_string: 'b' }, cwd: 'D:\\repo' }, io) || '').includes('Manual-Sync-AgentsMd.ps1'),
       'Rule 27 generated AGENTS.md edit reason names Manual-Sync-AgentsMd.ps1'],
+    [(evaluate({ tool_name: 'Edit', tool_input: { file_path: 'C:\\Users\\WINDOWS\\.gemini\\GEMINI.md', old_string: 'a', new_string: 'b' }, cwd: 'D:\\repo' }, io) || '').includes('magpie\\library\\instructions.md'),
+      'Rule 27 Magpie-managed GEMINI.md edit reason points to Magpie library instructions source'],
+    [evaluate({ tool_name: 'Edit', tool_input: { file_path: 'D:\\repo\\test-guard.mjs', old_string: 'a', new_string: 'b' }, cwd: 'D:\\repo' }, { read: () => 'const x = "<!-- magpie:begin -->\n<!-- magpie:end -->"' }) === null,
+      'Rule 27 allows editing non-instruction source/test files that mention magpie markers'],
+    [evaluate({ tool_name: 'Edit', tool_input: { file_path: 'D:\\Codex\\.codex\\docs\\agent-guidance\\agents-md-sync.md', old_string: 'a', new_string: 'b' }, cwd: 'D:\\repo' }, { read: () => 'Example:\n<!-- magpie:begin -->\n# Doc\n<!-- magpie:end -->\n' }) === null,
+      'Rule 27 allows editing non-host markdown docs quoting magpie markers'],
+    [evaluate({ tool_name: 'Edit', tool_input: { file_path: 'D:\\UserData\\.config\\magpie\\library\\instructions.md', old_string: 'a', new_string: 'b' }, cwd: 'D:\\repo' }, { read: () => '<!-- magpie:begin -->\n# Source\n<!-- magpie:end -->\n' }) === null,
+      'Rule 27 allows editing Magpie library instruction source files'],
+    [reason('PowerShell', 'cli.bat auto --project D:\\repo --auto-port 9420').includes('9356-9455') &&
+      reason('PowerShell', 'cli.bat auto --project D:\\repo --auto-port 9420').includes('15080'),
+      'Rule 31 excluded port reason names exact range 9356-9455 and suggests safe port 15080'],
     // Rule 26: writes to AllScope read-only/constant automatic variables
     [reason('PowerShell', '$pId = [int]$Matches[1]').includes('$PID'), 'Rule 26 denies $pId assignment inline'],
     [reason('PowerShell', '[int]$pid = 42').includes('$PID'), 'Rule 26 denies typed $pid assignment'],
@@ -2831,7 +3112,7 @@ if (process.argv.includes('--self-test')) {
   const total = cases.length + checks.length
   console.log(`self-test: ${total - failed}/${total} passed`)
   process.exit(failed ? 1 : 0)
-} else {
+} else if (IS_MAIN) {
   try {
     main()
   } catch {
