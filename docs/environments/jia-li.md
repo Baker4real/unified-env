@@ -162,7 +162,7 @@ intent: 记录家里设备的受控环境事实与差异
 
 ## 2026-12-24 旧技术替换与自动更新管理员终端（注：下述 `D:\Codex\tools\` 路径已于 2026-12-28 迁至 `D:\Dev\` / `D:\SysTools\`）
 
-- PowerShell 7 版本联接与管理员终端：在 D 盘建立 `D:\Codex\tools\PowerShell\current`（指向当前活跃版本如 `7.7.1`，随 PowerShell 升级自动切换），Windows Terminal `PowerShell 7` 指向 `D:\Codex\tools\PowerShell\current\pwsh.exe -NoLogo` 且启用 `elevate: true`，桌面 `Windows Terminal（管理员）.lnk` 与任务栏入口自动以管理员打开最新版 `pwsh`；`D:\Desktop\Infinite Canvas.lnk` 同步切至 `current\pwsh.exe`。
+- PowerShell 7 版本联接与管理员终端：在 D 盘建立 `D:\Codex\tools\PowerShell\current`（指向当前活跃版本如 `7.7.1`，随 PowerShell 升级自动切换），Windows Terminal `PowerShell 7` 指向 `D:\Codex\tools\PowerShell\current\pwsh.exe -NoLogo` 且启用 `elevate: true`，桌面 `Windows Terminal（管理员）.lnk` 与任务栏入口自动以管理员打开最新版 `pwsh`；`D:\Desktop\无限画布.lnk` 同步切至 `current\pwsh.exe`（原英文名快捷方式已于 2026-12-30 受管回收，现役入口统一保留中文名并指向 `D:\Dev\runtimes\PowerShell\current\pwsh.exe`）。
 - `D:\Codex\tools\bin` 清理与原生 PE shim：受管回收历史 `gh.cmd`、`gh.ps1`、`agent-browser.cmd`、`yt-dlp.cmd` 及 `node.exe.retired-24.19.0`；将 `claude`、`dotnet`、`bash`、`sh` 升级为原生 PE `.exe + .shim`，`cursor-agent.cmd` 改指 `PowerShell\current\pwsh.exe`；`Invoke-RemotePython.ps1` 与 `Invoke-CursorDailyCodexEcosystemUpdate.ps1` 升级至 `python315-official`。
 - Serena 与三处 VBS 清零：`start-serena-mcp.cmd` 迁至 `start-serena-mcp.ps1`（经 `[Environment]::GetCommandLineArgs()` 原样透传 `--context=D:\...` 避免 `pwsh -File` 冒号拆分）并通过 `runtime-health.py mcp --query` 验收；三处 VBS 分别替换为 Node.js `post-quit-reconcile.mjs`、Aura `aura-lights-off.lnk` 直调 `pythonw.exe`（`asus-aura-guardian` Skill 已同步）与原生 WinExe `D:\Codex\tools\wsl-guard\wsl-disabled.exe`（HKLM IFEO 双视图实测 `wsl.exe --status` 返回码 `1`）。备份与回滚脚本见 `D:\agents\run-evidence\legacy-tech-modernization\20261224-155500\`。
 
