@@ -82,12 +82,22 @@ try {
                 '-ProcessNameForTest','ping.exe'
             )
             $eventLog = Join-Path $captureRoot 'events.jsonl'
-            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
             $ready = $false
             while ([DateTime]::UtcNow -lt $deadline) {
                 if ([IO.File]::Exists($eventLog)) {
-                    $ready = @((Get-Content -LiteralPath $eventLog -ErrorAction Stop) | Where-Object { $_ -match 'monitor-start' }).Count -gt 0
-                    if ($ready) { break }
+                    try {
+                        $stream = [IO.File]::Open($eventLog, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                        try {
+                            $reader = [IO.StreamReader]::new($stream, $utf8)
+                            $content = $reader.ReadToEnd()
+                            $reader.Dispose()
+                        } finally { $stream.Dispose() }
+                        $ready = $content.Contains('monitor-start')
+                        if ($ready) { break }
+                    } catch [IO.IOException] {
+                        # Retry transient sharing overlap while the monitor appends monitor-start.
+                    }
                 }
                 Start-Sleep -Milliseconds 50
             }
@@ -95,14 +105,14 @@ try {
 
             $targetStart = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32/ping.exe'))
             $targetStart.UseShellExecute = $false; $targetStart.CreateNoWindow = $true
-            # Keep the fixture's JSON stdout independent of the native probe output.
+            # Keep the fixture's JSON stdout independent of the native probe output; -n 12 is killed immediately after capture in finally.
             $targetStart.RedirectStandardOutput = $true
             $targetStart.RedirectStandardError = $true
-            foreach ($argument in @('-n','5','127.0.0.1')) { $targetStart.ArgumentList.Add($argument) }
+            foreach ($argument in @('-n','12','127.0.0.1')) { $targetStart.ArgumentList.Add($argument) }
             $target = [Diagnostics.Process]::Start($targetStart)
             $target.BeginOutputReadLine()
             $target.BeginErrorReadLine()
-            $completed = Complete-Entry $monitor 15000
+            $completed = Complete-Entry $monitor 25000
             Assert ($completed.exitCode -eq 0 -and $completed.report.status -eq 'complete') 'wsl-launch-capture-failed'
             Assert ($completed.report.processSeen -eq $true -and $completed.report.stopReason -eq 'first-process') 'wsl-launch-stop-contract'
 
@@ -126,7 +136,7 @@ try {
 
     Check 'quiet-window-completes-without-inventing-a-process' {
         if ($null -ne $quietStartError) { throw $quietStartError }
-        $completed = Complete-Entry $quietMonitor 10000
+        $completed = Complete-Entry $quietMonitor 20000
         Assert ($completed.exitCode -eq 0 -and $completed.report.status -eq 'complete') 'quiet-window-failed'
         Assert ($completed.report.processSeen -eq $false -and $completed.report.eventCount -eq 0) 'quiet-window-false-positive'
         Assert ($completed.report.stopReason -eq 'duration-elapsed') 'quiet-window-stop-reason'

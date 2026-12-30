@@ -84,7 +84,10 @@ function Format-DiagnosticsFailure($Result) {
             if ($suite.evidence) {
                 $evObj = Get-Content -LiteralPath $suite.evidence -Raw | ConvertFrom-Json -ErrorAction Stop
                 if ($null -ne $evObj.PSObject.Properties['results']) {
-                    $failedItems = @($evObj.results | Where-Object status -eq 'failed')
+                    $failedItems = @($evObj.results | Where-Object {
+                        ($null -ne $_.PSObject.Properties['status'] -and $_.status -eq 'failed') -or
+                        ($null -ne $_.PSObject.Properties['passed'] -and -not [bool]$_.passed)
+                    })
                     if ($failedItems.Count -gt 0) {
                         $lines.Add('failed cases in ' + $suite.name + ': ' + (Get-Excerpt ($failedItems | ConvertTo-Json -Depth 10 -Compress)))
                     }
