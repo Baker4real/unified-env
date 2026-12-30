@@ -19,10 +19,8 @@ gate shim 把每次调用转发给主工作树的 `scripts/Invoke-CodexSafeTreeD
 
 ## 权威合同
 
-- 浏览器语言/隐私复测、日志与 Markdown 章节安全投影、PowerShell 预检与 Explorer 恢复：`docs/env-governance/host-diagnostics.md`。源码在 `managed/host-diagnostics/`，部署入口 `scripts/Deploy-HostDiagnostics.ps1` 默认只读核对；设备修复状态留在设备文档或运行证据。
-- 微信开发者工具内置更新的日志定位、安装器启动分界与有界证据输出：`docs/env-governance/wechat-devtools-update-diagnostics.md`。
-- 窗口观察令牌、Windows 原生输入失效停止与 ASAR 有界检索：`docs/env-governance/gui-session.md`；该入口从本仓库导入，源码和测试由本模块拥有。
-- 远端 Magpie 便携安装、重复执行与进程验收：`managed/host-diagnostics/RemoteMagpiePortable.md`。
+- 浏览器语言/隐私、NVIDIA、vcpkg、Kryptex 与微信开发者工具等一次性诊断脚本已于 2026-12-30 退回归档至 `D:\agents\projects\misc\outputs\retired-host-diagnostics\`；Antigravity 桌面扩展与启动器拆出至 `D:\agents\projects\antigravity-addons\`；Windows GUI 适配层与 ASAR 检索拆出至 `D:\agents\projects\windows-agent-tools\`；跨机远端 SSH/UU 运维与自习室守卫拆出至私有仓 `D:\agents\projects\workstation-ops\`。
+- 通用主机安全投影、PowerShell 预检、受管回收、任务栏/Explorer 恢复、本地性能/电源崩溃/显示拓扑快照与 Codex 诊断：`docs/env-governance/host-diagnostics.md`。源码在 `managed/host-diagnostics/`，部署入口 `scripts/Deploy-HostDiagnostics.ps1` 默认只读核对；设备修复状态留在 `workstation-ops` 设备文档或运行证据。
 - 删除语义与生产 policy：`docs/specs/2026-07-24-safe-tree-delete-capability.md`
 - 批量清理状态、崩溃恢复、策略快照与目录身份验收：`docs/specs/2026-10-10-safe-cleanup-job.md`。新任务先经 `scripts/New-SafeCleanupJob.ps1` 按 gate Check 分组并保存基线，再用 `scripts/Invoke-SafeCleanupJob.ps1` 执行/恢复；状态不扫描全部历史交易。
 - `retired-evidence-root` 独立合同：`docs/specs/2026-09-15-safe-tree-delete-retired-evidence-root.md`。本用途条目只作一次性许可；生产 policy 不得残留（测试钉死）。live tracker 以 GitHub Issues 为准，不在本文缓存。
@@ -67,7 +65,7 @@ node .\scripts\Run-PowerShellTests.cjs --module host-safety --list
 - 2026-09-01（#57）：safe-tree-delete issue/scale 套件的 ephemeral fixture、journal、work、livefail 与默认 benchmark live JSON 写到 gitignored `.scratch/safe-tree-delete-tests-*`。`reports/safe-tree-delete-issue*` 与冻结 benchmark 目录只作只读输入。
 - Phase3 leftover 根是 `D:\agents\run-evidence\safe-tree-delete`：目录存在则 `leftoverGuardMode=production-host` 并执行三断言；不存在则记名 skip `absent-environment`。
 - #75 真实历史档位 `Measure-CodexSafeTreeDeleteHistory.ps1 -RealHistory` 默认只读生产 evidence，并经生产 gate shim 跑 Status，只在与用户确认的安静窗口手动运行。`GITHUB_ACTIONS`/`CI` 为 `true` 时记名 skip `ci-environment`，evidence 根不存在时记名 skip `evidence-root-absent`；产物只写 `.scratch/safe-tree-delete-tests-real-history-*`。fixture 套件显式传入 fixture evidence 和替身 shim；新增测量项追加到脚本的 `$items` 列表。`library-load-cold-start`（#86）在新进程里用 `-ColdStartProbe -LibraryRoot` 加载 shim 委托的仓库 lib（按 shim 的 `$codexSafeTreeDeleteRepositoryEntry` 推出，所以替身 shim 也要给出这个变量），不持 gate、不读 evidence；它分三段计时（native generation、`CodexHostSafety.ps1`、`CodexSafeTreeDelete.ps1`），并把每个 C# 组件程序集归到加载它的那一段。#86 之前 Status fast scan 是 `CodexSafeTreeDelete.ps1` 段里单独加载的程序集，没有自己的加载耗时，前后只能按段比较。
-- 2026-10-13（2026-12-29 切片均衡更新）：host diagnostics（`tests/Test-HostDiagnostics.ps1`）不在 `fixture`，由 `diagnostics` profile 拆成两个 Wave 1 CI 分片并行执行——`host-safety diagnostics` 跑 `-Slice Core`（`CheckedPowerShell` + 10 个中等/轻量诊断套件 + 部署夹具检查），`host-safety diagnostics (remote)` 跑 `-Slice Extended`（其余 8 个隔离套件，外层并行时限流 2 路）+ 全部远端/合同 PowerShell 与 Python 诊断套件（两片合计 19 个受管套件，由 AST 自检确保零漂移，单跑不带 `-Slice` 默认全量 `All`）；本地回归 host-safety 时另跑 `--profile diagnostics`。
+- 2026-10-13（2026-12-30 拆分更新）：host diagnostics（`tests/Test-HostDiagnostics.ps1`）不在 `fixture`，由 `diagnostics` profile 拆成两个 Wave 1 CI 分片并行执行——`host-safety diagnostics` 跑 `-Slice Core`（8 个核心套件 + 部署夹具检查），`host-safety diagnostics (remote)` 跑 `-Slice Extended`（其余 6 个隔离套件）+ `Test-SafeTreeDeleteCapability` / `Test-LoopbackProxy` / `Test-GitHubReleaseAsset` 与 Python 诊断套件（两片合计 14 个受管套件，由 AST 自检确保零漂移，单跑不带 `-Slice` 默认全量 `All`）；本地回归 host-safety 时另跑 `--profile diagnostics`。
 - 2026-10-20（#93）：部署工具测试 seam 增加 `-GateWaitSecondsForTest` 与 `-InstalledShimGateWaitSecondsForTest`（等锁上限覆盖；生产默认 5/2 分钟与超时输出不变，缺其余测试 seam 时带它们直接拒绝），且测试 seam 生效时 legacy drain 只计命令行含本次 state root 的进程（生产仍全机枚举）。`Test-CodexSafeTreeDeleteDeployment.ps1` 的 S10 用秒级超时覆盖同一超时/holder 合同（不再真等 5 分钟与 2 分钟），S11 覆盖 drain 范围（外部带入口标记的进程不阻塞 fixture 部署、带 state root 标记的仍阻塞）。合同见 capability spec「部署门与维护窗口」。
 - 2026-10-21：「安静窗口」的四个可检查条件定义在 capability spec「部署门与维护窗口」的「安静窗口」小节。需要安静窗口时（如 host-live 档位、真实历史档位），从主工作树运行只读检查 `scripts/Get-CodexSafeTreeDeleteQuietWindow.ps1`，退出码 0 才算安静。
 - 2026-10-27：profile 实测时长（本机，供设置运行超时参考）：`fixture` 全档约 100 分钟（含 Phase3/PurgeBatch 万文件规模段），`host-live` 约 3–6 分钟。runner 支持 `--only <labelRegex>` 与 `--skip <labelRegex>` 按套件标签过滤（`--list` 同样生效，空选择与非法正则报错），超时中断后先用 `--list --skip <已完成套件>` 对齐剩余集再补跑，不要从头整档重跑。等待安静窗口的升级约定见 capability spec 同节。
@@ -82,8 +80,6 @@ node .\scripts\Run-PowerShellTests.cjs --module host-safety --list
 | `scripts/lib/CodexSafeTreeDeleteStatusScan.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeleteStatusScan.cs` |
 | `scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+|readonly\s+)?(class|struct|enum|\S+\s+\w+\s*\()' scripts/lib/CodexSafeTreeDeletePlanSnapshot.cs` |
 | `scripts/lib/CodexHookHandleBoundIO.cs` | `rg -n '^\s*(public|internal|private)\s+(static\s+|sealed\s+)?(class|struct|\S+\s+\w+\s*\()' scripts/lib/CodexHookHandleBoundIO.cs` |
-| `managed/host-diagnostics/antigravity-addons/reconcile-addons.mjs` | `rg -n '^(async )?function ' managed/host-diagnostics/antigravity-addons/reconcile-addons.mjs -M 300 --max-columns-preview` |
-| `managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs` | `rg -n '^(async )?function ' managed/host-diagnostics/antigravity-addons/test-reconcile-addons.mjs -M 300 --max-columns-preview` |
 
 ## 依赖方向
 

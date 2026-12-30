@@ -426,7 +426,7 @@ jobs:
             $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
             foreach ($arg in @(
               '.\scripts\Run-ManifestTests.cjs', '--module', 'host-safety', '--profile', 'diagnostics', '--kind', 'python', '--jobs', '2',
-              '--skip', '^managed/host-diagnostics/(native-gui\.test\.py|test_asar_extract\.py|test_runtime_migration_audit\.py)$'
+              '--skip', '^managed/host-diagnostics/test_runtime_migration_audit\.py$'
             )) { $psi.ArgumentList.Add($arg) }
             $diagPyProc = [Diagnostics.Process]::Start($psi)
             $diagPyOut = $diagPyProc.StandardOutput.ReadToEndAsync()

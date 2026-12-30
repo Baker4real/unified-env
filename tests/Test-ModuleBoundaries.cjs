@@ -389,7 +389,7 @@ assert.match(
 for (const [message, files] of [
   ['fix(shared): x', publisherFiles],
   ['feat(shared)!: x', publisherFiles],
-  ['docs(zi-xi-shi): x', ['docs/environments/zi-xi-shi.md']],
+  ['docs(daily-update): x', ['docs/automation/daily-update-prompt.md']],
   ['feat(claude-hooks): x', ['managed/claude-hooks/claude-public-push-guard.mjs']],
   ['fix: x', publisherFiles],
   ["Merge branch 'topic'", publisherFiles],
@@ -405,10 +405,10 @@ const runValidatorCli = (...args) => spawnSync(process.execPath, [VALIDATOR_PATH
   encoding: 'utf8',
   windowsHide: true,
 });
-let owners = runValidatorCli('--owners', 'scripts/Publish-GitHubIssueComment.ps1', path.join(PROJECT_ROOT, 'docs', 'environments', 'zi-xi-shi.md'));
+let owners = runValidatorCli('--owners', 'scripts/Publish-GitHubIssueComment.ps1', path.join(PROJECT_ROOT, 'docs', 'automation', 'daily-update-prompt.md'));
 assert.equal(owners.status, 0, owners.stderr);
 assert.match(owners.stdout, /^scripts\/Publish-GitHubIssueComment\.ps1: shared \(test profiles: fixture\)$/m);
-assert.match(owners.stdout, /^docs\/environments\/zi-xi-shi\.md: workstation-operations \(test profiles: fixture\)$/m);
+assert.match(owners.stdout, /^docs\/automation\/daily-update-prompt\.md: workstation-operations \(test profiles: fixture\)$/m);
 owners = runValidatorCli('--owners', 'no/such/file.txt', '--json');
 assert.equal(owners.status, 1);
 assert.deepEqual(JSON.parse(owners.stdout), [{ argument: 'no/such/file.txt', path: 'no/such/file.txt', owners: [] }]);

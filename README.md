@@ -21,7 +21,7 @@ intent: 说明统一环境项目的能力、入口和当前治理边界
 - 环境迁移、项目本地环境重建、备份保留和依赖更新均先生成 dry-run；真实迁移、更新或删除仍需对具体项显式授权。
 - 备份保留 apply 受 schema、覆盖完整性、候选一致性和 manifest 安全门约束，不从过期报告推断可执行动作。
 - Codex 主机钩子治理由 `scripts/Invoke-CodexHostHookReconciliation.ps1` 作为唯一当前生产入口统一维护；当前受管 lifecycle hooks 为 `codex-state-preflight`、`github-cli`、Serena activation、cleanup 与 reminder。`github-cli` 的 SessionStart wrapper 仍是现有 pwsh `.cmd`，不走 hidden-console launcher。其他宿主的用户级钩子由各自的注册机制管理，源码与注册边界见 [Codex 宿主模块](modules/codex-host/CONTEXT.md#范围)。该协调器提供只读 `Check`、显式 `Repair` 与受 evidence 约束的 `Restore`；后者只能使用同一 Codex home 固定 evidence root 的直接子目录。生产 wrapper 通过受管 hidden-console launcher 启动最终 PowerShell/Python 进程，显式禁止外部控制台窗口，同时保留协议流与退出码。旧 ProductionFull 与 registration-repair façade 已稳定拒绝，历史 fixture/core 仅保留测试价值；协调器不写入 `approval_policy`、`sandbox_mode`、`features.hooks` 或 `unified_exec`，省略 `features.hooks` 时遵循官方默认启用，合法的 inline `[hooks]` 保留，退役 hook 不会由 Restore 重建。manifest 的 `trustedProjects` 仅补齐精确项目根，`retiredProjectTrusts` 是精确根 denylist：evidence 与 Restore 均不得保留或回流退役 trust，其余用户 trust 保留。
-- Codex CLI、Node、Python、PowerShell、CMake、Rust、CodeGraph 与 Serena 的设备级入口、版本和运行边界由 `docs/environments/jia-li.md` 及主机 runbook 维护；操作前从当前机器复核，不把概览中的历史测试结果当成当前健康证明。
+- Codex CLI、Node、Python、PowerShell、CMake、Rust、CodeGraph 与 Serena 的设备级入口、版本和运行边界已于 2026-12-30 拆出至私有仓 `D:\agents\projects\workstation-ops\docs\environments\jia-li.md` 及主机 runbook；操作前从当前机器复核，不把概览中的历史测试结果当成当前健康证明。
 - `.NET` 默认入口的收敛状态与待授权修复边界、WSL 和 Windows Terminal 的设备事实同样见上述设备文档；skill ledger 的 coverage 与 duplicate 数量从当前校验读取。
 - 已固化上游稳定 skill 约束并同步 Matt stable catalog：稳定目录与上游对齐，严格资源闭包和 ledger 一致性检查通过；活动数量、哈希和上游版本属于易变状态，操作前必须实时复核。`skills/in-progress/**` 不安装；用户明确退役的 skill 不保留本机备份。
 - Skill Catalog 的仓库源实现已落地：默认只读扫描 active、system 和 plugin-cache，来源以本机 ledger / `SOURCE.md` 为准；它不安装或更新 skill、不访问网络、不读取凭据、不注册 hook。实现位于 `modules/skill-supply-chain/implementation/generate_skill_catalog.py`，根入口 `scripts/generate_skill_catalog.py` 负责稳定路径适配；部署后的本机派生输出位于 `D:\Codex\.codex\skill-catalog\`；一次性运行证据按 run id 写入 `D:\agents\run-evidence\`。
@@ -33,7 +33,10 @@ intent: 说明统一环境项目的能力、入口和当前治理边界
 
 - 项目上下文：`CONTEXT.md`
 - 模块导航与归属真源：`modules/README.md`、`modules/manifest.json`
-- 设备差异与跨设备验证：`docs/environments/jia-li.md`、`docs/environments/ban-gong-shi.md`、`docs/environments/zi-xi-shi.md`
+- 设备差异与跨设备运维（已拆出为独立私有仓）：`D:\agents\projects\workstation-ops\docs\environments\{jia-li,ban-gong-shi,zi-xi-shi}.md`
+- Antigravity 桌面扩展与启动器（已拆出为独立仓）：`D:\agents\projects\antigravity-addons\`
+- Windows GUI 适配与 ASAR 工具（已拆出为独立仓）：`D:\agents\projects\windows-agent-tools\`
+- 退役一次性主机诊断脚本（已归档）：`D:\agents\projects\misc\outputs\retired-host-diagnostics\`
 - 迁移政策：`docs/env-governance/d-drive-layout-and-migration-policy.md`
 - Codex 远端插件 catalog guard：`docs/env-governance/remote-plugin-catalog-guard.md`
 - Skill Catalog 仓库源：`modules/skill-supply-chain/implementation/generate_skill_catalog.py`、`scripts/generate_skill_catalog.py`、`docs/plans/2026-07-13-local-skill-catalog-implementation.md`

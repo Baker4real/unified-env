@@ -20,27 +20,19 @@ $files = @(
     'Read-BoundedProjection.ps1','Test-BoundedProjection.ps1',
     'Read-SessionDocument.ps1','Test-SessionDocument.ps1',
     'Get-GitHubPublicationTarget.ps1','Test-GitHubPublicationTarget.ps1',
-    'screenshot-geometry.mjs','screenshot-geometry.test.mjs','Test-ScreenshotGeometry.ps1',
     'Invoke-CheckedPowerShell.ps1','Test-CheckedPowerShell.ps1',
-    'BrowserPrivacyProbe.py','Test-BrowserPrivacyProbe.py',
-    'Get-NvidiaDownloadStatus.ps1','Test-NvidiaDownloadStatus.ps1',
-    'Get-VcpkgHealth.ps1','Test-VcpkgHealth.ps1',
     'Get-TaskbarSnapshot.ps1','Restart-ExplorerShell.ps1',
     'lib/ExplorerShellRecovery.ps1','Test-ExplorerShellRecovery.ps1',
-    'lib/AntigravityProcessIdentity.ps1','Open-DesktopShortcut.ps1','lib/ProcessProxyReader.ps1',
     'Invoke-ManagedRecycle.ps1','Test-ManagedRecycle.ps1',
     'Get-ConsoleLaunchAudit.ps1','Test-ConsoleLaunchAudit.ps1','Watch-ConsoleWindows.ps1',
     'Get-WslState.ps1','Test-WslState.ps1','Watch-WslLaunch.ps1','Test-WslLaunch.ps1',
     'Get-LocalPerfSnapshot.ps1','Test-LocalPerfSnapshot.ps1',
     'Get-PowerAndCrashSnapshot.ps1','Test-PowerAndCrashSnapshot.ps1',
     'Protect-SensitiveLog.ps1','Test-ProtectSensitiveLog.ps1',
-    'Request-KryptexBenchmarkReset.py','Test-RequestKryptexBenchmarkReset.py',
-    'Invoke-RemoteStep.ps1','Invoke-RemotePython.ps1','Invoke-UuTerminalCommand.ps1',
     'codex_diagnostics.py','Test-CodexDiagnostics.py',
-    'Invoke-RemoteMagpiePortable.ps1','MagpiePortablePayload.ps1','Test-RemoteMagpiePortable.ps1',
-    'Get-TailscaleMeshDiagnostic.ps1','Get-WeChatDevToolsUpdateDiagnostic.ps1','Test-LoopbackProxy.ps1',
-    'RemoteOperations.psm1','Get-SafeTreeDeleteCapability.ps1','Test-StudyLink.ps1',
-    'Get-GitHubReleaseAsset.ps1','Read-StudyUuMarker.ps1',
+    'Test-LoopbackProxy.ps1',
+    'Get-SafeTreeDeleteCapability.ps1',
+    'Get-GitHubReleaseAsset.ps1',
     'Get-DisplayTopologySnapshot.ps1','Test-DisplayTopologySnapshot.ps1',
     'Test-HostDiagnostics.ps1'
 )
@@ -90,12 +82,8 @@ $suiteDefinitions = @(
     @{name='projection';file='Test-BoundedProjection.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'projection'))},
     @{name='session-document';file='Test-SessionDocument.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'session-document'))},
     @{name='github-target';file='Test-GitHubPublicationTarget.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'github-target'))},
-    @{name='screenshot-geometry';file='Test-ScreenshotGeometry.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'screenshot-geometry'))},
     @{name='powershell';file='Test-CheckedPowerShell.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'powershell'))},
-    @{name='nvidia';file='Test-NvidiaDownloadStatus.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'nvidia'))},
-    @{name='vcpkg';file='Test-VcpkgHealth.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'vcpkg'))},
     @{name='explorer';file='Test-ExplorerShellRecovery.ps1';args=@('-EvidenceDirectory',(Join-Path $runRoot 'explorer'))},
-    @{name='browser';file='Test-BrowserPrivacyProbe.py';args=@()},
     @{name='recycle';file='Test-ManagedRecycle.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'recycle'))},
     @{name='console';file='Test-ConsoleLaunchAudit.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'console'))},
     @{name='wsl-state';file='Test-WslState.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'wsl-state'))},
@@ -104,7 +92,6 @@ $suiteDefinitions = @(
     @{name='power-crash';file='Test-PowerAndCrashSnapshot.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'power-crash'))},
     @{name='display-topology';file='Test-DisplayTopologySnapshot.ps1';args=@('-EvidenceRoot',(Join-Path $runRoot 'display-topology'))},
     @{name='sensitive-log';file='Test-ProtectSensitiveLog.ps1';args=@()},
-    @{name='benchmark-reset';file='Test-RequestKryptexBenchmarkReset.py';args=@()},
     @{name='codex-diagnostics';file='Test-CodexDiagnostics.py';args=@()}
 )
 if ($SkipLiveSnapshot) {
@@ -221,12 +208,12 @@ function Complete-DiagnosticSuiteResult {
                 $contractPassed = $parsed.status -eq 'passed' -and $parsed.failures -eq 0 -and
                     $passedChecks -gt 0 -and $passedChecks -eq $parsed.cases
             }
-            { $_ -in 'sensitive-log', 'benchmark-reset', 'session-document', 'github-target', 'screenshot-geometry', 'wsl-state', 'wsl-launch', 'local-perf', 'power-crash', 'display-topology' } {
+            { $_ -in 'sensitive-log', 'session-document', 'github-target', 'wsl-state', 'wsl-launch', 'local-perf', 'power-crash', 'display-topology' } {
                 $passedChecks = @($parsed.results | Where-Object passed -EQ $true).Count
                 $contractPassed = $parsed.status -eq 'passed' -and $passedChecks -gt 0 -and
                     $passedChecks -eq @($parsed.results).Count -and $passedChecks -eq $parsed.cases
             }
-            { $_ -in 'nvidia', 'console', 'vcpkg' } {
+            'console' {
                 $passedChecks = @($parsed.cases | Where-Object passed -EQ $true).Count
                 $contractPassed = $parsed.passed -eq $true -and $passedChecks -gt 0 -and $passedChecks -eq @($parsed.cases).Count
             }
@@ -234,11 +221,6 @@ function Complete-DiagnosticSuiteResult {
                 $passedChecks = if ($parsed.status -eq 'passed') { $parsed.cases } else { 0 }
                 $contractPassed = $parsed.status -eq 'passed' -and $parsed.cases -gt 0 -and
                     $parsed.failures -eq 0 -and $parsed.errors -eq 0 -and $parsed.live_model_touched -eq $false
-            }
-            'browser' {
-                $passedChecks = if ($parsed.status -eq 'passed') { $parsed.cases } else { 0 }
-                $contractPassed = $parsed.status -eq 'passed' -and $parsed.cases -gt 0 -and
-                    $parsed.failures -eq 0 -and $parsed.errors -eq 0 -and $parsed.browserTouched -eq $false
             }
             'recycle' {
                 $passedChecks = @($parsed.results | Where-Object status -EQ 'passed').Count
@@ -319,7 +301,7 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
     # In live-desktop mode keep host-touching suites serial; under -SkipLiveSnapshot every suite is isolated.
     $serialNames = if ($SkipLiveSnapshot) { @() } else { @('explorer', 'recycle', 'console') }
     # Only pure read-only/strongly-isolated lightweight PowerShell suites without env/COM/Console stream/mutex mutation use RunspacePool.
-    $pooledNames = @('projection', 'session-document', 'screenshot-geometry', 'sensitive-log')
+    $pooledNames = @('projection', 'session-document', 'sensitive-log')
     $priorityOrder = @(
         'powershell',
         'recycle',
@@ -328,14 +310,10 @@ if (@($syntax | Where-Object status -NE 'passed').Count -eq 0) {
         'wsl-launch',
         'wsl-state',
         'console',
-        'browser',
         'display-topology',
         'power-crash',
-        'vcpkg',
         'github-target',
-        'nvidia',
-        'codex-diagnostics',
-        'benchmark-reset'
+        'codex-diagnostics'
     )
     $parallelIndices = [Collections.Generic.Queue[int]]::new()
     $pooledIndices = [Collections.Generic.Queue[int]]::new()

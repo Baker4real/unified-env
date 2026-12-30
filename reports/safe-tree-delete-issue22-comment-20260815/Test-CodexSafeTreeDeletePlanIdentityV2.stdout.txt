@@ -1,5 +1,0 @@
-
-  ok suite                             slices
-  -- -----                             ------
-True CodexSafeTreeDeletePlanIdentityV2      3
-

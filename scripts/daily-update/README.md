@@ -399,7 +399,7 @@ python -B scripts/daily-update/shared-skill-delivery.py deliver --run-directory 
 
 ### Magpie 限定宿主的写入入口
 
-[Magpie 写入补丁](magpie-v0.1.4652-library-scope.patch) 基于官方 [v0.1.4652](https://github.com/yetone/magpie/tree/b704e4f9d835e410af35737b137cb6891c4f8391)。在独立 D 盘源码树中执行 `git -c core.autocrlf=false apply --check --whitespace=error <补丁绝对路径>`，再去掉 `--check` 应用补丁。验证和构建都在该树运行，Go 缓存和测试临时路径放在 D 盘。
+历史 Magpie 写入补丁（已退回归档至 `D:/agents/projects/misc/outputs/retired-host-diagnostics/magpie-patch/magpie-v0.1.4652-library-scope.patch`）基于官方 [v0.1.4652](https://github.com/yetone/magpie/tree/b704e4f9d835e410af35737b137cb6891c4f8391)。在独立 D 盘源码树中执行 `git -c core.autocrlf=false apply --check --whitespace=error <补丁绝对路径>`，再去掉 `--check` 应用补丁。验证和构建都在该树运行，Go 缓存和测试临时路径放在 D 盘。
 
 ~~~powershell
 go test -mod=readonly -tags nogui -count=1 -run 'TestLibraryScoped|TestEveryRouteIsNamedForTheCLI|TestEveryRouteHasACommandOrIsNamed' ./internal/gui ./internal/cli

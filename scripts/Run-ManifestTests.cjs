@@ -29,7 +29,6 @@ const HEAVY_TEST_PRIORITY = Object.freeze([
   'tests/Test-DailyUpdateRuntime.py',
   'tests/Test-DailyUpdateFinalize.py',
   'tests/Test-GitWorktreeInventory.py',
-  'managed/host-diagnostics/antigravity-addons/antigravity-addons.test.mjs',
   'tests/Test-RetroTranscriptAudit.py',
   'tests/Test-DailyUpdateEvidence.py',
   'tests/Test-CiFixtureShards.py',

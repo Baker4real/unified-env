@@ -1,4 +1,0 @@
-
-  ok suite                     slices
-  -- -----                     ------
-True CodexSafeTreeDeleteStatus     42

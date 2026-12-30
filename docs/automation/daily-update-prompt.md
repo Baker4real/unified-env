@@ -19,7 +19,7 @@
 - 开工用 `preflight-summary.py worktree` 检查 `D:\agents\skills-manager\skills`。传实际带时区开始时间，命令自动创建摘要和原始清单，禁止把 stdout 重定向到这两个文件。`dirty_age_gate_failed: true` 时，将对应单位和检查点标记失败，并在 RESULT.md 记录变更计数、最近提交时间与 24 小时比较。每轮用 `Get-MagpieSkillLibraryState.ps1` 记录 Magpie 进程与 Library 登记、链接核对结果（`library.status`、`missing_in_library`、`broken_library_links`），缺失或漂移时原样留证。Skills Manager 已退役，不再探测其进程或锁文件。
 
 办公室自动更新（每轮由家里发起）：
-- 本机唯一执行检查通过后，在当次 `scope-manifest.json` 的 `required_units` 中登记 `office-inventory`。按 `docs/environments/ban-gong-shi.md` 和 `D:\Codex\.codex\docs\agent-guidance\ssh-mesh.md`，先经 `D:\Codex\.codex\scripts\Invoke-RemoteStep.ps1 -Target office -ScriptPath <只读探针> -IncludeOutput` 核实主机名、目标和无同类更新在途。无法确认时停止办公室写入。不开第二个调度，不自动转用 UU。
+- 本机唯一执行检查通过后，在当次 `scope-manifest.json` 的 `required_units` 中登记 `office-inventory`。按 `D:\agents\projects\workstation-ops\docs\environments\ban-gong-shi.md` 和 `D:\Codex\.codex\docs\agent-guidance\ssh-mesh.md`，先经 `D:\Codex\.codex\scripts\Invoke-RemoteStep.ps1 -Target office -ScriptPath <只读探针> -IncludeOutput` 核实主机名、目标和无同类更新在途。无法确认时停止办公室写入。不开第二个调度，不自动转用 UU。
 - 按下列必查类别和显式维护项盘点办公室实装情况。从办公室设备页「远端操作边界」定位自定义根、外部官方 `.system`、账本和 catalog，逐一核实；需要目标配置的操作必须先通过该机配置预检。另查 Magpie、DSH 及其他实装宿主、插件随附 Skill 和配套组件。可复用同源同渠道的上游查询，版本、路径、代理、受管入口、补丁与分发范围以办公室现场为准，不照搬家里的安装布局或清单。
 - 对符合下文稳定版和授权条件的更新，在办公室记录旧版本、备份及可执行的回滚步骤，再用该机官方或受管入口自动安装。Skill 按第 4 条执行，保留该机的本地改动和宿主选择；官方 `.system` 随所属宿主维护。需要额外审批、GUI、缺少安全回滚路径或会中断 SSH、Tailscale、v2rayN 等远程连接的操作只报告并列明原因。
 - 安装、修复和回滚等远端写入统一经 `Invoke-RemoteStep.ps1 -Target office -ScriptPath <当次脚本> -WriteOperation -IncludeOutput`，脚本第一条有效语句必须是 `if ($env:CODEX_REMOTE_EXECUTION_TARGET -ne 'office') { throw 'Remote execution context required: office' }`，写前再次比对登记的主机名。逐步核对目标、退出码和完整业务结果。安装后从办公室新进程回读版本并按第 7 条验证调用方；失败按第 6 条逐项回滚并复验。断线或超时后先核实在途状态、实际版本与事务收据，结果不明时禁止重复安装或记成功。
@@ -64,7 +64,7 @@ DSH 插件独立更新（每轮必查，家里和办公室分别执行）：
 - 证据绑定与汇报：将 `home-storage-cleanup.json` 与 `office-storage-cleanup.json` 分别绑定到对应单位的 `evidence` 和 `checks`（`equals` 至少核对 `{"ok": true, "mode": "apply"}`）。在 `RESULT.md` 增设「硬盘垃圾清理」专节，分设备汇报全部固定盘清理前后可用空间、净释放体积、CLI 清理与受管回收项数、各盘回收站归零状态、因锁定跳过项及只读健康告警（含家里 `F:` 盘 QQLive 漂移告警与 `RebootPending` 提示）。
 
 办公室 v2rayN 分流规则与家里 Clash Verge 自动对齐（每轮必查，家里发起）：
-- 开始时在 `required_units` 登记 `office-v2rayn-rules-sync`。在办公室身份核验通过后，在项目根运行 `python -B -X utf8 scripts/daily-update/sync-office-v2rayn-rules.py --mode apply --output <当次目录>/office-v2rayn-rules-sync.json`。
+- 开始时在 `required_units` 登记 `office-v2rayn-rules-sync`。在办公室身份核验通过后，运行 `python -B -X utf8 D:\agents\projects\workstation-ops\office\sync-office-v2rayn-rules.py --mode apply --output <当次目录>/office-v2rayn-rules-sync.json`。
 - 该脚本实时解析家里 Clash Verge 共享规则真源（`rdetOOIsDyU6.yaml` 与 `seHJF9HVSxju.js` 的 `OPENAI_DOMAINS`/`CLAUDE_DOMAINS`），过滤办公室 `sing-box` 缺失的本地 `.srs` 项与系统代理不适用的纯进程规则，生成确定性 `[HomeSync]` 管理规则块（置顶 Tailscale CGNAT 直连 IP、其次 AI/代理例外、再次国内与 UU 远程直连，保留办公室原有 `阻断udp443` 与 `geosite:cn`/`geoip:cn` 基础规则），并与办公室现役 `RoutingItem` 做哈希比对：已一致则零重启直接返回 `already-in-sync`；发现漂移则经办公室 `V2rayNOps.ps1` 走加锁、暂停 FailSafe、备份 `guiNDB.db`、更新、重启、健康核验（`10808`/`10813`、`uuyc.163.com`、`api.openai.com` 非 403）与失败自动回滚事务。
 - 证据绑定与汇报：将 `office-v2rayn-rules-sync.json` 绑定到 `office-v2rayn-rules-sync` 单位的 `evidence` 和 `checks`（`equals` 至少核对 `{"ok": true, "mode": "apply"}`）。在 `RESULT.md` 的办公室段简明汇报分流是否已一致或已同步、管理规则哈希及回滚脚本路径。办公室离线时将该单位记为 `failed` 并继续完成家里独立项。
 

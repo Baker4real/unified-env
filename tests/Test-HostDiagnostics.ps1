@@ -107,15 +107,13 @@ Assert-True (Test-Path -LiteralPath $deployEntry -PathType Leaf) 'The host diagn
 $sourceRoot = Split-Path -Parent $entry
 
 # Keep Core + Extended an exact, disjoint partition of every suite in managed/host-diagnostics/Test-HostDiagnostics.ps1.
-# Core fills the 3 idle cores alongside CheckedPowerShell (~40s); Extended holds the 8 remaining suites alongside the 14 remote tests.
 $coreSuiteNames = @(
     'powershell', 'local-perf', 'console', 'wsl-launch', 'wsl-state',
-    'display-topology', 'power-crash', 'projection', 'session-document',
-    'screenshot-geometry', 'sensitive-log'
+    'display-topology', 'power-crash', 'projection'
 )
 $extendedSuiteNames = @(
-    'recycle', 'explorer', 'browser', 'vcpkg', 'github-target',
-    'nvidia', 'codex-diagnostics', 'benchmark-reset'
+    'recycle', 'explorer', 'session-document', 'github-target',
+    'sensitive-log', 'codex-diagnostics'
 )
 $managedTokens = $null; $managedParseErrors = $null
 $managedAst = [Management.Automation.Language.Parser]::ParseFile($entry, [ref]$managedTokens, [ref]$managedParseErrors)
@@ -191,18 +189,12 @@ $check = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;
 $checkReport = $check.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($check.exitCode -eq 1 -and $checkReport.mode -eq 'Check' -and $checkReport.status -eq 'drift') 'Default Check must expose drift without applying it.'
 $bundleCount = $checkReport.files.Count
-Assert-True ($bundleCount -ge 44 -and $checkReport.changedFiles -eq $bundleCount) 'Check must compare every allowlisted file.'
-foreach ($required in @('Invoke-RemotePython.ps1','codex_diagnostics.py','Test-CodexDiagnostics.py','Test-HostDiagnostics.ps1')) {
+Assert-True ($bundleCount -ge 30 -and $checkReport.changedFiles -eq $bundleCount) 'Check must compare every allowlisted file.'
+foreach ($required in @('Read-BoundedProjection.ps1','codex_diagnostics.py','Test-CodexDiagnostics.py','Test-HostDiagnostics.ps1')) {
     Assert-True (@($checkReport.files | Where-Object relative -eq $required).Count -eq 1) "Missing or duplicate diagnostic closure member: $required"
 }
 Assert-True (-not (Test-Path -LiteralPath $deployEvidence)) 'Check must not create an evidence directory.'
 Assert-True ((Get-Sha256Hex $previousFile) -eq $previousHash -and (Get-ChildItem -LiteralPath $targetRoot -Recurse -File).Count -eq 2) 'Check must leave the target tree unchanged.'
-
-$missingLibrary = Invoke-DeployInProcess @{Mode='Apply';SourceRoot=$sourceRoot;TargetRoot=$targetRoot;EvidenceRoot=$deployEvidence;Only=@('Open-DesktopShortcut.ps1')}
-$missingLibraryReport = $missingLibrary.stdout | ConvertFrom-Json -ErrorAction Stop
-Assert-True ($missingLibrary.exitCode -eq 1 -and $missingLibraryReport.status -eq 'failed' -and $missingLibraryReport.writtenFiles -eq 0 -and
-    $missingLibraryReport.error.Contains('requires a matching lib/AntigravityProcessIdentity.ps1') -and
-    -not (Test-Path -LiteralPath $deployEvidence)) 'A partial shortcut deployment without its library must refuse before writing.'
 
 $apply = Invoke-PublicScript $deployEntry @('-Mode','Apply','-SourceRoot',$sourceRoot,'-TargetRoot',$targetRoot,'-EvidenceRoot',$deployEvidence)
 $applyReport = $apply.stdout | ConvertFrom-Json -ErrorAction Stop
@@ -224,9 +216,6 @@ Assert-True ($LASTEXITCODE -eq 0 -and $inProcSummary.status -eq 'in-sync') 'In-p
 $only = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('Read-BoundedProjection.ps1,Test-BoundedProjection.ps1')}
 $onlyReport = $only.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($only.exitCode -eq 0 -and $onlyReport.status -eq 'in-sync' -and $onlyReport.files.Count -eq 2) 'Only must restrict the deployment readback to the selected files.'
-$shortcutOnly = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('Open-DesktopShortcut.ps1,lib/AntigravityProcessIdentity.ps1')}
-$shortcutReport = $shortcutOnly.stdout | ConvertFrom-Json -ErrorAction Stop
-Assert-True ($shortcutOnly.exitCode -eq 0 -and $shortcutReport.status -eq 'in-sync' -and ($shortcutReport.files.relative -join ',') -eq 'lib/AntigravityProcessIdentity.ps1,Open-DesktopShortcut.ps1') 'The shortcut pair must deploy the identity library first.'
 $unknownOnly = Invoke-DeployInProcess @{SourceRoot=$sourceRoot;TargetRoot=$targetRoot;Only=@('not-allowlisted.ps1')}
 $unknownOnlyReport = $unknownOnly.stdout | ConvertFrom-Json -ErrorAction Stop
 Assert-True ($unknownOnly.exitCode -eq 1 -and $unknownOnlyReport.status -eq 'failed' -and $unknownOnlyReport.error.Contains('Only')) 'Only must reject a name outside the allowlist.'
@@ -281,7 +270,7 @@ Assert-True ($report.status -eq $expectedReportStatus) ("Managed host diagnostic
 if ($runDeploymentAndCore) {
     Assert-True ($report.syntaxChecks -eq $bundleCount) 'The complete deployed bundle must pass syntax checks.'
 } else {
-    Assert-True ($report.syntaxChecks -ge 44) 'The complete deployed bundle must pass syntax checks.'
+    Assert-True ($report.syntaxChecks -ge 30) 'The complete deployed bundle must pass syntax checks.'
 }
 Assert-True (@($report.suites | Where-Object { $_.status -notin @('passed','passed-with-skips') }).Count -eq 0) 'A diagnostic suite failed.'
 if ($Slice -ceq 'All') {

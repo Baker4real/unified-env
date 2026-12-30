@@ -1,2 +1,0 @@
-unit-recovery-classification: passed
-integration-failfast-recovery: passed

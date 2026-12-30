@@ -25,27 +25,19 @@ $allowlist = @(
     'Read-BoundedProjection.ps1','Test-BoundedProjection.ps1',
     'Read-SessionDocument.ps1','Test-SessionDocument.ps1',
     'Get-GitHubPublicationTarget.ps1','Test-GitHubPublicationTarget.ps1',
-    'screenshot-geometry.mjs','screenshot-geometry.test.mjs','Test-ScreenshotGeometry.ps1',
     'Invoke-CheckedPowerShell.ps1','Test-CheckedPowerShell.ps1',
-    'BrowserPrivacyProbe.py','Test-BrowserPrivacyProbe.py',
-    'Get-NvidiaDownloadStatus.ps1','Test-NvidiaDownloadStatus.ps1',
-    'Get-VcpkgHealth.ps1','Test-VcpkgHealth.ps1',
     'Get-TaskbarSnapshot.ps1','Restart-ExplorerShell.ps1',
     'lib/ExplorerShellRecovery.ps1','Test-ExplorerShellRecovery.ps1',
-    'lib/AntigravityProcessIdentity.ps1','Open-DesktopShortcut.ps1','lib/ProcessProxyReader.ps1',
     'Invoke-ManagedRecycle.ps1','Test-ManagedRecycle.ps1',
     'Get-ConsoleLaunchAudit.ps1','Test-ConsoleLaunchAudit.ps1','Watch-ConsoleWindows.ps1',
     'Get-WslState.ps1','Test-WslState.ps1','Watch-WslLaunch.ps1','Test-WslLaunch.ps1',
     'Get-LocalPerfSnapshot.ps1','Test-LocalPerfSnapshot.ps1',
     'Get-PowerAndCrashSnapshot.ps1','Test-PowerAndCrashSnapshot.ps1',
     'Protect-SensitiveLog.ps1','Test-ProtectSensitiveLog.ps1',
-    'Request-KryptexBenchmarkReset.py','Test-RequestKryptexBenchmarkReset.py',
-    'Invoke-RemoteStep.ps1','Invoke-RemotePython.ps1','Invoke-UuTerminalCommand.ps1',
     'codex_diagnostics.py','Test-CodexDiagnostics.py',
-    'Invoke-RemoteMagpiePortable.ps1','MagpiePortablePayload.ps1','Test-RemoteMagpiePortable.ps1',
-    'Get-TailscaleMeshDiagnostic.ps1','Get-WeChatDevToolsUpdateDiagnostic.ps1','Test-LoopbackProxy.ps1',
-    'RemoteOperations.psm1','Get-SafeTreeDeleteCapability.ps1','Test-StudyLink.ps1',
-    'Get-GitHubReleaseAsset.ps1','Read-StudyUuMarker.ps1',
+    'Test-LoopbackProxy.ps1',
+    'Get-SafeTreeDeleteCapability.ps1',
+    'Get-GitHubReleaseAsset.ps1',
     'Get-DisplayTopologySnapshot.ps1','Test-DisplayTopologySnapshot.ps1',
     'Test-HostDiagnostics.ps1'
 )
@@ -129,17 +121,6 @@ try {
     }
     $report.sourceRoot = $sourceFull
     $report.targetRoot = $targetFull
-    $identityLibrary = 'lib/AntigravityProcessIdentity.ps1'
-    if ('Open-DesktopShortcut.ps1' -in $selectedAllowlist -and $identityLibrary -notin $selectedAllowlist) {
-        $sourceLibrary = Join-Path $sourceFull $identityLibrary
-        $targetLibrary = Join-Path $targetFull $identityLibrary
-        Assert-NoReparseAncestor $sourceLibrary
-        Assert-NoReparseAncestor $targetLibrary
-        if (!(Test-Path -LiteralPath $sourceLibrary -PathType Leaf) -or !(Test-Path -LiteralPath $targetLibrary -PathType Leaf) -or
-            (Get-DiagnosticHash $sourceLibrary) -ne (Get-DiagnosticHash $targetLibrary)) {
-            throw 'Open-DesktopShortcut.ps1 requires a matching lib/AntigravityProcessIdentity.ps1. Select both files.'
-        }
-    }
     $report.files = @(foreach ($relative in $selectedAllowlist) {
         $source = Join-Path $sourceFull $relative
         $target = Join-Path $targetFull $relative
