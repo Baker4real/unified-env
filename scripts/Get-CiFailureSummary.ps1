@@ -7,8 +7,9 @@
 docs/agents/issue-tracker.md「gh 报 EOF 时」退避重试。输出纯文本，第一行是 run 的名称、标题、状态和链接，
 之后每个失败 job 一段，以 == <job> (<结论>) failed step: <步骤> 开头：
 - 失败标记是 Run-PowerShellTests.cjs 打印的「<测试> failed with exit code N」，没有这一行时用第一条 ##[error] 行。
-- 从标记往前找最近的 Running <测试> 行，只保留它和标记之间的报错行：含 exception、error、fail、assert、
-  traceback 的行，以及 PowerShell 报错块里以 | 对齐的行，最多 30 行。没有失败标记时给出最后 20 行。
+- 按失败测试的完整名称匹配 Running 和对应报错。只有 ##[error] 时从最近的 Running 开始。
+  最多保留 3 条标记，共用 30 行报错额度（exception、error、fail、assert、traceback 和 PowerShell 的 | 行）。
+  没有失败标记时给出最后 20 行。
 - 去掉 ANSI 颜色（ESC 或字面的 ^[ 开头）和时间戳，每行最多 300 个字符。
 没有失败的 job 时只输出 no failed jobs，不读日志。gh 重试用完仍失败时不输出摘要，错误写到 stderr，退出 1。
 需要完整日志时另跑 gh run view <RunId> --log-failed。
@@ -48,18 +49,49 @@ function Split-LogLine([string]$Line) {
     return [pscustomobject]@{ job = $parts[0].TrimStart([char]0xFEFF); text = $text }
 }
 
+function Test-LeadingException([string]$Line, [string]$Next) {
+    if (-not $Next.StartsWith('Running ') -or $Line -notmatch '^Exception: .*[/\\]([^/\\]+\.ps1):\d+\s*$') { return $false }
+    $scriptName = $Matches[1]
+    return $Next -ceq "Running $scriptName" -or $Next.StartsWith("Running $scriptName ", [StringComparison]::Ordinal)
+}
+
 # 一个失败 job 的日志里要保留的行。
 function Select-JobLine([string[]]$Lines) {
     $markerIndex = [Array]::FindIndex($Lines, [Predicate[string]] { param($line) $line.Contains($failureMarker) })
     if ($markerIndex -lt 0) { $markerIndex = [Array]::FindIndex($Lines, [Predicate[string]] { param($line) $line.StartsWith('##[error]') }) }
     if ($markerIndex -lt 0) { return @($Lines | Select-Object -Last $tailLimit) }
-    $startIndex = [Array]::FindLastIndex($Lines, $markerIndex, [Predicate[string]] { param($line) $line.StartsWith('Running ') })
+    $markers = [Collections.Generic.List[string]]::new()
+    for ($i = $markerIndex; $i -lt $Lines.Count -and $markers.Count -lt 3; $i++) {
+        if ($Lines[$i].Contains($failureMarker) -or $Lines[$i].StartsWith('##[error]')) { $markers.Add($Lines[$i]) }
+    }
+    # 并发 runner 按完成顺序写输出，最后才按任务顺序汇总。只认完整标签（含 -Slice 等参数）。
+    $starts = @(foreach ($marker in $markers) {
+        $separator = $marker.IndexOf(" $failureMarker ", [StringComparison]::Ordinal)
+        if ($separator -lt 1) { continue }
+        $label = $marker.Substring(0, $separator)
+        $index = [Array]::LastIndexOf($Lines, "Running $label", $markerIndex)
+        if ($index -ge 0) { $index }
+    })
+    if (-not $Lines[$markerIndex].Contains($failureMarker)) {
+        # 没有带测试名的失败标记时，维持普通 ##[error] 日志的上下文。
+        $starts = @([Array]::FindLastIndex($Lines, $markerIndex, [Predicate[string]] { param($line) $line.StartsWith('Running ') }))
+    }
     $selected = [Collections.Generic.List[string]]::new()
-    if ($startIndex -ge 0) { $selected.Add($Lines[$startIndex]) }
-    $keyLines = @(for ($i = $startIndex + 1; $i -lt $markerIndex; $i++) { if ($Lines[$i] -match $keyLinePattern) { $Lines[$i] } })
-    foreach ($line in @($keyLines | Select-Object -Last $keyLineLimit)) { $selected.Add($line) }
-    $markers = @(for ($i = $markerIndex; $i -lt $Lines.Count; $i++) { if ($Lines[$i].Contains($failureMarker) -or $Lines[$i].StartsWith('##[error]')) { $Lines[$i] } })
-    foreach ($line in @($markers | Select-Object -First 3)) { $selected.Add($line) }
+    foreach ($start in $starts) {
+        $limit = [int][Math]::Floor($keyLineLimit / $starts.Count)
+        if ($start -ge 0) { $selected.Add($Lines[$start]) }
+        # GitHub 合并 stderr / stdout 时异常头可能恰好落在自己的 Running 前一行。
+        if ($start -gt 0 -and (Test-LeadingException $Lines[$start - 1] $Lines[$start])) {
+            $selected.Add($Lines[$start - 1])
+            $limit--
+        }
+        $keyLines = @(for ($i = $start + 1; $i -lt $markerIndex; $i++) {
+            if ($Lines[$i].StartsWith('Running ') -or $Lines[$i].StartsWith('Passed ')) { break }
+            if ($Lines[$i] -match $keyLinePattern -and -not (Test-LeadingException $Lines[$i] $Lines[$i + 1])) { $Lines[$i] }
+        })
+        foreach ($line in @($keyLines | Select-Object -Last $limit)) { $selected.Add($line) }
+    }
+    foreach ($line in $markers) { $selected.Add($line) }
     return $selected.ToArray()
 }
 

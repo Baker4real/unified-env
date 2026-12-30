@@ -151,16 +151,31 @@ Add-LogLine 'node fixtures' 'UNKNOWN STEP' '  throw new AssertionError(obj);'
 Add-LogLine 'node fixtures' 'UNKNOWN STEP' 'AssertionError [ERR_ASSERTION]: gamma must equal 2'
 Add-LogLine 'node fixtures' 'UNKNOWN STEP' '    at Object.<anonymous> (D:\a\tests\Test-Gamma.cjs:10:3)'
 Add-LogLine 'node fixtures' 'UNKNOWN STEP' '##[error]Process completed with exit code 1.'
+# 两个失败按完成顺序输出，按任务顺序汇总。stderr 的异常头可早于对应的 stdout。
+Add-LogLine 'parallel' $step 'Running Test-Ok.ps1'
+Add-LogLine 'parallel' $step 'Passed Test-Ok.ps1 in 2.1s'
+Add-LogLine 'parallel' $step ('{0}[31;1mException: {0}[0mD:\a\tests\Test-Port.ps1:159' -f $caret)
+Add-LogLine 'parallel' $step 'Running Test-Port.ps1 -Slice Core'
+Add-LogLine 'parallel' $step '     | Local 204 fixture did not start'
+Add-LogLine 'parallel' $step 'Exception: D:\a\tests\Test-Capability.ps1:33'
+Add-LogLine 'parallel' $step 'Running Test-Capability.ps1'
+Add-LogLine 'parallel' $step '     | Capability test timed out'
+Add-LogLine 'parallel' $step 'Running Test-Port.ps1 -Slice Extended'
+Add-LogLine 'parallel' $step '     | unrelated output'
+Add-LogLine 'parallel' $step 'Test-Capability.ps1 failed with exit code 1 after 33.0s'
+Add-LogLine 'parallel' $step 'Test-Port.ps1 -Slice Core failed with exit code 1 after 19.9s'
+Add-LogLine 'parallel' $step '##[error]Process completed with exit code 1.'
 [IO.File]::WriteAllText($logPath, (($logLines -join "`n") + "`n"), $utf8)
 
 $failingRun = Get-RunJson 'failure' @(
     (New-Job 'lint' 'success' @((New-Step 1 'Run lint' 'success')))
     (New-Job 'shared fixtures' 'failure' @((New-Step 1 'Set up job' 'success'), (New-Step 4 'Run module fixture tests' 'failure'), (New-Step 9 'Post job cleanup' 'success')))
     (New-Job 'node fixtures' 'failure' @((New-Step 3 'Run node tests' 'failure')))
+    (New-Job 'parallel' 'failure' @((New-Step 1 $step 'failure')))
 )
 $expected = @(
     "run 9001 CI: fix: demo [completed/failure] $runUrl"
-    'failed jobs: 2 of 3'
+    'failed jobs: 3 of 4'
     '== shared fixtures (failure) failed step: Run module fixture tests'
     'Running Test-Beta.ps1'
     'Exception: D:\a\scripts\Deploy-Beta.ps1:160'
@@ -176,6 +191,16 @@ $expected = @(
     'node:assert:128'
     '  throw new AssertionError(obj);'
     'AssertionError [ERR_ASSERTION]: gamma must equal 2'
+    '##[error]Process completed with exit code 1.'
+    '== parallel (failure) failed step: Run module fixture tests'
+    'Running Test-Capability.ps1'
+    'Exception: D:\a\tests\Test-Capability.ps1:33'
+    '     | Capability test timed out'
+    'Running Test-Port.ps1 -Slice Core'
+    'Exception: D:\a\tests\Test-Port.ps1:159'
+    '     | Local 204 fixture did not start'
+    'Test-Capability.ps1 failed with exit code 1 after 33.0s'
+    'Test-Port.ps1 -Slice Core failed with exit code 1 after 19.9s'
     '##[error]Process completed with exit code 1.'
 )
 Assert-True (Test-Path -LiteralPath $summaryScript -PathType Leaf) "缺少 $summaryScript"
