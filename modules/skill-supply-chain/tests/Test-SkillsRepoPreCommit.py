@@ -115,7 +115,9 @@ class SkillsRepoPreCommitTests(unittest.TestCase):
         return self.git("rev-parse", "HEAD").strip()
 
     def write(self, name: str, data: bytes) -> None:
-        (self.repo / name).write_bytes(data)
+        target = self.repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
     def commit(self, *names: str) -> subprocess.CompletedProcess[bytes]:
         self.git("add", "--", *names)
@@ -206,6 +208,33 @@ class SkillsRepoPreCommitTests(unittest.TestCase):
         code, error = self.run_guard("install", "--repo", str(self.repo))
         self.assertEqual(code, 1)
         self.assertIn("core.hooksPath", error)
+
+    def test_blocks_retired_codex_domain_paths_in_active_skill_files(self) -> None:
+        self.write("asus-aura-guardian/SKILL.md", b"# Guard\nRun D:\\Codex\\tools\\asus-aura-hid\\.venv\\Scripts\\python.exe\n")
+        result = self.commit("asus-aura-guardian/SKILL.md")
+        self.assertNotEqual(result.returncode, 0)
+        error = result.stderr.decode("utf-8")
+        self.assertIn("asus-aura-guardian/SKILL.md:2:", error)
+        self.assertIn("D:\\Codex\\tools\\", error)
+        self.assertEqual(self.head(), self.base)
+
+        self.write("asus-aura-guardian/references/source-map.md", b"Config: D:/Codex/.config/foo.json\n")
+        result = self.commit("asus-aura-guardian/references/source-map.md")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("D:/Codex/.config/", result.stderr.decode("utf-8"))
+        self.assertEqual(self.head(), self.base)
+
+        self.write("asus-aura-guardian/SKILL.md", b"# Guard\nRun D:\\SysTools\\asus-aura-hid\\.venv\\Scripts\\python.exe\nHelper: D:\\Codex\\.codex\\scripts\\check.ps1\n")
+        self.write("asus-aura-guardian/references/source-map.md", b"Target: D:\\SysTools\\asus-aura-hid\\\n")
+        self.write("asus-aura-guardian/SOURCE.md", b"Historical: migrated from D:\\Codex\\tools\\asus-aura-hid\\\n")
+        self.write("writing-for-agents/okf/UPSTREAM-PROVENANCE.md", b"Historical: D:/Codex/tools/python315-official/python.exe\n")
+        result = self.commit(
+            "asus-aura-guardian/SKILL.md",
+            "asus-aura-guardian/references/source-map.md",
+            "asus-aura-guardian/SOURCE.md",
+            "writing-for-agents/okf/UPSTREAM-PROVENANCE.md",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8"))
 
 
 def _collect_test_ids(suite: unittest.TestSuite) -> list[str]:

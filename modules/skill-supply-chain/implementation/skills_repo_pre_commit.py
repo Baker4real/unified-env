@@ -9,7 +9,10 @@ plus a trailing newline, UTF-8 without BOM.  Blobs git would treat as binary
 (a NUL in the first 8000 bytes) are skipped.
 
 It also blocks a commit whose author is not the unified identity named in
-``D:/Codex/.codex/docs/agent-guidance/git-publishing-policy.md``.  ``git commit``
+``D:/Codex/.codex/docs/agent-guidance/git-publishing-policy.md``, and rejects
+retired six-domain paths (``D:/Codex/{tools,.config,.cache,.local}``) in staged
+active skill files while exempting historical provenance files (``SOURCE.md``,
+``UPSTREAM-PROVENANCE.md``) and the source ledger.  ``git commit``
 hands the hook the author it will record, ``--author`` included, and ``git var
 GIT_AUTHOR_IDENT`` reads it back.  On 2026-11-08 three commits still carried the
 device identity Skills Manager had left in the repository config.
@@ -29,12 +32,16 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 LEDGER = ".downloaded-skills-source-state.json"
+PROVENANCE_FILENAMES = frozenset({"SOURCE.md", "UPSTREAM-PROVENANCE.md"})
 # Same class as install_skill_guarded.SOURCE_RECORD_FORBIDDEN_CONTROL.
 FORBIDDEN_CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+RETIRED_CODEX_PATH = re.compile(
+    rb"(?i)(?:^|[^A-Za-z0-9_])(D:[\\/]Codex[\\/](?:tools|\.config|\.cache|\.local)(?:[\\/]|(?=['\"`\s,;)\]]|$)))"
+)
 BINARY_SNIFF_BYTES = 8000
 MAX_REPORTED = 20
 # The unified commit identity of D:/Codex/.codex/docs/agent-guidance/git-publishing-policy.md.
@@ -97,6 +104,21 @@ def control_findings(path: str, data: bytes) -> list[str]:
     return findings
 
 
+def retired_codex_path_findings(path: str, data: bytes) -> list[str]:
+    if path == LEDGER or PurePosixPath(path).name in PROVENANCE_FILENAMES:
+        return []
+    if b"\0" in data[:BINARY_SNIFF_BYTES]:
+        return []
+    findings = []
+    for match in RETIRED_CODEX_PATH.finditer(data):
+        line = data.count(b"\n", 0, match.start(1)) + 1
+        matched = match.group(1).decode("utf-8", errors="replace")
+        findings.append(
+            f"{path}:{line}: 已退役六域路径 {matched}（2026-12-28 起迁至 D:\\Dev / D:\\UserData / D:\\SysTools / D:\\agents\\tooling，不得写入现役 skill）"
+        )
+    return findings
+
+
 def ledger_findings(data: bytes) -> list[str]:
     try:
         value = json.loads(data.decode("utf-8"))
@@ -126,6 +148,7 @@ def check() -> int:
     blobs = staged_blobs()
     for (path, _), data in zip(blobs, read_blobs([oid for _, oid in blobs])):
         findings += control_findings(path, data)
+        findings += retired_codex_path_findings(path, data)
         if path == LEDGER:
             findings += ledger_findings(data)
     if not findings:
