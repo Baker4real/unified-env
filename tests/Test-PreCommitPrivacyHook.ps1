@@ -61,6 +61,7 @@ Set-StagedFile $repo 'AGENTS.md' "# probe`n"
 $clean = Invoke-Commit $repo ''
 Assert-True ($clean.exitCode -eq 0) "干净的暂存改动必须放行：$($clean.output)"
 Assert-True ($clean.output -match 'AGENTS\.md 变更') "暂存 AGENTS.md 时必须提醒：$($clean.output)"
+Assert-True ($clean.output.Contains('Magpie') -and $clean.output -notmatch 'Manual-Sync-AgentsMd') '项目规则变更不能指向已退役的全局同步命令。'
 git -C $repo reset -q --soft $base
 git -C $repo reset -q
 
@@ -90,6 +91,38 @@ git -C $repo reset -q
 Remove-Item -LiteralPath (Join-Path $repo 'NativeProbe.cs') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $repo 'hosts.md') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $repo 'AGENTS.md') -Force -ErrorAction SilentlyContinue
+
+# 用真实提交验证只读索引。违规片段分开构造，避免测试文件本身触发仓库的全量检查。
+$wrong = '[Globalization.CultureInfo]::CurrentCulture.TextInfo.OEM' + 'CodePage'
+$good = '[Console]::OutputEncoding'
+$self = 'tests/Test-NoOemCaptureDecoding.ps1'
+$probes = @('编码 示例.ps1', 'probe.psm1')
+[void][IO.Directory]::CreateDirectory((Join-Path $repo 'tests'))
+try {
+    foreach ($name in $probes) {
+        Set-StagedFile $repo $name "# header`n# private-probe $wrong`n"
+        [IO.File]::WriteAllText((Join-Path $repo $name), $good, $utf8)
+    }
+    $badEncoding = Invoke-Commit $repo ''
+    Assert-True ($badEncoding.exitCode -ne 0) '暂存区有错误编码建议、工作树已修正时仍须拒绝。'
+    Assert-True ((git -C $repo rev-parse HEAD) -eq $base) '编码检查拒绝时不应落地提交。'
+    foreach ($name in $probes) {
+        Assert-True ($badEncoding.output.Contains("${name}:2")) "应指出违规文件及行号：$($badEncoding.output)"
+        Set-StagedFile $repo $name $good
+        [IO.File]::WriteAllText((Join-Path $repo $name), $wrong, $utf8)
+    }
+    Assert-True (-not $badEncoding.output.Contains('private-probe')) '不要回显源码。'
+    Set-StagedFile $repo $self $wrong
+    Set-StagedFile $repo 'note.md' $wrong
+    $okEncoding = Invoke-Commit $repo ''
+    Assert-True ($okEncoding.exitCode -eq 0) "已暂存正确编码，工作树、检查器本身和说明文件不得误拦：$($okEncoding.output)"
+} finally {
+    git -C $repo reset -q --soft $base
+    git -C $repo reset -q
+    foreach ($name in $probes + @($self, 'note.md')) {
+        Remove-Item -LiteralPath (Join-Path $repo $name) -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # 与本机布局一致。仅从暂存区移除，验证工作树仍有原件也不能掩盖引用断裂。
 $wiki = Join-Path $FixtureRoot 'knowledge-base/wiki/topics'
