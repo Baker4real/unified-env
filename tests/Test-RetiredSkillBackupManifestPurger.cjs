@@ -228,19 +228,31 @@ try {
 
   // The ledger root itself, or a directory above it, turning into a junction
   // must fail closed before the ledger is read or rewritten.
-  const ledgerRoot = path.dirname(ledgerPath);
+  // Keep both targets inside their own fixture. Windows may still hold a
+  // handle to a just-read ledger, so never rename its directory in place.
   const repairedLedger = fs.readFileSync(ledgerPath, 'utf8');
-  for (const linkPath of [ledgerRoot, path.dirname(ledgerRoot)]) {
-    const realPath = `${linkPath}-real`;
-    fs.renameSync(linkPath, realPath);
-    fs.symlinkSync(realPath, linkPath, 'junction');
+  for (const linkParent of [false, true]) {
+    const probe = fs.mkdtempSync(path.join(projectRoot, fixturePrefix));
     try {
-      const refused = runPurger(fixtureRoot, ['--apply'], 1);
-      assert.match(refused.error, /reparse point/i, `${path.basename(linkPath)} 是 junction 时必须拒绝`);
-      assert.equal(fs.readFileSync(ledgerPath, 'utf8'), repairedLedger, 'junction 拒绝时不得改写 ledger');
+      writeFixtureMarker(probe);
+      const manager = path.join(probe, 'skills-manager');
+      const root = path.join(manager, 'skills');
+      const physical = path.join(probe, 'physical', 'skills');
+      fs.mkdirSync(physical, { recursive: true });
+      const file = path.join(physical, path.basename(ledgerPath));
+      fs.writeFileSync(file, repairedLedger, 'utf8');
+      if (!linkParent) fs.mkdirSync(manager);
+      const link = linkParent ? manager : root;
+      fs.symlinkSync(linkParent ? path.dirname(physical) : physical, link, 'junction');
+      try {
+        const refused = runPurger(probe, ['--apply'], 1);
+        assert.match(refused.error, /reparse point/i, `${path.basename(link)} 是 junction 时必须拒绝`);
+        assert.equal(fs.readFileSync(file, 'utf8'), repairedLedger, 'junction 拒绝时不得改写 ledger');
+      } finally {
+        fs.unlinkSync(link);
+      }
     } finally {
-      fs.unlinkSync(linkPath);
-      fs.renameSync(realPath, linkPath);
+      fs.rmSync(probe, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 
