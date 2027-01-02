@@ -125,6 +125,8 @@
       "context": "modules/codex-host/CONTEXT.md",
       "summary": "Codex hooks、state preflight、Serena/CodeGraph 运行时与远程插件 catalog 守卫。",
       "interfaces": [
+        "modules/codex-host/Check-CodexSkillMenu.cjs",
+        "modules/codex-host/checked-search.cjs",
         "scripts/Get-CodexHookInventory.ps1",
         "scripts/Get-CodexStatePathInventory.ps1",
         "scripts/Invoke-CodexHookDeployment.ps1",
@@ -155,6 +157,7 @@
           "reports/sdd/task-2-missing-sidecar-implementer.md",
           "modules/codex-host/CodexHostHookEvidence.ps1",
           "modules/codex-host/Check-CodexConfig.py",
+          "modules/codex-host/Read-HostConfig.py",
           "scripts/lib/CodexHookPolicy.ps1",
           "scripts/lib/CodexHookProductionFull.ps1",
           "scripts/lib/CodexHookProductionRegistrationRepair.ps1",
@@ -205,13 +208,14 @@
           ],
           "python": [
             "tests/Test-CodexConfig.py",
+            "tests/Test-HostConfigProjection.py",
             "tests/Test-CodexStatePolicy.py",
             "tests/Test-CodexStatePreflight.py",
             "tests/Test-RetiredProjectProcessRegistryPurger.py",
             "tests/Test-RetiredProjectThreadStateSanitizer.py",
             "tests/Test-RetiredProjectUsageEvidenceConfigPurger.py"
           ],
-          "node": []
+          "node": ["tests/Test-CodexSkillMenu.cjs"]
         },
         "handle-consumers": {
           "powershell": [
@@ -655,6 +659,9 @@
         "scripts/daily-update/Read-DailyUpdateEvidence.ps1",
         "scripts/daily-update/Resume-DailyUpdate.ps1",
         "scripts/daily-update/daily-update-step.py",
+        "scripts/daily-update/codegraph-lifecycle.py",
+        "scripts/daily-update/runtime-health.py",
+        "scripts/daily-update/mcp-smoke.cjs",
         "scripts/daily-update/evidence_io.py",
         "scripts/daily-update/python-runtime-transaction.py",
         "scripts/daily-update/preflight-summary.py",
@@ -696,6 +703,7 @@
           "powershell": [],
           "python": [
             "tests/Test-DailyUpdateRuntime.py",
+            "tests/Test-CodeGraphLifecycle.py",
             "tests/Test-DailyEvidenceWriter.py",
             "tests/Test-PythonUpdateGate.py",
             "tests/Test-PythonRuntimeTransaction.py",

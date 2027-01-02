@@ -17,6 +17,7 @@ import stat
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -67,6 +68,62 @@ def magpie_library_bytes(*skill_names: str) -> bytes:
             ],
         }
     ).encode("utf-8")
+
+
+class OfficeMagpieTests(unittest.TestCase):
+    def test_portable_library_is_selected_only_for_office_active_root(self) -> None:
+        office_root = Path("D:/Codex/.codex/skills")
+        portable = Path("D:/Apps/Magpie/data/library.json")
+        default = Path("D:/UserData/.config/magpie/library.json")
+        for host, root, library in (
+            ("PC-20250421IVIW", office_root, portable),
+            ("other-workstation", office_root, default),
+            ("PC-20250421IVIW", Path("D:/agents/skills-manager/skills"), default),
+        ):
+            with (
+                self.subTest(host=host, root=root),
+                mock.patch.object(ACTIVATION.socket, "gethostname", return_value=host),
+                mock.patch.object(Path, "read_bytes", autospec=True, return_value=magpie_library_bytes("planning-with-files")) as read,
+            ):
+                report = ACTIVATION.magpie_library_visibility(names=["planning-with-files"], skill_root=root)
+                self.assertEqual(report, {"status": "present"})
+                read.assert_called_once_with(library)
+
+    def test_office_reads_only_the_portable_library_and_never_invokes_a_writer(self) -> None:
+        name = "planning-with-files"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "skills"
+            (root / name).mkdir(parents=True)
+            portable = root.parent / "library.json"
+            default = root.parent / "other-library.json"
+            default.write_bytes(magpie_library_bytes(name))
+            with (
+                mock.patch.object(ACTIVATION.socket, "gethostname", return_value="pc-20250421iviw"),
+                mock.patch.object(ACTIVATION, "OFFICE_SKILL_ROOT", root),
+                mock.patch.object(ACTIVATION, "OFFICE_MAGPIE_LIBRARY", portable),
+                mock.patch.object(ACTIVATION, "MAGPIE_LIBRARY", default),
+                mock.patch.object(ACTIVATION, "MAGPIE_SCOPED_WRITER", default),
+                mock.patch.object(ACTIVATION, "_magpie_scoped_write_lock") as lock,
+                mock.patch.object(ACTIVATION, "_magpie_scoped_endpoint") as writer,
+            ):
+                args = {"names": [name], "skill_root": root}
+                self.assertEqual(ACTIVATION.magpie_library_visibility(**args),
+                                 {"status": "unknown", "reason": "library-not-found"})
+                for agents, expected in (
+                    (["codex"], {"status": "not-needed"}),
+                    (["antigravity"], {"status": "failed", "reason": "portable-library-read-only"}),
+                ):
+                    source = {"kind": "folder", "dir": str(root / name)}
+                    entry = {"name": name, "source": source, "agents": agents}
+                    payload = json.dumps({"skills": [entry], "mcp": MAGPIE_SECRET}).encode()
+                    portable.write_bytes(payload)
+                    visibility = ACTIVATION.magpie_library_visibility(**args)
+                    self.assertEqual(visibility, {"status": "present"})
+                    result = ACTIVATION.magpie_sync_copy_hosts(**args, magpie_library=visibility)
+                    self.assertEqual(result, expected)
+                    self.assertEqual(portable.read_bytes(), payload)
+                    lock.assert_not_called()
+                    writer.assert_not_called()
 
 
 class SkillInstallGuardedTests(GuardedInstallTestCase):

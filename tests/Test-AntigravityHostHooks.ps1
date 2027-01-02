@@ -70,7 +70,7 @@ $pwshEntry = $managedJson.'pwsh-preflight-guard'.PreToolUse[0]
 Assert-Equal $pwshEntry.matcher 'run_command|send_message' 'pwsh-preflight-guard matcher 不符'
 Assert-Equal $pwshEntry.hooks[0].command 'D:/Dev/runtimes/python/3.15/python.exe -B -X utf8 D:/Codex/.codex/scripts/antigravity_pretool_guard.py' 'pwsh-preflight-guard command 不符'
 $entry = $managedJson.'pretool-guard'.PreToolUse[0]
-Assert-Equal $entry.matcher 'run_command|write_file|edit_file|write_to_file|replace_file_content' 'matcher 不符'
+Assert-Equal $entry.matcher 'run_command|write_file|edit_file|write_to_file|replace_file_content|read_file|view_file|grep_search' 'matcher 不符'
 $expectedCommand = "$node $(Join-Path $registeredRoot 'antigravity-pretool-guard.mjs')"
 Assert-Equal $entry.hooks[0].command $expectedCommand 'command 必须指向正式受管 guard'
 
@@ -82,6 +82,8 @@ if (Test-Path -LiteralPath $liveHooksPath -PathType Leaf) {
 
 # 验证 cmd /c 路径（与 Antigravity Windows 实际调用方式一致）的 deny / allow / 异常 JSON 容错。
 $denyCases = @(
+    @{ toolCall = @{ name = 'read_file'; args = @{ Path = 'D:/fixture/.codex/config.toml' } }; cwd = 'D:/fixture' },
+    @{ toolCall = @{ name = 'grep_search'; args = @{ SearchPaths = @('src', '.gemini/config/mcp_config.json') } }; cwd = 'D:/fixture' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'rg -n foo D:\agents\x\*.js' } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'Remove-Item -Recurse -Force D:\tmp\x' } }; cwd = 'D:\agents\projects\misc' },
     @{ toolCall = @{ name = 'run_command'; args = @{ CommandLine = 'Get-Item . ; exit 0' } }; cwd = 'D:\agents\projects\misc' },

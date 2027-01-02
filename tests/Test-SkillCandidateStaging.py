@@ -1,5 +1,6 @@
 """Exercise the one-skill staging CLI using only disposable local Git repositories."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import importlib.util
 import io
 import json
@@ -881,6 +882,56 @@ class SkillCandidateStagingTests(unittest.TestCase):
         self.assertEqual(Path(checked['candidate_path']), review)
         self.assertNotEqual(checked['candidate_tree_sha256'], staged['candidate_tree_sha256'])
         self.assertEqual((review / 'reference.md').read_bytes(), official)
+
+    def test_decision_manifest_binds_full_commit_and_selected_payload(self):
+        old, new = self.simple_update()
+        cfg = self.config(old, new)
+        staged = self.ready(cfg)
+        original = Path(staged['candidate_path'])
+        review = self.run / 'review' / 'sample'
+        shutil.copytree(original, review)
+        self.put(review, 'SKILL.md', b'Reviewed copy\n')
+        review_args = ('--reviewed-candidate', str(review))
+        checked = json.loads(self.invoke(cfg, 'verify', *review_args).stdout)
+        manifest = self.run / 'decision.json'
+        args = ('--decision-manifest', str(manifest))
+        source = dict(commit=new, upstream_path=self.old_path)
+        integrity = dict(tree_sha256=checked['candidate_tree_sha256'], skill_md_sha256=checked['skill_md_sha256'])
+        decision = dict(skills=['sample'], source=source, candidate_integrity=integrity)
+        staged_skill = hashlib.sha256((original / 'SKILL.md').read_bytes()).hexdigest()
+
+        def verify(*extra, **changes):
+            manifest.write_text(json.dumps(decision | changes), encoding='utf-8')
+            result = self.invoke(cfg, 'verify', *args, *extra)
+            return result.returncode, json.loads(result.stdout)['status']
+
+        # actions-speedup: the wrong full object ID had the same first eight digits.
+        wrong = new[:8] + ('0' if new[8] != '0' else '1') + new[9:]
+        for change, status in [
+            (dict(source=dict(source, commit=wrong)), 'decision-source-commit-mismatch'),
+            (dict(source=dict(source, commit=new[:8])), 'decision-source-commit-mismatch'),
+            (dict(source=dict(source, upstream_path='.')), 'decision-upstream-path-mismatch'),
+            (dict(skills=['sample', 'other']), 'decision-skill-mismatch'),
+            (dict(candidate_integrity=dict(integrity, tree_sha256=staged['candidate_tree_sha256'])),
+             'decision-tree-mismatch'),
+            (dict(candidate_integrity=dict(integrity, skill_md_sha256=staged_skill)), 'decision-skill-md-mismatch'),
+        ]:
+            with self.subTest(change=change):
+                self.assertEqual(verify(*review_args, **change), (2, status))
+        self.assertEqual(verify(*review_args), (0, 'reviewed'))
+        self.assertEqual(verify(), (2, 'decision-tree-mismatch'))
+        original_integrity = dict(tree_sha256=staged['candidate_tree_sha256'], skill_md_sha256=staged_skill)
+        self.assertEqual(verify(candidate_integrity=original_integrity), (0, 'verified'))
+
+    def test_decision_manifest_is_verify_only_and_same_run(self):
+        cfg = self.config(*self.simple_update())
+        manifest = self.run / 'decision.json'
+        manifest.write_text('{}', encoding='utf-8')
+        for action, path in [('stage', manifest), ('verify', self.root / 'decision.json')]:
+            result = self.invoke(cfg, action, '--decision-manifest', str(path))
+            self.assertEqual((result.returncode, json.loads(result.stdout)['status']),
+                             (2, 'invalid-decision-manifest-path'))
+        self.assertFalse((self.run / 'skills/staging').exists())
 
     def test_replay_refuses_config_active_and_candidate_drift_without_overwriting(self):
         old, new = self.simple_update()

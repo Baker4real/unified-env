@@ -65,6 +65,10 @@ Assert-Equal $LASTEXITCODE 0 "guard --self-test 必须成功：$selfTest"
 
 # 回收站 API 名拆开拼接：本文件经 pwsh -File 运行时，guard 会扫描它的内容。
 $denyCases = @(
+    @{ tool_name = 'Grep'; tool_input = @{ path = 'D:/fixture/.codex/config.toml'; pattern = '[mcp_servers]' } },
+    @{ tool_name = 'Read'; cwd = 'D:/fixture/.CLAUDE'; tool_input = @{ file_path = './settings.json' } },
+    @{ tool_name = 'PowerShell'; tool_input = @{ command = 'Get-Content -Raw D:/fixture/magpie/library.json' } },
+    @{ tool_name = 'Bash'; cwd = 'D:/fixture/.codex'; tool_input = @{ command = 'cat config.toml' } },
     @{ tool_name = 'Write'; tool_input = @{ file_path = 'D:\agents\skills-manager\skills\retro\SKILL.md' } },
     @{ tool_name = 'Edit'; tool_input = @{ file_path = 'D:\Codex\.codex\skills\retro\SKILL.md' } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = 'Remove-Item -Recurse -Force D:\tmp\x' } },
@@ -110,6 +114,8 @@ foreach ($case in $denyCases) {
 }
 
 $allowCases = @(
+    @{ tool_name = 'Read'; tool_input = @{ file_path = 'D:/fixture/project/config.toml' } },
+    @{ tool_name = 'PowerShell'; tool_input = @{ command = 'python -B -I modules/codex-host/Read-HostConfig.py --path D:/fixture/.codex/config.toml' } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = "& 'D:\Codex\.codex\scripts\invoke-safe-tree-delete.ps1' -Mode Plan" } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = "& 'D:\Codex\.codex\scripts\install-skill-guarded.ps1' --help" } },
     @{ tool_name = 'PowerShell'; tool_input = @{ command = "pwsh -NoProfile -File 'D:\Codex\.codex\scripts\install-skill-guarded.ps1' --help" } },
@@ -428,12 +434,12 @@ Assert-Equal $writeHooks.Count 1 'Write|Edit 只挂 guard 一个 hook。'
 Assert-Equal $writeHooks[0].command $node 'Write|Edit 的 guard 必须用受管 node 的 exec 形式。'
 Assert-Equal @($writeHooks[0].args)[0] (Join-Path $registeredRoot 'claude-pretool-guard.mjs') 'Write|Edit 的 hook 参数必须指向受管 guard。'
 Assert-Equal $writeHooks[0].onFailure 'continue' 'Write|Edit 的 guard 自身故障也必须放行（onFailure=continue）。'
-Assert-Equal $registration[2].matcher 'Grep|Glob' '第三条 PreToolUse 的 matcher 必须是 Grep|Glob。'
+Assert-Equal $registration[2].matcher 'Grep|Glob|Read' '第三条 PreToolUse 的 matcher 必须是 Grep|Glob|Read。'
 $searchHooks = @($registration[2].hooks)
-Assert-Equal $searchHooks.Count 1 'Grep|Glob 只挂 guard 一个 hook。'
-Assert-Equal $searchHooks[0].command $node 'Grep|Glob 的 guard 必须用受管 node 的 exec 形式。'
-Assert-Equal @($searchHooks[0].args)[0] (Join-Path $registeredRoot 'claude-pretool-guard.mjs') 'Grep|Glob 的 hook 参数必须指向受管 guard。'
-Assert-Equal $searchHooks[0].onFailure 'continue' 'Grep|Glob 的 guard 自身故障也必须放行（onFailure=continue）。'
+Assert-Equal $searchHooks.Count 1 'Grep|Glob|Read 只挂 guard 一个 hook。'
+Assert-Equal $searchHooks[0].command $node 'Grep|Glob|Read 的 guard 必须用受管 node 的 exec 形式。'
+Assert-Equal @($searchHooks[0].args)[0] (Join-Path $registeredRoot 'claude-pretool-guard.mjs') 'Grep|Glob|Read 的 hook 参数必须指向受管 guard。'
+Assert-Equal $searchHooks[0].onFailure 'continue' 'Grep|Glob|Read 的 guard 自身故障也必须放行（onFailure=continue）。'
 Assert-Equal $registration[0].matcher 'PowerShell|Bash|mcp__terminal__run_in_terminal' 'matcher 必须覆盖 PowerShell、Bash 与 Terminal 面板的 run_in_terminal。'
 $hook = @($registration[0].hooks)[0]
 Assert-Equal $hook.command $node 'hook 必须用受管 node 的 exec 形式。'

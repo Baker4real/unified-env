@@ -18,7 +18,75 @@ delivery = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(delivery)
 
 
+def desktop_profile(root, skill_path):
+    # Isolated package boundary, real probe and CLI. A distinct config selects each snapshot.
+    modules = {
+        'dsh-app-boot': '''
+            exports.loadProfileDirectory = () => ({});
+            exports.readProfilePatches = () => [];
+            exports.composeEntries = () => JSON.parse(process.env.TEST_ENTRIES);
+        ''',
+        'cordis': '''
+            exports.Context = class {
+                fiber = {dispose(){}};
+                plugin(_, config){ if (config) this.id = config.id; }
+                get(){
+                    const current = JSON.parse(process.env.TEST_SKILL);
+                    const wrong = process.env.TEST_BROKEN === this.id;
+                    if (wrong) current.invocation.userInvocable = false;
+                    return {snapshot:()=>({complete:true, skills:[current]}), get:()=>current};
+                }
+            };
+        ''',
+        'dsh-scope': 'exports.createScope = ctx => ({ctx, dispose(){}});',
+        'dsh-skill': 'exports.isUserInvocable = s => s.invocation.userInvocable;',
+        'dsh-skill-filesystem': '',
+    }
+    for module, source in modules.items():
+        entry = root / module / 'lib/index.js'
+        entry.parent.mkdir(parents=True)
+        entry.write_text(source, encoding='utf-8')
+    skill = dict(name='current', source='user-dsh', path=str(skill_path), content='current skill',
+                 invocation=dict(userInvocable=True, modelInvocable=False))
+
+    def preset(name, disabled=False, provider_disabled=False):
+        provider = dict(name='@deepseek-ai/dsh-skill-filesystem', config=dict(id=name), disabled=provider_disabled)
+        return dict(name='@deepseek-ai/dsh-agent-preset', disabled=disabled, config=dict(id=name, plugins=[provider]))
+
+    entries = [preset('standard'), preset('ptc'), preset('disabled', True), preset('without', False, True),
+               dict(name='@deepseek-ai/dsh-agent-preset', config=dict(id='empty', plugins=[]))]
+    return dict(DSH_PROFILE='desktop', DSH_HOME=str(root), DSH_INSTALL_DIR=str(root / 'desktop'),
+                DSH_NODE_EXECUTABLE=shutil.which('node'), USERPROFILE=str(root), TEST_SKILL=json.dumps(skill),
+                TEST_ENTRIES=json.dumps(entries), TEST_BROKEN='')
+
+
 class DesktopProbeTests(unittest.TestCase):
+    def test_menu_discovers_only_enabled_skill_presets_and_checks_each_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            env = desktop_profile(root, root / 'SKILL.md')
+            for broken in ('', 'standard'):
+                with self.subTest(broken=broken), patch.dict(os.environ, env, TEST_BROKEN=broken), \
+                        patch('sys.stdout', new_callable=io.StringIO) as stream:
+                    code = delivery.menu_cli(['--cwd', str(root), '--retired', 'former', '--active', 'current'])
+                    summary = json.loads(stream.getvalue())
+                    self.assertEqual(code, int(bool(broken)), summary)
+                    self.assertEqual([(row['preset'], row['missing']) for row in summary['results']],
+                                     [('ptc', []), ('standard', ['current'] if broken else [])])
+
+    def test_auto_accepts_a_custom_provider_in_nested_groups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            env = desktop_profile(root, root / 'SKILL.md')
+            preset = json.loads(env['TEST_ENTRIES'])[0]
+            preset['config']['id'] = 'custom-profile'
+            preset['config']['plugins'] = [dict(name='cordis:group', group=True, config=preset['config']['plugins'])]
+            env['TEST_ENTRIES'] = json.dumps([dict(name='cordis:group', group=True, config=[preset])])
+            with patch.dict(os.environ, env), patch('sys.stdout', new_callable=io.StringIO) as stream:
+                code = delivery.menu_cli(['--cwd', str(root), '--retired', 'former', '--active', 'current'])
+                self.assertEqual(code, 0, stream.getvalue())
+                self.assertEqual([r['preset'] for r in json.loads(stream.getvalue())['results']], ['custom-profile'])
+
     def test_menu_requires_absent_retirements_and_visible_survivors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp).resolve()
@@ -259,7 +327,6 @@ class DeliveryStatusTests(unittest.TestCase):
         self.magpie.selection = ('dsh',)
         self.agents = ['claude', 'dsh']
         self.enterContext(patch.multiple(delivery, ACTIVE=self.source.parent, EVIDENCE=self.root))
-        self.enterContext(patch.object(delivery, 'Magpie', return_value=self.magpie))
         self.create_transaction()
 
     def create_transaction(self, operation='install', commit='a' * 40):
@@ -313,15 +380,63 @@ class DeliveryStatusTests(unittest.TestCase):
         return path
 
     def status(self, *options, code=0):
-        argv = ['shared-skill-delivery.py', 'status', '--run-directory', str(self.run),
-                '--name', 'current', '--preset', 'cordis', '--cwd', str(self.root),
-                '--model-invocable', 'no', '--user-invocable', 'yes', '--agents', 'dsh,claude',
+        result = self.auto_command('status', '--preset', 'cordis', *options, code=code)
+        self.assertFalse(any(event[0] in ('install', 'distribute') for event in self.magpie.events))
+        return result
+
+    def auto_command(self, mode, *options, code=0):
+        argv = ['shared-skill-delivery.py', mode, '--run-directory', str(self.run),
+                '--name', 'current', '--cwd', str(self.root), '--model-invocable', 'no',
+                '--user-invocable', 'yes', '--agents', 'dsh,claude',
                 '--transaction-manifest', str(self.manifest), *options]
         out = io.BytesIO()
-        with patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', SimpleNamespace(buffer=out)):
+        with patch.object(delivery, 'Magpie', return_value=self.magpie), patch.object(sys, 'argv', argv), \
+                patch.object(sys, 'stdout', SimpleNamespace(buffer=out)):
             self.assertEqual(delivery.main(), code, out.getvalue())
-        self.assertFalse(any(event[0] in ('install', 'distribute') for event in self.magpie.events))
         return json.loads(out.getvalue())
+
+    def test_no_providers_or_secondary_policy_drift_stop_before_distribution(self):
+        self.magpie.write_audits = []
+        env = desktop_profile(self.root, self.source / 'SKILL.md')
+        entries = json.loads(env['TEST_ENTRIES'])
+        for name, change, reason in (
+            ('empty', dict(TEST_ENTRIES=json.dumps(entries[2:])), 'no-enabled-skill-presets'),
+            ('duplicate', dict(TEST_ENTRIES=json.dumps(entries + entries[:1])), 'invalid-preset-list'),
+            ('policy', dict(TEST_BROKEN='standard'), 'dsh-acceptance-mismatch'),
+        ):
+            with self.subTest(name=name), patch.dict(os.environ, dict(env, **change)):
+                failed = self.auto_command('deliver', '--receipt', name + '.json', code=1)
+                self.assertEqual(failed['reason'], reason)
+                self.assertEqual(self.magpie.selection, ('dsh',))
+                self.assertFalse(any(e[0] in ('install', 'distribute') for e in self.magpie.events))
+
+    def test_repeated_explicit_presets_cannot_silently_drop_first_policy(self):
+        self.magpie.write_audits = []
+        env = desktop_profile(self.root, self.source / 'SKILL.md')
+        with patch.dict(os.environ, env, TEST_BROKEN='ptc'):
+            result = self.auto_command('deliver', '--receipt', 'selected.json', '--preset', 'ptc',
+                                       '--preset', 'standard', code=1)
+        self.assertEqual(result['reason'], 'dsh-acceptance-mismatch')
+        self.assertEqual(self.magpie.selection, ('dsh',))
+
+    def test_auto_verify_and_resume_require_the_same_complete_preset_set(self):
+        self.create_transaction('update')
+        self.magpie.selection = tuple(self.agents)
+        self.enterContext(patch.dict(os.environ, desktop_profile(self.root, self.source / 'SKILL.md')))
+        receipt = 'delivery/current-verify.json'
+        summary = self.auto_command('verify', '--receipt', receipt)
+        self.assertEqual(summary['presets'], ['ptc', 'standard'])
+        self.assertEqual(summary['dsh']['preset'], summary['preset'])
+        self.assertEqual(summary['dsh'], summary['dsh_results'][0])
+        self.assertEqual([r['preset'] for r in summary['dsh_results']], ['ptc', 'standard'])
+        self.assertEqual(self.auto_command('status')['status'], 'verified')
+        saved = json.loads((self.run / receipt).read_bytes())
+        for results in (saved['dsh_results'][:1], [saved['dsh']] * 2,
+                        [saved['dsh'], dict(saved['dsh_results'][1], sha256='a' * 64)]):
+            with self.subTest(results=results):
+                (self.run / receipt).write_text(json.dumps(dict(saved, dsh_results=results)), encoding='utf-8')
+                self.assertEqual(self.auto_command('status', code=1)['status'], 'review-required')
+        self.assertFalse(any(e[0] in ('install', 'distribute') for e in self.magpie.events))
 
     def test_dsh_registration_is_successful_and_next_phase_is_delivery(self):
         self.receipt('register')
@@ -362,6 +477,172 @@ class DeliveryStatusTests(unittest.TestCase):
         self.assertEqual(result['status'], 'verified')
         self.assertIsNone(result['individual_commit'])
         self.assertEqual(result['commit_source'], 'unknown')
+
+    def guarded_link_update(self, *, indirect=False, extra_account=False):
+        import _winapi
+        from install_skill_guarded_tree import tree_content_seal
+        root = self.root
+        self.enterContext(patch.dict(os.environ, USERPROFILE=str(root), APPDATA=str(root / 'roaming'),
+                          LOCALAPPDATA=str(root / 'local'), DSH_HOME=str(root / 'dsh'),
+                          CODEX_HOME=str(root / 'codex'), CLAUDE_CONFIG_DIR=''))
+        state = root / 'library.json'
+        codex = root / 'codex/skills'
+        codex.parent.mkdir()
+        _winapi.CreateJunction(str(self.source.parent), str(codex))
+        self.enterContext(patch.multiple(delivery, MAGPIE_STATE=state, CODEX_SKILLS=codex))
+        library = root / 'library/skills/current'
+        library.parent.mkdir(parents=True)
+        if indirect:
+            (root / 'alias').symlink_to(self.source, target_is_directory=True)
+        library.symlink_to(root / 'alias' if indirect else self.source, target_is_directory=True)
+        copies = ['antigravity']
+        if extra_account:
+            copies.append('claude-desktop')
+            suffix = 'local-agent-mode-sessions/skills-plugin/org/account'
+            desktop = root / 'local/Claude' / suffix
+            store = root / 'local/Packages/Claude_extra/LocalCache/Local/Claude' / suffix
+            for account in (desktop, store):
+                account.mkdir(parents=True)
+                (account / 'manifest.json').write_text(json.dumps(dict(skills=[dict(name='current', enabled=True)])),
+                                                       encoding='utf-8')
+        hosts = [*copies, 'codex']
+        item = dict(name='current', source=dict(kind='folder', dir=str(self.source)), agents=hosts)
+        state.write_text(json.dumps(dict(skills=[item], applied={k: dict(skills=['current']) for k in hosts})),
+                         encoding='utf-8')
+        before = delivery.magpie_audit_before(state, 'skill', 'current', hosts)
+        self.assertTrue(before['ok'], before)
+        self.assertTrue(codex.is_junction())
+        old = root / 'previous'
+        self.source.rename(old)
+        self.source.mkdir()
+        (self.source / 'SKILL.md').write_text('updated skill', encoding='utf-8')
+        self.create_transaction('update')
+        backup = self.manifest.parent / 'backups/active-skills/current'
+        backup.parent.mkdir(parents=True)
+        old.rename(backup)
+        payload = root / '.gemini/config/skills/current'
+        shutil.copytree(self.source, payload)
+        (payload / delivery.MAGPIE_MARKER).touch()
+        if extra_account:
+            shutil.copytree(payload, desktop / 'skills/current')
+            shutil.copytree(payload, store / 'skills/current')
+            (store / 'skills/current/SKILL.md').write_text('other content', encoding='utf-8')
+        doc = json.loads(self.manifest.read_bytes())
+        info = self.source.stat()
+        doc['directory_records'][0].update(backup=str(backup), backup_moved=True, backup_seal=tree_content_seal(backup),
+            activated_payload_identity=dict(device=info.st_dev, inode=info.st_ino))
+        result = dict(changed=copies, problems=[])
+        doc['magpie_library'] = dict(status='present')
+        doc['magpie_copy_sync'] = dict(status='synced', skills=[dict(result, name='current', copy_agents=copies)])
+        self.manifest.write_text(json.dumps(doc), encoding='utf-8')
+        return dict(before=before, result=result)
+
+    def link_audit(self, request, code=1, *, guarded=True):
+        argv = ['--transaction-manifest', str(self.manifest)] if guarded else []
+        out = io.BytesIO()
+        with patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))), \
+                patch.object(sys, 'stdout', SimpleNamespace(buffer=out)):
+            self.assertEqual(delivery.audit_cli('audit-after', argv), code, out.getvalue())
+        return json.loads(out.getvalue())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Codex skills junction')
+    def test_guarded_activation_explains_only_a_passive_unchanged_junction(self):
+        request = self.guarded_link_update()
+        refused = self.link_audit(request, guarded=False)
+        self.assertEqual(refused['unreported_observed_hosts'], ['codex'])
+        accepted = self.link_audit(request, code=0)
+        self.assertEqual(accepted['status'], 'observed-within-scope')
+        self.assertEqual(accepted['passive_link_hosts'], ['codex'])
+        self.assertEqual(accepted['reported_changed_hosts'], ['antigravity'])
+        self.assertEqual(accepted['unreported_observed_hosts'], [])
+        self.assertEqual(accepted['changed_artifacts'], ['antigravity.skill', 'codex.skill'])
+        self.assertEqual(accepted['activation_transaction_id'], self.tx)
+        self.assertEqual(accepted['activation_manifest_sha256'], delivery.file_hash(self.manifest))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Codex skills junction')
+    def test_passive_update_never_covers_unrelated_writes_or_bad_evidence(self):
+        request = self.guarded_link_update()
+        before = request['before']
+        for result in (None, dict(changed=[], problems=[]), dict(changed=['antigravity', None], problems=[]),
+                       dict(changed=['antigravity', 'codex'], problems=[])):
+            with self.subTest(result=result):
+                self.assertEqual(self.link_audit(dict(request, result=result))['status'], 'review-required')
+        other_scope = dict(before, intended_agents=['antigravity'])
+        self.assertEqual(self.link_audit(dict(request, before=other_scope))['unexpected_changed_hosts'], ['codex'])
+        original = json.loads(self.manifest.read_bytes())
+        record = original['directory_records'][0]
+        for change in (dict(status='failed'), dict(magpie_copy_sync={'status': 'failed'}),
+                       dict(directory_records=[dict(record, activated_payload_identity=dict(device=1, inode=1))]),
+                       dict(directory_records=[dict(record, backup_moved=False)])):
+            with self.subTest(change=change):
+                self.manifest.write_text(json.dumps(dict(original, **change)), encoding='utf-8')
+                self.assertEqual(self.link_audit(request)['unreported_observed_hosts'], ['codex'])
+        self.manifest.write_text(json.dumps(original), encoding='utf-8')
+        state = json.loads(delivery.MAGPIE_STATE.read_bytes())
+        state['skills'][0]['source']['dir'] = str(self.root / 'wrong')
+        delivery.MAGPIE_STATE.write_text(json.dumps(state), encoding='utf-8')
+        self.assertEqual(self.link_audit(request)['activation_error'], 'magpie-source-or-local-state-mismatch')
+        state['skills'][0]['source']['dir'] = str(self.source)
+        delivery.MAGPIE_STATE.write_text(json.dumps(state), encoding='utf-8')
+        for path in (self.root / '.gemini/config/skills/current', self.source, pathlib.Path(record['backup'])):
+            with self.subTest(drift=path):
+                (path / 'unexpected').touch()
+                self.assertEqual(self.link_audit(request)['unreported_observed_hosts'], ['codex'])
+                (path / 'unexpected').unlink()
+        (self.root / '.claude.json').write_text('{}', encoding='utf-8')
+        refused = self.link_audit(request)
+        self.assertEqual(refused['unexpected_changed_hosts'], ['claude'])
+        self.assertIn('claude.mcp', refused['unexpected_artifacts'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Codex skills junction')
+    def test_audited_store_account_must_have_verified_copy_coverage(self):
+        request = self.guarded_link_update(extra_account=True)
+        self.assertEqual(self.link_audit(request)['activation_error'], 'guarded-copy-coverage-mismatch')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Codex skills junction')
+    def test_indirect_library_redirect_is_not_proof_of_passive_delivery(self):
+        request = self.guarded_link_update(indirect=True)
+        self.assertEqual(self.link_audit(request)['activation_error'], 'activation-library-redirected')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Codex skills junction')
+    def test_even_an_identical_junction_replacement_is_not_passive(self):
+        import _winapi
+        request = self.guarded_link_update()
+        link = delivery.CODEX_SKILLS
+        link.rename(link.with_name('prior'))
+        _winapi.CreateJunction(str(self.source.parent), str(link))
+        self.assertEqual(self.link_audit(request)['activation_error'], 'activation-baseline-mismatch')
+        link.rename(link.with_name('second'))
+        _winapi.CreateJunction(str(self.root), str(link))
+        self.assertIn('codex.skill', self.link_audit(request)['unavailable_artifacts'])
+
+    def test_retained_local_source_binds_explicit_provenance_without_a_group_commit(self):
+        self.create_transaction('update', None)
+        self.magpie.selection = tuple(self.agents)
+        from install_skill_guarded_tree import tree_content_seal
+        receipt = json.loads(self.manifest.read_bytes())
+        source = dict(id='local-retained-current', upstream_path='.', ref='retained-local')
+        receipt['decision']['source'] = source
+        snapshot = self.manifest.with_name('decision-manifest.json')
+        snapshot.write_text(json.dumps(receipt['decision']), encoding='utf-8')
+        receipt['decision_manifest_snapshot']['sha256'] = delivery.file_hash(snapshot)
+        record = self.source / 'SOURCE.md'
+        record.write_text('\n'.join(['Skill: `current`', 'Source type: local-candidate',
+            'Source repository: `local candidate supplied by the user`', 'Ref: `retained-local`',
+            'Upstream path: `.`', f'Guarded transaction evidence: `{self.manifest.parent}`',
+            f'Decision manifest: `{snapshot}`']), encoding='utf-8')
+        receipt['directory_records'][0]['activated_payload_seal'] = tree_content_seal(self.source)
+        self.manifest.write_text(json.dumps(receipt), encoding='utf-8')
+        self.receipt('verify')
+        ledger = pathlib.Path(receipt['ledger'])
+        owner = dict(id=source['id'], type='local-candidate', repo='local candidate', ref=source['ref'],
+                     status='installed-by-guarded-wrapper', skills=['current'], last_checked_commit='f' * 40)
+        ledger.write_text(json.dumps(dict(sources=[owner])), encoding='utf-8')
+        result = self.status()
+        self.assertEqual((result['status'], result['individual_commit']), ('verified', None))
+        for change in [dict(type='github'), dict(ref='stale'), dict(repo='other')]:
+            ledger.write_text(json.dumps(dict(sources=[dict(owner, **change)])), encoding='utf-8')
+            self.assertEqual(self.status(code=1)['status'], 'review-required')
 
     def test_completed_run_is_superseded_only_by_an_intact_later_transaction(self):
         for phase in ('register', 'deliver', 'verify'):

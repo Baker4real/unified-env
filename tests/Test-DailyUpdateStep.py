@@ -280,6 +280,28 @@ class StepTests(unittest.TestCase):
                 self.assertEqual(drift['status'], 'drift')
                 self.assertEqual(drift[field], [names[-1]])
 
+        # Host-scoped skill (e.g. DSH-only skill under ~/.dsh/skills) is tracked separately, not stale.
+        dsh_skill = pathlib.Path.home() / '.dsh' / 'skills' / 'fixture-host-scoped-skill-check'
+        try:
+            dsh_skill.mkdir(parents=True, exist_ok=True)
+            (dsh_skill / 'SKILL.md').write_text('---\nname: fixture-host-scoped-skill-check\n---\n', encoding='utf-8')
+            (library / 'fixture-host-scoped-skill-check').mkdir(parents=True, exist_ok=True)
+            (library / 'fixture-host-scoped-skill-check' / 'SKILL.md').write_text('---\nname: fixture-host-scoped-skill-check\n---\n', encoding='utf-8')
+            cfg_scoped = self.root / 'library-host-scoped.json'
+            cfg_scoped.write_text(json.dumps({'skills': [
+                {'name': 'shared'},
+                {'name': 'fixture-host-scoped-skill-check', 'agents': ['dsh'], 'home': {'dir': str(dsh_skill)}}
+            ]}), encoding='utf-8')
+            scoped = run_probe((cfg_scoped, []))
+            self.assertEqual(scoped['status'], 'ok')
+            self.assertEqual(scoped['stale_registrations'], [])
+            self.assertEqual(scoped['host_scoped_registrations'], ['fixture-host-scoped-skill-check'])
+        finally:
+            if dsh_skill.is_dir():
+                for child in dsh_skill.iterdir():
+                    child.unlink(missing_ok=True)
+                dsh_skill.rmdir()
+
     @unittest.skipUnless(HOST_CHECKED.is_file(), 'host-installed Invoke-CheckedPowerShell is unavailable on CI')
     def test_magpie_skill_library_state_missing_drift_and_ok(self):
         script = ROOT / 'scripts/daily-update/Get-MagpieSkillLibraryState.ps1'

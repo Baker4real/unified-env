@@ -1,4 +1,4 @@
-// Claude Code PreToolUse guard (matchers PowerShell|Bash|mcp__terminal__run_in_terminal, Write|Edit and Grep|Glob;
+// Claude Code PreToolUse guard (matchers PowerShell|Bash|mcp__terminal__run_in_terminal, Write|Edit and Grep|Glob|Read;
 // the handoff-status mod pipes its hand_off calls here itself, see rule 24).
 // The Terminal panel tool types one line into the user's own PowerShell outside the MSIX package, so rules 8 and 11
 // skip it, the PowerShell-only rules apply to it and the Bash-only rules do not.
@@ -107,6 +107,7 @@
 //      servers (`python -m http.server`, `uvicorn`, `vite`, `flask`, `wrangler`, `http-server`, `serve`, `magpie web`).
 //      Only probes `netsh` when a command actually matches a local-bind target (zero overhead on other commands),
 //      fails open if `netsh` cannot run, and suggests an unexcluded port in the deny reason.
+//  33. Host configuration reads and searches with literal targets must use the bounded MCP inventory.
 // The Stop hook file is imported for rules 23 and 24 after stdin is read; if it fails to load or lacks the exports,
 // those two allow and the rest still run.
 // Each rule's scope, workarounds and live checks are documented in
@@ -2465,8 +2466,43 @@ function deny(reason) {
   }))
 }
 
+// Rule 33. Match content-bearing operations, not metadata or ordinary project configs.
+function sensitiveHostPath(path, recursive) {
+  const p = String(path).replaceAll('\\', '/').replace(/[/]+$/, '').toLowerCase()
+  if (/(?:^|[/])(?:[.]codex[/](?:[^/]+[.])?config[.]toml|[.]claude[/]settings[.]json|[.]claude[.]json|[.]gemini[/]config[/]mcp_config[.]json|magpie[/]library[.]json)$/.test(p)) return true
+  return recursive && /(?:^|[/])(?:[.]codex|[.]claude|[.]gemini(?:[/]config)?|magpie|[.]config)$/.test(p)
+}
+
+const HOST_CONFIG_GUIDE = '禁止直接展开宿主配置。仅查看 MCP 服务状态：python -B -I "D:/agents/projects/统一环境/modules/codex-host/Read-HostConfig.py" --path "<配置路径>"。不输出参数、地址或认证值。'
+
+function sensitiveTarget(path, cwd, recursive) {
+  if (typeof path !== 'string') return false
+  const absolute = win32.resolve(String(cwd || ''), path)
+  if (sensitiveHostPath(absolute, recursive)) return true
+  try { return sensitiveHostPath(realpathSync(absolute), recursive) } catch { return false }
+}
+
+function shellConfigRead(command, cwd) {
+  const search = /\b(?:rg|grep|[a-z]grep|select-string|sls|findstr)\b/i.test(command)
+  if (!search && !/\b(?:get-content|gc|cat|type|more|head|tail|bat|less|readall(?:text|lines|bytes)|readfile(?:sync)?|read_(?:text|bytes)|open)\b/i.test(command)) return false
+  // Parse literal path arguments, including nested command strings and quoted spaces.
+  const tokens = command.match(/[^\s"'`();,|]+|["'][^"']+["']/g) || []
+  const bare = command.split(/[\s"'`();,|]+/)
+  for (const token of [...tokens, ...bare]) {
+    const path = token.replace(/^["']|["']$/g, '').replace(/^(?:-(?:literal)?path:|--[^=]+=)/i, '')
+    if (!/(?:toml|json|[.]codex|[.]claude|[.]gemini|config|magpie|[.])[\\/]*$/i.test(path)) continue
+    if (sensitiveTarget(path, cwd, search)) return true
+  }
+  return search && sensitiveHostPath(cwd, true) && !bare.some(s => /[\\/]/.test(s))
+}
+
 export function evaluate(payload, io = defaultIo) {
   const tool = String(payload?.tool_name || '')
+  if (tool === 'Read' || tool === 'Grep') {
+    const args = payload?.tool_input
+    const paths = tool === 'Read' ? args?.file_path : args?.path ?? '.'
+    if ([].concat(paths).some(path => sensitiveTarget(path, payload?.cwd, tool === 'Grep'))) return HOST_CONFIG_GUIDE
+  }
   if (tool === 'Grep' || tool === 'Glob') return searchToolReason(tool, payload)
   // Rules 18 and 27: direct writes to the active skills root or generated AGENTS.md/CLAUDE.md files; rules 20 and 26 for scripts.
   if (tool === 'Write' || tool === 'Edit') {
@@ -2479,6 +2515,7 @@ export function evaluate(payload, io = defaultIo) {
   const command = String(payload?.tool_input?.command || '')
   const terminal = tool === TERMINAL_TOOL
   if (!command || (tool !== 'PowerShell' && tool !== 'Bash' && !terminal)) return null
+  if (shellConfigRead(command, payload?.cwd)) return HOST_CONFIG_GUIDE
 
   // First, so `Remove-Item HKCU:\x -Recurse` gets the registry reason rather than the safe-tree-delete one.
   // The Terminal panel's shell runs outside the MSIX package, where HKCU writes and installers are real.
@@ -2578,6 +2615,17 @@ if (IS_MAIN && process.argv.includes('--self-test')) {
   // Rule 8 only runs under Claude Desktop; a case's fourth element is the environment it sees.
   const desktop = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }
   const cases = [
+    ['Grep', { path: 'D:/fixture/.codex/config.toml', pattern: '[mcp_servers]' }, true],
+    ['Grep', { cwd: 'D:/fixture/.codex' }, true],
+    ['Read', { file_path: '~/.claude/settings.json' }, true],
+    ['Read', { file_path: 'project/config.toml' }, false],
+    ['PowerShell', 'Get-Content -Raw "D:/fixture home/.codex/config.toml"', true],
+    ['PowerShell', 'Select-String foo -Path .gemini/config/mcp_config.json', true],
+    ['PowerShell', '[IO.File]::ReadAllText("D:/fixture/magpie/library.json")', true],
+    ['PowerShell', 'Get-FileHash ~/.codex/config.toml', false],
+    ['Bash', 'rg foo ~/.codex', true],
+    ['Bash', 'cat ./config.toml', false],
+    ['Bash', 'python -B -I Read-HostConfig.py --path ~/.codex/config.toml', false],
     ['PowerShell', 'Remove-Item -Recurse -Force D:\\x', true],
     ['PowerShell', 'rm -r .\\build', true],
     ['PowerShell', 'Get-ChildItem x | Remove-Item -Recurse', true],

@@ -23,6 +23,7 @@ $library = [ordered]@{
     registered_skill_count = 0
     duplicate_registrations = @()
     stale_registrations = @()
+    host_scoped_registrations = @()
     missing_in_library = @()
     broken_library_links = @()
     applied_hosts = @()
@@ -48,11 +49,40 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
         # Project only skill names and applied host keys; never inspect mcp credentials.
         $registeredSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $duplicates = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $hostScopedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $userHomeRoot = [Environment]::GetFolderPath('UserProfile')
+        $hostSkillRoots = @{
+            dsh = @(Join-Path $userHomeRoot '.dsh\skills')
+            claude = @(Join-Path $userHomeRoot '.claude\skills')
+            antigravity = @((Join-Path $userHomeRoot '.gemini\config\skills'), (Join-Path $userHomeRoot '.gemini\antigravity\skills'))
+        }
         foreach ($entry in @($skillsProp.Value)) {
             if ($null -eq $entry) { throw 'Null skill entry.' }
             $entryName = [string]($entry.PSObject.Properties['name']?.Value)
             if ([string]::IsNullOrWhiteSpace($entryName)) { throw 'Skill entry missing name.' }
             if (-not $registeredSet.Add($entryName)) { [void]$duplicates.Add($entryName) }
+            $agentsProp = $entry.PSObject.Properties['agents']
+            $entryAgents = @(if ($null -ne $agentsProp -and $null -ne $agentsProp.Value) {
+                $agentsProp.Value | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace($_) }
+            })
+            $homeProp = $entry.PSObject.Properties['home']
+            $homeDir = if ($null -ne $homeProp -and $null -ne $homeProp.Value) {
+                $dirProp = $homeProp.Value.PSObject.Properties['dir']
+                if ($null -ne $dirProp -and $null -ne $dirProp.Value) { [string]$dirProp.Value } else { '' }
+            } else { '' }
+            if ($entryAgents.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($homeDir) -and $hostSkillRoots.ContainsKey($entryAgents[0])) {
+                $allowedRoots = $hostSkillRoots[$entryAgents[0]]
+                $matchedHostRoot = $false
+                foreach ($root in $allowedRoots) {
+                    $expectedDir = Join-Path $root $entryName
+                    if ($homeDir.TrimEnd('\','/').Equals($expectedDir.TrimEnd('\','/'), [StringComparison]::OrdinalIgnoreCase) -and
+                        (Test-Path -LiteralPath (Join-Path $expectedDir 'SKILL.md') -PathType Leaf)) {
+                        $matchedHostRoot = $true
+                        break
+                    }
+                }
+                if ($matchedHostRoot) { [void]$hostScopedSet.Add($entryName) }
+            }
         }
 
         $appliedProp = $doc.PSObject.Properties['applied']
@@ -81,7 +111,8 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
                 Test-Path -LiteralPath (Join-Path $_.FullName 'SKILL.md') -PathType Leaf
             }
         }).Count
-        $stale = @($registeredSet | Where-Object { $_ -notin $activeNames } | Sort-Object)
+        $hostScoped = @($registeredSet | Where-Object { $_ -notin $activeNames -and $hostScopedSet.Contains($_) } | Sort-Object)
+        $stale = @($registeredSet | Where-Object { $_ -notin $activeNames -and -not $hostScopedSet.Contains($_) } | Sort-Object)
         $missingInLib = @(foreach ($skillName in $activeNames) {
             if (-not $registeredSet.Contains($skillName)) { $skillName }
         })
@@ -101,6 +132,7 @@ if (Test-Path -LiteralPath $LibraryPath -PathType Leaf) {
         $library.registered_skill_count = $registeredSet.Count
         $library.duplicate_registrations = @($duplicates | Sort-Object | Select-Object -First 20)
         $library.stale_registrations = @($stale | Select-Object -First 20)
+        $library.host_scoped_registrations = @($hostScoped | Select-Object -First 20)
         $library.missing_in_library = @($missingInLib | Select-Object -First 20)
         $library.broken_library_links = @($brokenLinks | Select-Object -First 20)
         $library.applied_hosts = $appliedHosts

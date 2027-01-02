@@ -41,6 +41,8 @@ MAGPIE_SCOPED_WRITER = Path(r"D:\Dev\tools\magpie-scoped-library\magpie-scoped-l
 MAGPIE_COPY_AGENTS = frozenset(("antigravity", "claude-desktop"))
 MAGPIE_SCOPED_VERSION_RE = re.compile(rb"^magpie v\d+\.\d+\.\d+\+libraryscope\.1$")
 MAGPIE_AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+OFFICE_SKILL_ROOT = Path("D:/Codex/.codex/skills")
+OFFICE_MAGPIE_LIBRARY = Path("D:/Apps/Magpie/data/library.json")
 
 
 def read_only_relative_paths(root: Path) -> list[str]:
@@ -261,9 +263,16 @@ def magpie_library_visibility(*, names: list[str], skill_root: Path) -> dict[str
         return {"status": "unknown", "reason": "check-failed"}
 
 
+def _magpie_library_path(skill_root: Path) -> Path:
+    if skill_root == OFFICE_SKILL_ROOT and socket.gethostname().upper() == "PC-20250421IVIW":
+        _base.ensure_no_reparse_ancestors(OFFICE_MAGPIE_LIBRARY, label="Magpie portable library")
+        return OFFICE_MAGPIE_LIBRARY
+    return MAGPIE_LIBRARY
+
+
 def _magpie_library_visibility(*, names: list[str], skill_root: Path) -> dict[str, Any]:
     try:
-        data = MAGPIE_LIBRARY.read_bytes()
+        data = _magpie_library_path(skill_root).read_bytes()
     except FileNotFoundError:
         return {"status": "unknown", "reason": "library-not-found"}
     except OSError:
@@ -502,7 +511,8 @@ def _magpie_sync_copy_hosts(
     if not isinstance(magpie_library, dict) or magpie_library.get("status") != "present":
         return {"status": "skipped", "reason": "library-not-present"}
     try:
-        data = MAGPIE_LIBRARY.read_bytes()
+        library_path = _magpie_library_path(skill_root)
+        data = library_path.read_bytes()
     except FileNotFoundError:
         return {"status": "skipped", "reason": "library-not-found"}
     except OSError:
@@ -519,6 +529,9 @@ def _magpie_sync_copy_hosts(
         return {"status": "skipped", "reason": skip_reason}
     if not targets:
         return {"status": "not-needed"}
+    # The scoped writer is bound to the normal XDG state, not the portable installation.
+    if library_path == OFFICE_MAGPIE_LIBRARY:
+        return {"status": "failed", "reason": "portable-library-read-only"}
     if os.name != "nt":
         return {"status": "skipped", "reason": "windows-required"}
     if not MAGPIE_SCOPED_WRITER.is_file():

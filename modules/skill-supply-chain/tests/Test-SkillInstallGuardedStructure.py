@@ -6,7 +6,7 @@ from __future__ import annotations
 import ast
 import re
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -142,6 +142,16 @@ class InstallerStructureTests(unittest.TestCase):
         first_import = min(body.index(node) for node in installer_imports(entry))
         self.assertLess(bytecode, first_import, "bytecode must be off before installer modules load")
         self.assertLess(path_insert, first_import, "the entry directory must be importable first")
+
+    def test_system_package_identity_excludes_retired_tools_root(self) -> None:
+        retired = PureWindowsPath("D:/Codex", "tools")
+        provider = IMPLEMENTATION_ROOT / "system_package_identity.py"
+        for node in ast.walk(parse(provider)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                self.assertFalse(
+                    PureWindowsPath(node.value).is_relative_to(retired),
+                    f"{provider.name}:{node.lineno}: retired runtime path {node.value!r}",
+                )
 
     def test_deployment_closure_lists_every_installer_module(self) -> None:
         match = re.search(r"\$sourceFiles = @\((.*?)\n\)", DEPLOY_SCRIPT.read_text(encoding="utf-8"), re.S)

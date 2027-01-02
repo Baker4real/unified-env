@@ -72,8 +72,11 @@ and RUNNING background tasks reconcile with SYSTEM_MESSAGE completion notices by
 Harness background jobs reconcile pwsh launch markers and job_output results by explicit job_id,
 not callId or adjacency. job_output accepts its final status trailer or complete {text, job}
 transport projection with a matching job ID; stdout status/exitCode examples remain data.
-Completion notices require user/message source kind=tool-jobs, form=notice, a complete generated
-header and a previously observed job ID. Unknown/truncated/mismatched evidence leaves jobs pending.
+For run_code, match an explicit background pwsh dispatch to job/registered by root, subcall and
+job ID; outer text and foreground stdout are not launch proof. A complete tool-jobs/notice
+user/message with matching job kind and ID prefix reports its own outcome even without a launch
+(uncorrelated). Only the same job ID can resolve pending work. Use --expected-exit LINE:CODE on
+the notice line to distinguish an expected nonzero completion from a failure.
 Notice failures are separate from failed tool results; notice replays and historical replaces
 follow the same observation rules. A job_output read error does not prove that its job settled.
 Turns that ended without a final assistant reply cover only Harness logs with turn/start records;
@@ -610,6 +613,29 @@ def dsh_failed(text):
 DSH_JOB_STATUS = re.compile(r'\[status: (running|stopping|completed|failed|killed)(?:, ([^\r\n]*))?\]')
 
 
+def dsh_run_code_exit(text, arguments):
+    """Only the final renderer line is a candidate; run_code can inspect arbitrary data."""
+    body, _, tail = text.rstrip('\r\n').rpartition('\n')
+    match = re.fullmatch(r'\[exit code: (-?[1-9][0-9]{0,9})\]', tail)
+    if not match or not (body.rstrip('\r') == '(no output)' or re.search(r'(?m)^\[stderr\]\r?$', body)):
+        return None
+    program = arguments.get('code') if isinstance(arguments, dict) else None
+    if not isinstance(program, str) or tail in program:
+        return None
+    # Commands reading a saved transcript may reproduce even the complete renderer framing.
+    if re.search(r'''(?i)(?:\bcommand|["']command["'])\s*:\s*["'`]\s*(?:Get-Content|cat|type|gc)\b''', program):
+        return None
+    # Ignore quoted calls and comments; only a single direct, unprojected inspect binds the exit to pwsh.
+    masked = re.sub(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/''', ' ', program)
+    if re.fullmatch(r'\s*inspect\s*\(\s*await\s+tools\.pwsh\s*\(\s*\{[^()]*\}\s*\)\s*\)\s*;?\s*', masked):
+        return int(match[1]), 'inner pwsh', True
+    # REPL helpers can hide the tool call. Do not infer its identity or interpret content-tool output.
+    if not re.search(r'\btools\b', masked) and re.search(
+            r'\binspect\s*\(\s*await\s+[\w$]+\s*\([^()]*\)\s*\)\s*;?\s*\Z', masked):
+        return int(match[1]), 'unverified exit trailer', False
+    return None
+
+
 def dsh_job_outcome(name, text, arguments):
     """Read job transport metadata, never status-like strings inside stdout."""
     if name == 'pwsh':
@@ -649,15 +675,32 @@ def dsh_job_outcome(name, text, arguments):
     return job_id, state, code
 
 
+def dsh_ptc_launch(data, registrations):
+    """A foreground pwsh also registers a job, and its stdout can quote a launch."""
+    args = data.get('arguments')
+    if (data.get('name') != 'pwsh' or data.get('isError') is not False
+            or not isinstance(args, dict) or args.get('run_in_background') is not True):
+        return None
+    parent, sub = data.get('parentCallId'), data.get('subCallId')
+    if not isinstance(parent, str) or not parent or parent != data.get('rootCallId'):
+        return None
+    if not isinstance(sub, str) or not sub.startswith(parent + ':ptc:'):
+        return None
+    launch = re.fullmatch(r'started background job (pwsh-[\w-]+)', content_text(data.get('content')))
+    if launch and registrations.get(launch[1]) == (parent, sub):
+        return launch[1]
+    return None
+
+
 def dsh_job_notice(text):
     """The generated header is metadata; the optional Output body remains data."""
     head, newline, _body = text.partition('\n')
-    notice = re.fullmatch(r'background job ([\w-]+) \([^\r\n]*\) finished '
+    notice = re.fullmatch(r'background job (([\w-]+)-[\w]+) \(\2: [^\r\n]*\) finished '
                           r'(\[status: [^\r\n]+\])\. '
                           r'(Output:|No new output\.|Read its output with job_output\.)', head.rstrip('\r'))
-    if not notice or bool(newline) != (notice[3] == 'Output:'):
+    if not notice or bool(newline) != (notice[4] == 'Output:'):
         return None
-    outcome = dsh_job_outcome('job_output', notice[2], {'job_id': notice[1]})
+    outcome = dsh_job_outcome('job_output', notice[3], {'job_id': notice[1]})
     return outcome if outcome and outcome[1] in ('completed', 'failed', 'killed') else None
 
 
@@ -1428,7 +1471,9 @@ def cmd_audit(args):
     dsh_observations = set()
     dsh_result_messages = set()
     dsh_arguments, dsh_known_jobs = {}, set()
+    dsh_registrations = {}
     dsh_notices, dsh_notice_messages, notice_errors = set(), set(), []
+    notice_successes, uncorrelated_notices = [], []
     turn_bounds, open_turn, silent_turns, unpaired_turns, last_number = False, None, [], 0, 0
     for number, record in read_records(path):
         if args.to_line is not None and number > args.to_line:
@@ -1449,7 +1494,18 @@ def cmd_audit(args):
         if is_dsh_record(record) and not (isinstance(surface_op, dict) and surface_op.get("op") == "replace"):
             # A replace rewrites history; only new records move a turn toward or away from a reply.
             sort, data = record["type"], record["data"]
-            if sort == "turn/start":
+            if sort == 'job/registered' and data.get('kind') == 'pwsh':
+                job_id, call = data.get('jobId'), data.get('toolCall')
+                if isinstance(job_id, str) and isinstance(call, dict):
+                    dsh_registrations[job_id] = (call.get('rootCallId'), call.get('callId'))
+            elif sort == 'tool/ptc-dispatch':
+                job_id = dsh_ptc_launch(data, dsh_registrations)
+                if job_id and job_id not in dsh_known_jobs:
+                    dsh_known_jobs.add(job_id)
+                    if not before_range:
+                        active_pending['dsh-job', job_id].append(
+                            f'L{number} run_code/pwsh: DSH job {job_id} status=running')
+            elif sort == "turn/start":
                 turn_bounds = True
                 if open_turn is not None and not before_range:
                     unpaired_turns += 1  # its turn/end never came before the next turn/start
@@ -1556,8 +1612,6 @@ def cmd_audit(args):
                 dsh_notices.add(identity)
                 job_name = 'background-job notice'
                 job_outcome = dsh_job_notice(block.text)
-                if job_outcome and job_outcome[0] not in dsh_known_jobs:
-                    job_outcome = None
             if before_range:
                 continue
             if job_outcome:
@@ -1566,15 +1620,21 @@ def cmd_audit(args):
                 if code is not None:
                     row += f' exit_code={code}'
                 key = ('dsh-job', job_id)
-                if state in ('running', 'stopping'):
+                if job_notice and job_id not in dsh_known_jobs:
+                    row += ' (uncorrelated)'
+                    uncorrelated_notices.append(row)
+                elif state in ('running', 'stopping'):
                     active_pending[key].append(row)
                 else:
                     terminal = f'L{number} status={state}' + (f' exit_code={code}' if code is not None else '')
                     resolved.extend(f'{old} -> {terminal}' for old in active_pending.pop(key, []))
-                if state in ('failed', 'killed') or code not in (None, 0):
+                annotated = code not in (None, 0) and (number, code) in expectations
+                if state in ('failed', 'killed') or (code not in (None, 0) and not (job_notice and annotated)):
                     (notice_errors if job_notice else errors).append(row)
+                elif job_notice and code == 0:
+                    notice_successes.append(row)
                 if code not in (None, 0):
-                    if (number, code) in expectations:
+                    if annotated:
                         expected.append(row)
                         used_expectations.add((number, code))
                     else:
@@ -1629,6 +1689,16 @@ def cmd_audit(args):
                 if failed:
                     errors.append(f"L{number} {record_stamp(record)} {name} [{about}] "
                                   f"{' '.join(block.text.split())[:args.width]}")
+                elif is_dsh_record(record) and name == 'run_code' and block.call_id:
+                    outcome = dsh_run_code_exit(block.text, dsh_arguments.get(block.call_id))
+                    if outcome:
+                        code, source, trusted = outcome
+                        row = f'L{number} {name}: {source} exit_code={code}'
+                        if (number, code) in expectations:
+                            expected.append(row)
+                            used_expectations.add((number, code))
+                        else:
+                            (nonzero if trusted else reported).append(row)
                 if is_ag and ag_task_launch:
                     active_pending[("ag-task", ag_task_launch)].append(
                         f"L{number} {name}: background task {ag_task_launch}")
@@ -1725,6 +1795,11 @@ def cmd_audit(args):
                 (f"resolved asynchronous observations: {len(resolved)}", resolved),
                 (f"unclassified result formats: {len(unknown)}", unknown),
                 (f"slow calls (over {args.slow:g}s): {len(slow)}", slow)]
+    if others['background-job notice']:
+        sections[1:1] = [
+            (f"successful background job notices: {len(notice_successes)}", notice_successes),
+            (f"uncorrelated background job notices: {len(uncorrelated_notices)}", uncorrelated_notices),
+        ]
     if api_errors:
         sections.insert(1, (f"API error records: {len(api_errors)}", api_errors))
     if turn_bounds:

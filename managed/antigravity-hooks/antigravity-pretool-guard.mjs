@@ -51,6 +51,12 @@ export function translatePayload(input) {
       cwd
     }
   }
+  if (name === 'read_file' || name === 'view_file') {
+    return { tool_name: 'Read', tool_input: { file_path: args.Path ?? args.TargetFile ?? args.AbsolutePath }, cwd }
+  }
+  if (name === 'grep_search') {
+    return { tool_name: 'Grep', tool_input: { path: args.SearchPaths ?? args.SearchPath ?? args.Path }, cwd }
+  }
   if (name === 'write_file') {
     return {
       tool_name: 'Write',

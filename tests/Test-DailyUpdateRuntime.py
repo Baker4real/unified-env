@@ -56,6 +56,8 @@ class RuntimeHealthTests(unittest.TestCase):
              'toolsList': {'ok': True, 'count': 5}, 'query': {'ok': True, 'method': method}}
             for name, method in [('serena', 'find_file'), ('codegraph', 'codegraph_explore')]
         ]
+        rows[1]['runtime'] = {'magpie_ok': True, 'pinned_version': '2.1.0',
+                              'package_version': '2.1.0', 'cli_version': '2.1.0'}
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'mcp-smoke-result.json'
 
@@ -117,11 +119,44 @@ class RuntimeHealthTests(unittest.TestCase):
 
 
 class McpQueryTests(unittest.TestCase):
-    # Only substitute the Windows process boundary. Exercise the shipped CLI,
+    # Substitute only the external Windows processes and installed release files. Exercise the shipped CLI,
     # JSON-RPC client, files and exit handling, including on non-Windows CI.
     PRELOAD = r'''
 const cp = require('node:child_process');
 const original = cp.spawn;
+const fs = require('node:fs');
+const path = require('node:path');
+const readFile = fs.readFileSync;
+const managed = 'D:\\agents\\tooling\\codegraph\\';
+fs.readFileSync = (file, ...args) => {
+  if (typeof file === 'string' && file.startsWith(managed)) {
+    file = path.join(process.env.MCP_BUNDLE, ...file.slice(managed.length).split('\\'));
+  }
+  return readFile(file, ...args);
+};
+const pwsh = "D:\\Dev\\runtimes\\PowerShell\\current\\pwsh.exe";
+const cgArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+  "D:\\agents\\tooling\\codegraph\\current\\bin\\codegraph.ps1", 'serve', '--mcp'];
+const cgEnv = { CODEGRAPH_NO_DAEMON: '0', CODEGRAPH_TELEMETRY: '0' };
+cp.spawnSync = (exe, args, options) => {
+  const mode = process.env.MCP_FIXTURE;
+  if (exe === pwsh) {
+    if (JSON.stringify(args) !== JSON.stringify([...cgArgs.slice(0, -2), '--version'])
+        || options.env.CODEGRAPH_TELEMETRY !== '0') throw Error('unexpected version command');
+    const stdout = mode === 'cli-drift' ? '1.0.1' : mode === 'cli-noise' ? 'private-note\n1.0.0' : '1.0.0\r\n';
+    return {status: mode === 'cli-failed' ? 5 : 0, stdout, stderr:'private-note'};
+  }
+  if (exe !== 'magpie.com' || args.join(' ') !== 'library mcp show codegraph') throw Error('unexpected CLI');
+  const config = {name: 'codegraph', transport: 'stdio', command: pwsh, args: cgArgs, env: cgEnv};
+  const shared = {...config, command: 'private-note'};
+  if (mode === 'bad-command') config.command = 'private-note';
+  if (mode === 'bad-args') config.args = [...cgArgs.slice(0, -1), '--mcp\nprivate-note'];
+  if (mode === 'bad-telemetry') config.env = {...cgEnv, CODEGRAPH_TELEMETRY:'1'};
+  if (mode === 'bad-daemon') config.env = {...cgEnv, CODEGRAPH_NO_DAEMON:0};
+  if (mode === 'extra-env') config.env = {...cgEnv, EXTRA:'private-note'};
+  if (mode !== 'query') shared.command = pwsh;
+  return { status: mode === 'magpie-failed' ? 4 : 0, stdout: JSON.stringify({...config, shared}), stderr:'private-note' };
+};
 if (process.env.MCP_FIXTURE === 'timeout') {
   const schedule = global.setTimeout;
   global.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 60000 ? 150 : ms, ...args);
@@ -137,8 +172,10 @@ function server(name, mode) {
   lines.on('line', line => {
     const {id, method, params} = JSON.parse(line);
     if (method === 'notifications/initialized') return;
+    const version = name !== 'codegraph' ? '2.1.0' : mode === 'old-server' ? '0.9.9'
+      : mode === 'private-server' ? 'private-note' : '1.0.0';
     if (method === 'initialize') return write({id, result: {
-      serverInfo: {name, version:'1.0.0'}, protocolVersion:'2024-11-05', capabilities:{tools:{}}}});
+      serverInfo: {name, version}, protocolVersion:'2024-11-05', capabilities:{tools:{}}}});
     if (method === 'tools/list') return write({id, result:{tools:tools.map(name => ({name}))}});
     if (method !== 'tools/call' || mode === 'legacy') process.exit(9);
     const args = params.arguments;
@@ -176,12 +213,19 @@ function server(name, mode) {
 }
 cp.spawn = (exe, args, options) => {
   const isSerena = args.includes('start-mcp-server');
+  if (!isSerena && process.env.MCP_FIXTURE === 'spawn-error') throw Error('private-note');
+  if (!isSerena && process.env.MCP_FIXTURE === 'launch-telemetry') options.env.CODEGRAPH_TELEMETRY = '1';
+  if (!isSerena && process.env.MCP_FIXTURE === 'launch-args') args = [...args, 'private-note'];
+  if (!isSerena && process.env.MCP_FIXTURE === 'missing-artifact') process.exit(1);
   if (isSerena) {
     if (!/(?:^|[\\/])pwsh\.exe$/i.test(exe) || !args.includes('-File') || !args.some(a => /start-serena-mcp\.ps1$/i.test(a))) {
       throw Error('unexpected serena process');
     }
-  } else if (exe !== 'cmd.exe') {
-    throw Error('unexpected process');
+  } else {
+    // Distinct fixture exits survive a rejected launch even when no JSONL was written.
+    if (exe !== pwsh || JSON.stringify(args) !== JSON.stringify(cgArgs)) process.exit(81);
+    if (options.env.CODEGRAPH_TELEMETRY !== '0') process.exit(82);
+    if (options.env.CODEGRAPH_NO_DAEMON !== '0') process.exit(83);
   }
   const name = isSerena ? 'serena' : 'codegraph';
   return original(process.execPath, ['-e', `(${server})('${name}', '${process.env.MCP_FIXTURE}')`], options);
@@ -198,22 +242,42 @@ cp.spawn = (exe, args, options) => {
     def tearDownClass(cls):
         cls._preload_dir.cleanup()
 
-    def probe(self, mode):
+    def probe(self, mode, target=None, *, expected_reason=None):
         with tempfile.TemporaryDirectory() as tmp:
             directory = pathlib.Path(tmp)
+            package = directory / 'releases/1.0.0/node_modules/@colbymchenry/codegraph-win32-x64/package.json'
+            package.parent.mkdir(parents=True)
+            package.write_text(json.dumps({'name': 'other' if mode == 'wrong-package' else '@colbymchenry/codegraph-win32-x64',
+                                           'version': '0.9.9' if mode == 'package-drift' else '1.0.0'}), encoding='utf-8')
+            launcher = directory / 'current/bin/codegraph.ps1'
+            launcher.parent.mkdir(parents=True)
+            pin = "$release = '1.0.0'\n"
+            if mode == 'ambiguous-pin':
+                pin += "$release = '0.9.9'\n"
+            launcher.write_text(pin, encoding='utf-8')
             cmd = [sys.executable, '-B', SPEC.origin, 'mcp', '--out-dir', str(directory / 'out')]
             if mode != 'legacy':
                 cmd.append('--query')
+            if target is not None:
+                cmd.extend(['--expected-codegraph-version', target])
             child = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=15,
                                    env=dict(os.environ, NODE_OPTIONS=f'--require="{self._preload.as_posix()}"',
-                                            MCP_FIXTURE=mode))
-            self.assertEqual(child.stderr, '')
+                                            MCP_FIXTURE=mode, MCP_BUNDLE=tmp))
+            self.assertFalse(child.stderr, f'unexpected MCP stderr (exit {child.returncode})')
+            self.assertTrue(child.stdout, f'no MCP status (exit {child.returncode})')
             result = json.loads(child.stdout)
-            self.assertEqual(result, json.loads((directory / 'out/mcp-health.json').read_text(encoding='utf-8')))
-            raw = (directory / 'out/mcp-smoke-result.json').read_text(encoding='utf-8')
+            rejected = {81: 'codegraph-args-mismatch', 82: 'codegraph-telemetry-mismatch',
+                        83: 'codegraph-daemon-mismatch'}
+            reason = rejected.get(result.get('exit_code'), result.get('protocol', {}).get('reason'))
+            self.assertEqual((child.returncode, reason), (int(expected_reason is not None), expected_reason))
+            health, smoke = directory / 'out/mcp-health.json', directory / 'out/mcp-smoke-result.json'
+            self.assertTrue(health.is_file(), 'missing-mcp-health')
+            self.assertTrue(smoke.is_file(), 'missing-mcp-smoke-result')
+            self.assertEqual(result, json.loads(health.read_text(encoding='utf-8')))
+            raw = smoke.read_text(encoding='utf-8')
             self.assertEqual(len(raw.splitlines()), 2)
             for private in ('private-note', '1234abcd', 'def check_magpie'):
-                self.assertNotIn(private, raw + child.stdout)
+                self.assertFalse(private in raw + child.stdout, 'private probe data in MCP evidence')
             return child.returncode, result
 
     @staticmethod
@@ -232,16 +296,63 @@ cp.spawn = (exe, args, options) => {
             code_q, result_q = f_query.result()
             code_l, result_l = f_legacy.result()
         self.assertEqual((code_q, result_q['ok'], result_q['query_ok']), (0, True, True))
+        self.assertTrue(result_q['codegraph']['magpie_ok'])
+        for source in ('expected_version', 'pinned_version', 'package_version', 'cli_version', 'server_version'):
+            self.assertEqual(result_q['codegraph'][source], '1.0.0')
         self.assertEqual([r['query'] for r in result_q['protocol']['servers']], ['find_file', 'codegraph_explore'])
         self.assertEqual((code_l, result_l['ok']), (0, True))
         self.assertNotIn('query_ok', result_l)
+
+    def test_probe_distinguishes_rejected_launch_from_missing_artifact(self):
+        for mode, reason in [('launch-telemetry', 'codegraph-telemetry-mismatch'),
+                             ('launch-args', 'codegraph-args-mismatch'),
+                             ('missing-artifact', 'missing-or-invalid-result')]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(AssertionError, reason):
+                self.probe(mode)
+
+    def test_spawn_failure_has_a_safe_reason_and_two_rows(self):
+        code, result = self.probe('spawn-error', expected_reason='launch-failed')
+        self.assertEqual((code, result['ok'], result['query_ok']), (1, False, False))
+        self.assertEqual(result['protocol'], {'ok': False, 'reason': 'launch-failed', 'server': 'codegraph'})
+
+    def test_explicit_target_must_match_the_managed_release(self):
+        code, result = self.probe('query', '1.0.1', expected_reason='codegraph-target-mismatch')
+        self.assertEqual((code, result['query_ok'], result['protocol']['reason']),
+                         (1, False, 'codegraph-target-mismatch'))
+        code, result = self.probe('query', '1.0.0')
+        self.assertEqual((code, result['codegraph']['expected_version'], result['codegraph']['ok']),
+                         (0, '1.0.0', True))
+
+    def test_magpie_launch_contract_uses_local_settings_only(self):
+        modes = {'bad-command': 'codegraph-command-mismatch', 'bad-args': 'codegraph-args-mismatch',
+                 'bad-telemetry': 'codegraph-telemetry-mismatch', 'bad-daemon': 'codegraph-daemon-mismatch',
+                 'extra-env': 'codegraph-env-mismatch', 'magpie-failed': 'codegraph-magpie-failed'}
+        self.assert_probe_failures(modes)
+
+    def test_codegraph_query_requires_one_pinned_installed_cli_and_server_version(self):
+        modes = {'ambiguous-pin': 'codegraph-pin-invalid', 'wrong-package': 'codegraph-package-mismatch',
+                 'package-drift': 'codegraph-package-mismatch', 'cli-drift': 'codegraph-cli-mismatch',
+                 'cli-failed': 'codegraph-cli-failed', 'cli-noise': 'codegraph-cli-mismatch',
+                 'old-server': 'codegraph-server-mismatch', 'private-server': 'initialize-failed'}
+        self.assert_probe_failures(modes)
+
+    def assert_probe_failures(self, modes):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._inner_pool_workers(4)) as pool:
+            futures = {mode: pool.submit(self.probe, mode, expected_reason=reason) for mode, reason in modes.items()}
+            for mode, reason in modes.items():
+                with self.subTest(mode=mode):
+                    code, result = futures[mode].result()
+                    self.assertEqual((code, result['ok'], result['query_ok']), (1, False, False))
+                    self.assertEqual(result['protocol'], {'ok': False, 'reason': reason, 'server': 'codegraph'})
 
     def test_query_rejects_errors_unrelated_hits_and_missing_replies(self):
         modes = ('echo', 'wrong-path', 'wrong-project', 'early-close', 'wrong-id', 'timeout',
                  'rpc-error', 'tool-error', 'sdk-fields', 'invalid-flag', 'null-flag')
         workers = self._inner_pool_workers(4)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(self.probe, modes))
+            futures = [pool.submit(self.probe, mode, expected_reason='timeout' if mode == 'timeout' else 'query-failed')
+                       for mode in modes]
+            outcomes = [future.result() for future in futures]
         for mode, (code, result) in zip(modes, outcomes):
             with self.subTest(mode=mode):
                 self.assertEqual((code, result['ok'], result['query_ok']), (1, False, False))
@@ -253,6 +364,8 @@ cp.spawn = (exe, args, options) => {
                      'serverInfo': {'name': name, 'version': '1.0.0'}}, 'toolsList': {'ok': True, 'count': 5},
                      'query': {'ok': True, 'method': method}}
                     for name, method in [('serena', 'find_file'), ('codegraph', 'codegraph_explore')]]
+            rows[1]['runtime'] = {'magpie_ok': True, 'pinned_version': '1.0.0',
+                                  'package_version': '1.0.0', 'cli_version': '1.0.0'}
             result_file = path / 'mcp-smoke-result.json'
             result_file.write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
             # A synthetic child can finish within the Windows filesystem clock tick.

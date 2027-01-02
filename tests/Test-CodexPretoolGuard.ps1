@@ -63,13 +63,14 @@ Assert-True (Test-Path -LiteralPath $guardPath -PathType Leaf) '缺少 codex-pre
 
 $selfTest = & $node $guardPath --self-test
 Assert-Equal $LASTEXITCODE 0 "codex guard --self-test 必须成功：$selfTest"
-Assert-True ($selfTest -match '18/18 passed') "self-test 用例计数不符：$selfTest"
+Assert-True ($selfTest -match '20/20 passed') "self-test 用例计数不符：$selfTest"
 
 # 验证经 pwsh -NoProfile -Command（与 Codex command_runner.rs Windows 实际调用链一致）的 deny / allow / 容错。
 $viaPwsh = Test-Path -LiteralPath $pwsh -PathType Leaf
 
 $denyCases = @(
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = "& 'D:\Apps\magpie\magpie.com' provider models ai -deepseek-v4.1-flash-1214" }; cwd = 'D:\agents\projects\misc' },
+    @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'rg -n mcp D:/fixture/.codex/config.toml' }; cwd = 'D:/fixture' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'java -Dfoo.bar=1 Main' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'gh issue view 1 --json number,title' }; cwd = 'D:\agents\projects\misc' },
     @{ hook_event_name = 'PreToolUse'; tool_name = 'Bash'; tool_input = @{ command = 'rg -n foo D:\agents\x\*.js' }; cwd = 'D:\agents\projects\misc' },

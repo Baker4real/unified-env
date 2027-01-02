@@ -32,6 +32,22 @@ function checkMenu(skills, isUserInvocable) {
     user_invocable: menu.length, user_only: menu.filter(skill => skill.invocation.modelInvocable === false).length };
 }
 
+function enabledRows(entries, name) {
+  requireCondition(Array.isArray(entries), 'invalid-preset-entries');
+  return entries.flatMap(row => {
+    if (row.name !== name && row.group !== true) return [];
+    if (row.disabled === true) return [];
+    requireCondition(row.disabled == null || row.disabled === false, 'unknown-preset-activation');
+    return row.group ? enabledRows(row.config, name) : [row];
+  });
+}
+
+function skillProviders(row) {
+  const providers = enabledRows(row.config.plugins, packageName);
+  requireCondition(providers.length <= 1, 'ambiguous-filesystem-provider');
+  return providers;
+}
+
 async function probe() {
   requireCondition(profile === 'desktop' && [install, home, cwd].every(p => p && isAbsolute(p)), 'desktop-profile-unavailable');
   const anchor = join(install, 'package.json');
@@ -46,10 +62,18 @@ async function probe() {
     name: profile, dir, installAnchor: anchor, home, overlays: [], overlayPaths: [],
   }, loaded);
   const entries = app.composeEntries([patches]);
-  const rows = entries.filter(row => row.name === '@deepseek-ai/dsh-agent-preset' && row.config?.id === preset);
-  requireCondition(rows.length === 1 && [undefined, false].includes(rows[0].disabled), 'preset-unavailable');
-  const providers = rows[0].config.plugins.filter(row => row.name === packageName);
-  requireCondition(providers.length === 1 && [undefined, false].includes(providers[0].disabled), 'preset-filesystem-provider-unavailable');
+  const presets = enabledRows(entries, '@deepseek-ai/dsh-agent-preset');
+  if (preset === '--list-presets') {
+    const ids = presets.filter(row => skillProviders(row).length).map(row => row.config.id).sort();
+    requireCondition(ids.length > 0, 'no-enabled-skill-presets');
+    requireCondition(new Set(ids).size === ids.length && ids.every(id => typeof id === 'string'
+      && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)), 'invalid-preset-list');
+    return { ok: true, presets: ids };
+  }
+  const rows = presets.filter(row => row.config?.id === preset);
+  requireCondition(rows.length === 1, 'preset-unavailable');
+  const providers = skillProviders(rows[0]);
+  requireCondition(providers.length === 1, 'preset-filesystem-provider-unavailable');
   const declared = providers[0].config ?? {};
   const config = { ...declared, watch: false };
   config.customSkillDirs = (declared.customSkillDirs ?? []).map(root => {

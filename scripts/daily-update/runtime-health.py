@@ -198,6 +198,13 @@ def check_magpie(evidence):
 
 
 MCP_QUERIES = {'serena': 'find_file', 'codegraph': 'codegraph_explore'}
+MCP_ERRORS = (
+    'launch-failed', 'timeout', 'initialize-failed', 'list-failed', 'query-failed',
+    'codegraph-magpie-failed', 'codegraph-command-mismatch', 'codegraph-args-mismatch',
+    'codegraph-telemetry-mismatch', 'codegraph-daemon-mismatch', 'codegraph-env-mismatch',
+    'codegraph-pin-invalid', 'codegraph-package-mismatch', 'codegraph-cli-failed',
+    'codegraph-cli-mismatch', 'codegraph-server-mismatch',
+)
 
 
 def validate_mcp_rows(rows, *, query=False):
@@ -205,10 +212,13 @@ def validate_mcp_rows(rows, *, query=False):
         return {'ok': False, 'reason': 'protocol-result-count'}
     if any(not isinstance(r.get('name'), str) for r in rows) or {r['name'] for r in rows} != MCP_QUERIES.keys():
         return {'ok': False, 'reason': 'protocol-server-identity'}
-    servers = []
+    result = {'ok': True, 'servers': []}
     for row in rows:
         if 'error' in row or row.get('ok', True) is not True:
-            return {'ok': False, 'reason': 'protocol-result-failed', 'server': row['name']}
+            reason = row.get('error')
+            if reason not in MCP_ERRORS:
+                reason = 'protocol-result-failed'
+            return {'ok': False, 'reason': reason, 'server': row['name']}
         initialize, listed = row.get('initialize'), row.get('toolsList')
         if not isinstance(initialize, dict) or not isinstance(listed, dict):
             return {'ok': False, 'reason': 'protocol-result-missing'}
@@ -228,8 +238,20 @@ def validate_mcp_rows(rows, *, query=False):
                     or 'error' in hit or hit.get('method') != MCP_QUERIES[row['name']]):
                 return {'ok': False, 'reason': 'query-failed', 'server': row['name']}
             server['query'] = hit['method']
-        servers.append(server)
-    return {'ok': True, 'servers': servers}
+            if row['name'] == 'codegraph':
+                facts = row.get('runtime')
+                if not isinstance(facts, dict) or facts.get('magpie_ok') is not True:
+                    return {'ok': False, 'reason': 'codegraph-evidence-missing', 'server': 'codegraph'}
+                pin = facts.get('pinned_version')
+                if (not isinstance(pin, str) or not re.fullmatch(MAGPIE_VERSION, pin)
+                        or pin != facts.get('package_version') or pin != facts.get('cli_version')
+                        or pin != info['version']):
+                    return {'ok': False, 'reason': 'codegraph-version-mismatch', 'server': 'codegraph'}
+                result['codegraph'] = {'ok': True, 'magpie_ok': True, 'expected_version': pin,
+                                       'pinned_version': pin, 'package_version': facts['package_version'],
+                                       'cli_version': facts['cli_version'], 'server_version': info['version']}
+        result['servers'].append(server)
+    return result
 
 
 def read_mcp_result(path, started_ns, *, query=False):
@@ -273,7 +295,9 @@ def check_shells(runtime, expected, aliases=None):
             'phase': 'read-only-shell-validation', 'observed_at': datetime.datetime.now().astimezone().isoformat()}
 
 
-def check_mcp(out_dir, *, query=False):
+def check_mcp(out_dir, *, query=False, expected_codegraph_version=None):
+    if expected_codegraph_version is not None and (not query or not re.fullmatch(MAGPIE_VERSION, expected_codegraph_version)):
+        raise ValueError('invalid-codegraph-target')
     out_dir.mkdir(parents=True, exist_ok=True)
     result_file = out_dir / 'mcp-smoke-result.json'
     health_file = out_dir / 'mcp-health.json'
@@ -287,12 +311,19 @@ def check_mcp(out_dir, *, query=False):
     argv = [node, str(pathlib.Path(__file__).with_name('mcp-smoke.cjs')), str(out_dir)]
     if query:
         argv.append('--query')
-    child = run_hidden(argv, timeout=200, env=env)
+    child = run_hidden(argv, timeout=220, env=env)
     protocol = read_mcp_result(result_file, started, query=query)
+    codegraph = protocol.pop('codegraph', {'ok': False})
+    if protocol['ok'] and expected_codegraph_version is not None:
+        codegraph['expected_version'] = expected_codegraph_version
+        if codegraph['pinned_version'] != expected_codegraph_version:
+            codegraph['ok'] = False
+            protocol.update(ok=False, reason='codegraph-target-mismatch', server='codegraph')
     result = {'schema_version': 1, 'ok': child['status'] == 'exited' and child['exit_code'] == 0 and protocol['ok'],
               'process_status': child['status'], 'exit_code': child['exit_code'], 'protocol': protocol}
     if query:
         result['query_ok'] = result['ok']
+        result['codegraph'] = codegraph
     with health_file.open('x', encoding='utf-8') as stream:
         json.dump(result, stream, indent=2)
         stream.write('\n')
@@ -310,6 +341,7 @@ def main():
     mcp = commands.add_parser('mcp', help='Require a fresh managed MCP smoke result, not only exit 0')
     mcp.add_argument('--out-dir', type=pathlib.Path, required=True)
     mcp.add_argument('--query', action='store_true', help='Also require Serena file and CodeGraph symbol hits in this repository')
+    mcp.add_argument('--expected-codegraph-version', help='With --query, also require this exact X.Y.Z release')
     magpie = commands.add_parser('magpie', help='Validate a Magpie channel observation offline')
     magpie.add_argument('--evidence', type=pathlib.Path, required=True)
     args = parser.parse_args()
@@ -322,7 +354,7 @@ def main():
         elif args.mode == 'magpie':
             result = check_magpie(read_magpie_evidence(args.evidence))
         else:
-            result = check_mcp(args.out_dir, query=args.query)
+            result = check_mcp(args.out_dir, query=args.query, expected_codegraph_version=args.expected_codegraph_version)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result['ok'] else 1
     except (ValueError, OSError) as error:

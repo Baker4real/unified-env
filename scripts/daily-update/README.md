@@ -133,11 +133,16 @@ python scripts/daily-update/runtime-health.py shells --runtime git --expected-ve
 python scripts/daily-update/runtime-health.py shells --runtime node --aliases node --expected-version <Node版本> --output <outDir>/node-shells.json
 python scripts/daily-update/runtime-health.py shells --runtime node --aliases npm npx --expected-version <npm版本> --output <outDir>/npm-shells.json
 python -B scripts/daily-update/runtime-health.py mcp --query --out-dir <全新MCP证据子目录>
+python -B -I scripts/daily-update/codegraph-lifecycle.py
 ~~~
 
 三 shell 为全新 PowerShell、CMD、Git Bash，PATH 从当前注册表读取。Node 与 npm/npx 版本独立，不能混用目标（`--aliases node` 接受 `24.x.y` 或 `v24.x.y` 并统一归一为无 `v` 版本号）。空输出、旧版本、超时均失败。Python 另起 PowerShell 时使用按受管 PATH 解析的可执行文件绝对路径，避免工作目录里的同名对象干扰启动。
 
-MCP 通过第 4 节的同一次连接查询，检查退出码、新建结果、两项服务身份、初始化和非空工具列表。收据使用 `equals` 中的 `ok=true`、`exit_code=0`、`protocol.ok=true`、`query_ok=true`。Serena 须在本项目找到 `scripts/daily-update/runtime-health.py`，CodeGraph 须在此文件中命中 `check_magpie`。缺索引、无命中和超时都不能记成功。已打开的客户端是否采用新版本另验。
+MCP 通过第 4 节的同一次连接查询，检查退出码、新建结果、两项服务身份、初始化和非空工具列表。收据使用 `equals` 中的 `ok=true`、`exit_code=0`、`protocol.ok=true`、`query_ok=true`、`codegraph.ok=true`。Serena 须在本项目找到 `scripts/daily-update/runtime-health.py`，CodeGraph 须在此文件中命中 `check_magpie`。缺索引、无命中和超时都不能记成功。已打开的客户端是否采用新版本另验。
+
+CodeGraph 激活前以当前版本、激活后以本轮选定版本调用 `mcp --query --expected-codegraph-version X.Y.Z`（仍传全新 `--out-dir`）。不传目标时以受管启动器的固定版本为准。安装包、CLI 和握手版本须一致；另核对 Magpie 本机顶层命令、参数与环境，`shared` 只是跨机默认值。错误先读进程状态和 `protocol.reason`，不因缺少产物改报其他原因。
+
+索引探针独立运行，不复用仓库索引，也不能用 MCP 握手替代。每次由 `daily-update-step.py` 的 `native` 步骤记录新收据，超时 360 秒；`required_fields` 为 `version,file_count,node_count,backend`，`equals` 为 `{"ok":true,"pending_before_sync":1,"new_found":true,"old_removed":true,"invalid_option_exit":1}`。探针在中文空格路径实跑初始化、严格状态、改源码、同步前查询、同步与新旧符号复核；退出非零即失败。
 
 ### Magpie 通道验收
 
@@ -358,10 +363,10 @@ python -B scripts/daily-update/stage-skill-candidates.py verify --config <同一
 
 只有来源绑定的单项首次安装已成功、事务明确记录没有旧版本和备份、对应目录确实不存在时，盘点才将它列入 `no_backup`。更新丢失备份、目录残缺或缺少证明均须查明原因。盘点始终只读。
 
-**核对 DSH 斜杠菜单**。从统一环境仓库运行只读检查。`--cwd` 填实际使用技能的项目绝对目录，`--preset` 可重复。`--active` 填本批应当能用的接管技能，用英文逗号分隔。历史接管者可能再次退役，请以当前分发范围为准。
+**核对 DSH 斜杠菜单**。从统一环境仓库运行只读检查。`--cwd` 填实际使用技能的项目绝对目录，默认自动发现所有启用技能提供者的预设，逐套加载；没有可用预设即失败。限查指定预设时 `check-menu` 的 `--preset` 可重复。`--active` 填本批应当能用的接管技能，用英文逗号分隔。历史接管者可能再次退役，请以当前分发范围为准。
 
 ```powershell
-python -B scripts/daily-update/shared-skill-delivery.py check-menu --preset cordis --cwd $PWD.Path --active 'writing-for-agents,wayfinder'
+python -B scripts/daily-update/shared-skill-delivery.py check-menu --cwd $PWD.Path --active 'writing-for-agents,wayfinder'
 ```
 
 默认检查共享台账的 `deleted` 和各来源的 `deleted_skills`。同名现役项须有晚于删除的受管安装时间，单列在 `restored`。用 `--ledger <路径>` 指定另一份台账，或用 `--retired 'unslop,ketchup'` 只查一批旧名。每个预设均在独立进程中加载，旧名在任何发现来源出现都会列入 `unexpected`。接管技能须来自用户 DSH 目录且允许用户调用，缺项列入 `missing`。`user_invocable` 包含 `user_only` 计入的手动技能。只接受退出码 0 且 JSON 的 `ok` 为 true。空输出、发现不完整、台账变动时停止验收。
@@ -378,8 +383,10 @@ python -B scripts/daily-update/shared-skill-delivery.py check-menu --preset cord
 
 恢复交付前先查原事务，沿用其实际勾选、调用标志与收据名称。`status` 只读，不传 `--receipt`。
 
+默认省略 `--preset`，从 `register`、`deliver`、`verify` 的成功收据中核对 `presets`、`dsh_results`。`preset`、`dsh` 只保留首套以兼容旧消费者。`status` 核对原收据，只返回阶段摘要。需要具体预设的外部检查器可传首套，不能替代全量验收。重查旧单套收据时显式传原 `--preset <名称>`；没有上游提交的本地来源单独核对受管来源证明，不得用组提交填补 `individual_commit=null`。
+
 ~~~powershell
-python -B scripts/daily-update/shared-skill-delivery.py status --run-directory <原目录> --transaction-manifest <原事务manifest绝对路径> --name <skill> --preset cordis --cwd <原工作区> --model-invocable no --user-invocable yes --like <同源参照>
+python -B scripts/daily-update/shared-skill-delivery.py status --run-directory <原目录> --transaction-manifest <原事务manifest绝对路径> --name <skill> --cwd <原工作区> --model-invocable no --user-invocable yes --like <同源参照>
 ~~~
 
 默认收据为 `delivery/<skill>-register.json`、`-deliver.json`、`-verify.json`。下例使用自定义名，查询已有阶段时传 `--register-receipt delivery/<skill>-dsh.json` 和 `--deliver-receipt delivery/<skill>-hosts.json`，自定义复验文件用 `--verify-receipt`。只在返回值正常且 `ok=true` 时按 `next_phase` 继续。登记成功为 `dsh-verified`，下一步 `deliver`。`distributed` 或受管更新的 `activated` 进入 `verify`。`verified` 表示已完成。旧事务已覆盖、回执缺失、疑似已写或校验失败都要先查清现场，不能直接重装。
@@ -389,13 +396,13 @@ python -B scripts/daily-update/shared-skill-delivery.py status --run-directory <
 已有技能更新只用 `verify`。合并退役时指定本次更新的存续技能和原始成功事务；校验器核对激活记录、旧目录退役证明和存续技能哈希，不依赖旧备份仍在。验收存续技能不证明各宿主的旧入口已消失，另按「核对退役来源」检查。
 
 ~~~powershell
-python -B scripts/daily-update/shared-skill-delivery.py register --run-directory <当次目录> --receipt delivery/<skill>-dsh.json --transaction-manifest <成功事务manifest绝对路径> --name <skill> --preset cordis --cwd <使用工作区> --model-invocable no --user-invocable yes --like <已采用的同源技能>
-python -B scripts/daily-update/shared-skill-delivery.py deliver --run-directory <当次目录> --receipt delivery/<skill>-hosts.json --transaction-manifest <同一manifest> --name <skill> --preset cordis --cwd <使用工作区> --model-invocable no --user-invocable yes --like <同一技能>
+python -B scripts/daily-update/shared-skill-delivery.py register --run-directory <当次目录> --receipt delivery/<skill>-dsh.json --transaction-manifest <成功事务manifest绝对路径> --name <skill> --cwd <使用工作区> --model-invocable no --user-invocable yes --like <已采用的同源技能>
+python -B scripts/daily-update/shared-skill-delivery.py deliver --run-directory <当次目录> --receipt delivery/<skill>-hosts.json --transaction-manifest <同一manifest> --name <skill> --cwd <使用工作区> --model-invocable no --user-invocable yes --like <同一技能>
 ~~~
 
 示例采用手动调用。按该候选的已审阅策略填写两项调用标志。用户指定宿主时，用 `--agents 'dsh,<宿主列表>'` 代替 `--like`（PowerShell 逗号列表须加单引号）。本机受管入口支持 `dsh`、`claude`、`claude-desktop`、`codex` 和 `antigravity`。`--like` 引用的勾选范围含退役项时停止分发，先核实当前登记。`register` 首轮登记 `dsh`，`deliver` 在分发前再实测正文加载和调用策略，`verify` 只读核验已经分发的同一载荷。在失败收据中查看阶段和原因，只有排除需人工核查的写入后再重试。
 
-验收探针用已安装的 Harness SDK，在隔离作用域核验 Desktop 预设的技能发现与正文加载；非 Harness 宿主调用时自动回退默认 `DSH_HOME`/`desktop` 预设并从本机安装登记解析运行时，显式环境变量优先。Magpie 分发同时核对勾选、应用记录、宿主链接或副本，以及实际写入收据 `magpie_write_audits`。
+验收探针用已安装的 Harness SDK，在隔离作用域核验 Desktop 预设的技能发现与正文加载；非 Harness 宿主调用时自动回退默认 `DSH_HOME` 下的 `desktop` 配置档并从本机安装登记解析运行时，显式环境变量优先。Magpie 分发同时核对勾选、应用记录、宿主链接或副本，以及实际写入收据 `magpie_write_audits`。
 
 ### Magpie 限定宿主的写入入口
 
@@ -426,9 +433,11 @@ python -B scripts/daily-update/shared-skill-delivery.py scoped-mcp --run-directo
 
 手工调用限定范围的批量分发也用同一审计，例如 MCP 动作的目标 ID 为 `antigravity`。
 
-1. 操作前执行 `python -B scripts/daily-update/shared-skill-delivery.py audit-before --kind mcp --agents 'antigravity'`，确认 `preflight-ready`，将 JSON 保存在当次 D 盘证据目录。审计单个技能时仍须显式传 `--agents`，如 `--kind skill --name <技能名> --agents 'dsh,claude,claude-desktop,codex,antigravity'`。同轮核对多个技能时落盘或经管道只投影 `ok`/`status` 与目标 `*.skill` 指纹。
+1. 操作前执行 `python -B scripts/daily-update/shared-skill-delivery.py audit-before --kind mcp --agents 'antigravity'`，确认 `preflight-ready`，将 JSON 保存在当次 D 盘证据目录。审计单个技能时仍须显式传 `--agents`，如 `--kind skill --name <技能名> --agents 'dsh,claude,claude-desktop,codex,antigravity'`。逐项保存完整基线供 `audit-after` 使用。仅展示时投影 `ok`/`status` 与目标 `*.skill` 指纹，不能把展示摘要当作 `before`。
 2. 仅执行已经授权的分发。将上一步 JSON 放入 `before`，把本次动作回执投影到 `result`：`changed` 只保留已登记宿主 ID（未映射用 `null`），`problems` 每项只保留 `{ "agent": "<ID>" }`（未知用空字符串），可另附 `backup_reported` 布尔。不保存原始配置、问题消息、备份路径或认证头。没有动作回执时填 `result: null`。
 3. 将 `{ "before": …, "result": … }` 从 stdin 传入 `python -B scripts/daily-update/shared-skill-delivery.py audit-after`。`observed-within-scope` 表示回执与已覆盖文件的指纹相符；`review-required` 或非零退出表示不能确认。两个审计入口只读本机文件，不执行 Magpie 同步。
+
+单项技能更新前先采 `audit-before`，激活后把真实 `magpie_copy_sync` 结果按上例投影并做常规审计。仅有 Codex 被动变化待解释时，用相同输入运行 `audit-after --transaction-manifest <成功更新事务的 manifest.json 绝对路径>`。仅在成功事务、原备份、来源与当前树、联接目标与身份、勾选范围及副本回执均匹配时，才将 Codex 的被动变化记在 `passive_link_hosts`，原始变化仍列在 `changed_artifacts`。无事务或证据冲突时不得自行补报宿主或放行范围外变化。
 
 审计覆盖上述受管 Windows 宿主的已登记 MCP 配置、Claude Desktop 已发现的 Cowork manifest、Library 状态及指定技能的部署位置。`antigravity` 的 MCP 和技能路径也供 `agy` CLI 使用，仅勾选桌面版不构成配置隔离。比较基于文件身份和内容哈希，不归因到具体 JSON 字段，也不覆盖其他项目、未登记宿主、其他技能、备份、异步后续同步、并发或改后恢复的写入。
 

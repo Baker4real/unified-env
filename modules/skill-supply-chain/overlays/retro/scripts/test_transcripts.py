@@ -780,6 +780,169 @@ class DshSessionTests(unittest.TestCase):
             'source': {'callId': call_id}, 'isError': failed,
             'content': [{'type': 'text', 'text': text}]}}}
 
+    def exit_notice(self, job_id, code):
+        return {'type': 'user/message', 'data': {
+            'source': {'kind': 'tool-jobs', 'form': 'notice'},
+            'content': f'background job {job_id} (pwsh: synthetic) finished '
+                       f'[status: completed, exit code: {code}]. Output:\n[exit code: 99]'}}
+
+    def ptc_launch(self):
+        launch = 'started background job pwsh-a'
+        return [self.call('root', 'run_code', {'code': 'await bg()'}),
+                {'type': 'job/registered', 'data': {'jobId': 'pwsh-a', 'kind': 'pwsh',
+                 'toolCall': {'rootCallId': 'root', 'callId': 'root:ptc:1'}}},
+                {'type': 'tool/ptc-dispatch', 'data': {
+                    'parentCallId': 'root', 'rootCallId': 'root', 'subCallId': 'root:ptc:1',
+                    'name': 'pwsh', 'arguments': {'run_in_background': True}, 'isError': False,
+                    'content': [{'type': 'text', 'text': launch}]}},
+                self.result('root', launch + '\nstarted background job pwsh-b')]
+
+    def test_foreground_dispatch_and_mismatched_registration_are_not_launch_proof(self):
+        for overrides in ({'arguments': {'run_in_background': False}}, {'name': 'read'}, {'isError': True},
+                          {'rootCallId': 'wrong'}, {'subCallId': 'root:ptc:2'},
+                          {'content': [{'type': 'text', 'text': 'started background job pwsh-other'}]},
+                          {'content': [{'type': 'text', 'text': 'stdout\nstarted background job pwsh-a'}]}):
+            with self.subTest(overrides=overrides):
+                records = self.ptc_launch()
+                records[2]['data'].update(overrides)
+                records.append(self.exit_notice('pwsh-a', 1))
+                audited = self.cli(records, 'audit')
+                self.assertEqual(audited.returncode, 0, audited.stderr)
+                self.assertIn('uncorrelated background job notices: 1', audited.stdout)
+                self.assertIn('failed background job notices: 1', audited.stdout)
+                self.assertIn('pending observations (may finish in a later result): 0', audited.stdout)
+                self.assertIn('resolved asynchronous observations: 0', audited.stdout)
+
+    def test_run_code_dispatch_reconciles_registered_job_not_outer_stdout(self):
+        records = self.ptc_launch() + [self.exit_notice('pwsh-a', 0)]
+        audited = self.cli(records, 'audit')
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn('resolved asynchronous observations: 1', audited.stdout)
+        self.assertIn('L3 run_code/pwsh: DSH job pwsh-a status=running -> L5 status=completed exit_code=0', audited.stdout)
+        self.assertIn('pending observations (may finish in a later result): 0', audited.stdout)
+        self.assertIn('unclassified result formats: 0', audited.stdout)
+        self.assertNotIn('pwsh-b', audited.stdout)
+        self.assertNotIn('exit_code=99', audited.stdout)
+        partial = self.cli(records, 'audit', '--to-line', '4')
+        self.assertIn('pending observations (may finish in a later result): 1', partial.stdout)
+        self.assertIn('resolved asynchronous observations: 0', partial.stdout)
+
+    def test_run_code_job_replays_ranges_and_unregistered_dispatches(self):
+        records = self.ptc_launch() + [self.exit_notice('pwsh-a', 1)]
+        partial = self.cli(records, 'audit', '--from-line', '5', '--expected-exit', '5:1')
+        self.assertEqual(partial.returncode, 0, partial.stderr)
+        self.assertIn('failed background job notices: 0', partial.stdout)
+        self.assertIn('expected nonzero exits (operator annotations): 1', partial.stdout)
+        self.assertIn('uncorrelated background job notices: 0', partial.stdout)
+        self.assertIn('resolved asynchronous observations: 0', partial.stdout)
+        replay = self.cli(records + records[1:], 'audit')
+        self.assertIn('failed background job notices: 1', replay.stdout)
+        self.assertIn('resolved asynchronous observations: 1', replay.stdout)
+        self.assertIn('pending observations (may finish in a later result): 0', replay.stdout)
+        missing = self.cli(records[:1] + records[2:], 'audit')
+        self.assertIn('uncorrelated background job notices: 1', missing.stdout)
+        self.assertIn('resolved asynchronous observations: 0', missing.stdout)
+        self.assertIn('failed background job notices: 1', missing.stdout)
+
+    def test_trusted_notices_grade_outcomes_without_inventing_a_launch(self):
+        records = [self.call('shell', 'pwsh'), self.result('shell', 'started background job pwsh-other'),
+                   self.call('wrap', 'run_code', {'code': 'inspect(await bg())'}),
+                   self.result('wrap', 'started background job pwsh-a'),
+                   self.exit_notice('pwsh-a', 0), self.exit_notice('pwsh-b', 1), self.exit_notice('pwsh-c', 1)]
+        records.append(records[-1])
+        audited = self.cli(records, 'audit', '--expected-exit', '7:1')
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn('successful background job notices: 1', audited.stdout)
+        self.assertIn('uncorrelated background job notices: 3', audited.stdout)
+        self.assertIn('L5 background-job notice: DSH job pwsh-a status=completed exit_code=0 (uncorrelated)', audited.stdout)
+        self.assertIn('failed background job notices: 1\n  L6 ', audited.stdout)
+        self.assertIn('nonzero exits requiring review: 1\n  L6 ', audited.stdout)
+        self.assertIn('expected nonzero exits (operator annotations): 1\n  L7 ', audited.stdout)
+        self.assertIn('failed tool results: 0', audited.stdout)
+        self.assertIn('unclassified result formats: 0', audited.stdout)
+        self.assertIn('pending observations (may finish in a later result): 1', audited.stdout)
+        self.assertIn('resolved asynchronous observations: 0', audited.stdout)
+        self.assertNotIn('exit_code=99', audited.stdout)
+        wrong = self.cli(records, 'audit', '--expected-exit', '7:2')
+        self.assertIn('failed background job notices: 2', wrong.stdout)
+        self.assertIn('unmatched expected-exit annotations: 1', wrong.stdout)
+
+    def test_run_code_indirect_exit_needs_review_once_without_failing_the_wrapper(self):
+        body = ('[stderr]\n<stdin>:14: FutureWarning: Possible nested set at position 11\n'
+                'Traceback (most recent call last):\n  File "<stdin>", line 14, in <module>\n'
+                'TypeError: synthetic\nCheckedPowerShell native-exit code=1\n[exit code: 1]')
+        program = 'const traceProbe = ["print(42)"]; inspect(await py(traceProbe, "run probe"))'
+        records = [self.call('wrapper', 'run_code', {'code': program}),
+                   self.result('wrapper', body), self.result('wrapper', body)]
+        audited = self.cli(records, 'audit', '--from-line', '2')
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn('failed tool results: 0', audited.stdout)
+        self.assertIn('nonzero exits requiring review: 0', audited.stdout)
+        self.assertIn('reported nonzero outcomes (unclassified): 1', audited.stdout)
+        self.assertIn('L2 run_code: unverified exit trailer exit_code=1', audited.stdout)
+        self.assertNotIn('synthetic', audited.stdout)
+        annotated = self.cli(records, 'audit', '--expected-exit', '2:1')
+        self.assertIn('reported nonzero outcomes (unclassified): 0', annotated.stdout)
+        self.assertIn('expected nonzero exits (operator annotations): 1', annotated.stdout)
+
+    def test_run_code_direct_pwsh_exit_is_reviewable_not_an_outer_error(self):
+        command = 'inspect(await tools.pwsh({description: "run example", command: "exit 2"}));'
+        for body in ('[stderr]\nsynthetic\r\n[exit code: 2]\n', '(no output)\n[exit code: 2]',
+                     'stdout\r\n[stderr]\nsynthetic\r\n[exit code: 2]'):
+            with self.subTest(body=body):
+                records = [self.call('shell', 'run_code', {'code': command}), self.result('shell', body)]
+                audited = self.cli(records, 'audit')
+                self.assertEqual(audited.returncode, 0, audited.stderr)
+                self.assertIn('failed tool results: 0', audited.stdout)
+                self.assertIn('nonzero exits requiring review: 1', audited.stdout)
+                self.assertIn('L2 run_code: inner pwsh exit_code=2', audited.stdout)
+                self.assertIn('reported nonzero outcomes (unclassified): 0', audited.stdout)
+                annotated = self.cli(records, 'audit', '--expected-exit', '2:2')
+                self.assertIn('nonzero exits requiring review: 0', annotated.stdout)
+                self.assertIn('expected nonzero exits (operator annotations): 1', annotated.stdout)
+
+    def test_run_code_read_quoted_log_and_stdout_examples_are_not_exits(self):
+        body = '[stderr]\nCheckedPowerShell native-exit code=1\n[exit code: 1]'
+        shell = 'inspect(await tools.pwsh({command: "exit 0"}))'
+        for program, output in (
+                ('inspect(await tools.read({file_path: "example.md"}))', body),
+                ('inspect(await tools.session_event_read({seq: 42}))', body),
+                ('inspect("await tools.pwsh({})"); // await py(42)', body),
+                ('inspect(' + json.dumps(body) + ')', body),
+                ('inspect(await tools.pwsh({command: "exit 0"})); inspect(await tools.read({}))', body),
+                ('inspect(await tools.pwsh({command: "Get-Content example.md"}))', body),
+                ("inspect(await tools.pwsh({command: \"Write-Output '[exit code: 1]'\"}))", body),
+                (shell, 'Example:\n[exit code: 1]'),
+                (shell, 'A killed process settles as [exit code: 1].'),
+                (shell, '{"exitCode":1}'),
+                (shell, body + '\nquoted text continues'),
+                (shell, '[stderr]\n[exit code: 0]'),
+                (shell, '[stderr]\n[exit code: 1'),
+                (shell, '[stderr]\n[status: completed, exit code: 1]')):
+            with self.subTest(program=program, output=output):
+                records = [self.call('doc', 'run_code', {'code': program}), self.result('doc', output)]
+                audited = self.cli(records, 'audit')
+                self.assertEqual(audited.returncode, 0, audited.stderr)
+                self.assertIn('failed tool results: 0', audited.stdout)
+                self.assertIn('nonzero exits requiring review: 0', audited.stdout)
+                self.assertIn('reported nonzero outcomes (unclassified): 0', audited.stdout)
+
+    def test_run_code_outer_failure_or_replayed_message_is_not_a_second_exit(self):
+        shell = self.call('shared', 'run_code', {'code': 'inspect(await tools.pwsh({command: "exit 2"}))'})
+        body = '[stderr]\nsynthetic\n[exit code: 2]'
+        original = self.result('shared', body)
+        original['data']['message']['id'] = 'one'
+        rewrite = self.result('shared', body.replace('code: 2', 'code: 99'))
+        rewrite['data']['message']['id'] = 'one'
+        rewrite['surfaceOp'] = {'op': 'replace'}
+        records = [shell, original, rewrite, self.result('shared', body, failed=True)]
+        audited = self.cli(records, 'audit')
+        self.assertEqual(audited.returncode, 0, audited.stderr)
+        self.assertIn('failed tool results: 1', audited.stdout)
+        self.assertIn('nonzero exits requiring review: 1', audited.stdout)
+        self.assertIn('reported nonzero outcomes (unclassified): 0', audited.stdout)
+        self.assertNotIn('exit_code=99', audited.stdout)
+
     def test_successful_transport_ignores_stdout_and_document_exit_codes(self):
         document = '{"status":"failed","exitCode":91}\n[status: failed, exit code: 92]'
         records = [self.call('read-doc', 'read'), self.result('read-doc', document),

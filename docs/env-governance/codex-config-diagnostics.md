@@ -9,6 +9,12 @@ intent: 区分用户配置、profile、运行时和桌面会话的配置警告�
 
 遇到 `unrecognized configuration`、`deprecated and ignored` 或配置加载错误时使用本入口。检查器只读取配置、启动短生命周期验证进程，不修改配置、不启动模型任务，也不恢复已退役的 config reconciliation。
 
+## 只查 MCP 服务元数据
+
+从统一环境根运行 `python -B -I modules/codex-host/Read-HostConfig.py --path "D:/Codex/.codex/config.toml"`。同一入口接受 Claude 设置、反重力 MCP 配置或 Magpie 库的路径。只输出一行 JSON：固定服务名、传输类型、声明的启用状态与其余服务数量。错误只返回固定分类，输入上限 8 MiB；不输出地址、参数、环境变量、请求头和未知名称。此清单不证明服务可调用。
+
+Claude Code、反重力、Codex 与 DSH 的守卫检查常见命令中的宿主配置字面路径；前三者共用 `claude-pretool-guard.mjs` 第 33 条，DSH 还在 `tools/pre-execute` 检查。Claude Code、反重力和 DSH 另核对原生读取、内容检索目标。仅列名、元数据和普通项目同名文件不受此条限制。该保护不代替权限隔离，不分析任意脚本及上层目录遍历结果。
+
 ## 检查入口
 
 ```powershell
@@ -33,6 +39,26 @@ python -B D:/agents/projects/统一环境/modules/codex-host/Check-CodexConfig.p
 2. 运行检查器，确认基础配置、profile 和当前运行时。目标废弃项是 `disable_response_storage`、`features.code_mode_tool_description_first` 和 `features.guardianv2.thread_context`，包括其 profile 覆盖；注释或字符串提及不算配置键。
 3. 文件和运行时通过但桌面仍告警时，核对当前客户端会话来源。安装包中找到旧键只证明它包含相关代码；结合实际警告才能归因，仍不能据此断言只有官方更新可修复。
 4. 桌面警告消失需要新会话或重新加载后的直接观察。未做该观察时保持 `desktopSession: unverified`；记录剩余警告，不以清理历史聊天或修改官方安装包消除提示。
+
+## 技能菜单
+
+在需要检查的本地项目下运行（默认取当前工作目录、`CODEX_HOME` 和目标 `retro`）：
+
+```powershell
+node D:/agents/projects/统一环境/modules/codex-host/Check-CodexSkillMenu.cjs --target retro
+```
+
+脚本每次读取当前用户的 OpenAI.Codex 包，用随包 `codex.exe` 启动临时 stdio 进程，仅执行初始化和 `skills/list` 强制刷新，不发起模型任务、不操作窗口。可用 `--cwd`、`--home` 指定目录。
+
+- `backend`：核对个人库一级目录的 `SKILL.md` 真实路径与用户范围无插件的条目；插件和系统项只计数。`enabled` 是启用数，`eligible` 另排除非公开条目。
+- `indicators`：通过本机 `asar-extract` 受管转发入口有界检查已知前端特征（普通技能注册到 `@`，`/` 按命令触发符筛选，空 `@` 跳过项目技能，`$` 有独立选择器且空查保留候选）。`recognized` 是静态线索，不保证实际可见；特征变化、截断、依赖缺失时不得沿用旧结论。
+- `desktop`：默认 `unverified`。只有已获授权的实际观察才可用 `--observation <JSON>` 另行核对。传入记录是观察者提供的证据，不是自动抓屏或来源认证。
+
+观察记录使用 `source: "desktop"`、当次输出的 `identity`、布尔 `atEnd` 及 `queries` 对象。`identity` 绑定包版本、目录、目标及候选名称。键为 `/`、`/status`、`/retro`、`@`、`@retro`、`$`、`$retro`（其他目标替换 `retro`）。值为实际出现的规范命令或技能名数组，不带前缀；无命中记 `[]`，未测的键必须省略。裸 `$` 须从首项滚动到底、合并全部观察到的技能名，确认末尾才置 `atEnd: true`。不要把后台清单当作观察记录。
+
+0：三层通过，`/status` 对照正常、`@` 与 `$` 均可按名调用，裸 `$` 覆盖全部合格个人技能。裸 `@` 的显示数和 `/retro` 是否命中是独立观察值，不要求它们为零。1：清单不符、观察不符或执行失败。2：缺观察、版本等不匹配或前端特征无法确认。外层执行器可能合并非零退出码，自动读取应同时检查 JSON `status`。
+
+检索压缩资源时优先使用 `python -B -I D:/Dev/tools/asar-extract/asar_extract.py grep <包> --json --fixed-strings -- <字面量>`；正则搜索省略 `--fixed-strings`。在支持本地模块导入的工具会话中，用 `checked-search.cjs` 的 `searchArgs({pattern, path, include})` 或 `commandArgs({description, command, workdir})` 在调用前省略未设置的可选项。正则需显式 `regex: true`，先经 JavaScript 语法检查再由实际检索引擎校验。仅约束采用这些入口的调用，不修改宿主内置工具。
 
 ## 有界检索
 

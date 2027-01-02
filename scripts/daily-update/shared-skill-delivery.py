@@ -1,6 +1,7 @@
 """Stage Magpie delivery of a guarded shared skill through DeepSeek Harness first."""
 import argparse
 import contextlib
+from copy import copy
 import errno
 from fnmatch import fnmatch
 import hashlib
@@ -21,6 +22,7 @@ from evidence_io import RunEvidence, _is_reparse
 
 ROOT = Path(__file__).resolve().parents[2]
 ACTIVE = Path('D:/agents/skills-manager/skills')
+CODEX_SKILLS = Path('D:/Codex/.codex/skills')
 EVIDENCE = Path('D:/agents/run-evidence')
 MAGPIE_SCOPE_EXE = Path('D:/Dev/tools/magpie-scoped-library/magpie-scoped-library.exe')
 MAGPIE_STATE = Path('D:/UserData/.config/magpie/library.json')
@@ -87,11 +89,9 @@ def activated_record(receipt, name, digest):
     return current[0]
 
 
-class GuardedSkill:
-    def __init__(self, name, manifest, preset, cwd, model_invocable, user_invocable):
+class GuardedActivation:
+    def __init__(self, name, manifest):
         require(re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name) and len(name) <= 64, 'invalid-skill-name')
-        require(re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', preset), 'invalid-preset')
-        require(cwd.is_absolute() and cwd.is_dir(), 'invalid-workspace')
         require(manifest.is_absolute() and manifest.is_relative_to(EVIDENCE) and manifest.name == 'manifest.json'
                 and '..' not in manifest.parts, 'invalid-transaction-path')
         require(not any(_is_reparse(path) for path in (manifest, *manifest.parents)), 'transaction-reparse-point')
@@ -125,10 +125,6 @@ class GuardedSkill:
         self.manifest = manifest
         self.manifest_sha256 = sha256(raw)
         self.name = name
-        self.cwd = cwd
-        self.preset = preset
-        self.model_invocable = model_invocable
-        self.user_invocable = user_invocable
 
     def verify(self):
         # Reuse the guarded transaction's full activated-tree hashing contract.
@@ -143,10 +139,21 @@ class GuardedSkill:
                 'guarded-payload-drift')
 
 
-def same_dsh_policy(result, skill):
+class GuardedSkill(GuardedActivation):
+    def __init__(self, name, manifest, preset, cwd, model_invocable, user_invocable):
+        require(cwd.is_absolute() and cwd.is_dir(), 'invalid-workspace')
+        super().__init__(name, manifest)
+        self.cwd = cwd
+        self.presets = select_presets(preset, cwd)
+        self.preset = self.presets[0]
+        self.model_invocable = model_invocable
+        self.user_invocable = user_invocable
+
+
+def same_dsh_policy(result, skill, preset=None):
     expected = {
         'ok': True,
-        'preset': skill.preset,
+        'preset': preset or skill.preset,
         'source': 'user-dsh',
         'sha256': skill.sha256,
         'modelInvocable': skill.model_invocable,
@@ -175,8 +182,13 @@ def advance(mode, skill, agents, magpie, probe):
             raise
         magpie.distribute(skill, first)
         counts = magpie.verify_delivery(skill, first)
-    observed = probe(skill)
-    require(same_dsh_policy(observed, skill), 'dsh-acceptance-mismatch')
+    observations = []
+    for preset in getattr(skill, 'presets', [skill.preset]):
+        target = copy(skill)
+        target.preset = preset
+        observed = probe(target)
+        require(same_dsh_policy(observed, skill, preset), 'dsh-acceptance-mismatch')
+        observations.append(observed)
     skill.verify()
     status = 'dsh-verified'
     if mode == 'deliver' and agents != first:
@@ -199,7 +211,7 @@ def advance(mode, skill, agents, magpie, probe):
             counts = magpie.verify_delivery(skill, agents)
         status = 'verified'
     skill.verify()
-    return dict(ok=True, status=status, dsh=observed, verified_target_counts=counts)
+    return dict(ok=True, status=status, dsh=observations[0], dsh_results=observations, verified_target_counts=counts)
 
 
 def _discover_windows_dsh_root():
@@ -259,8 +271,7 @@ def run_dsh_probe(preset, cwd, *arguments):
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
-def probe_dsh(skill):
-    child = run_dsh_probe(skill.preset, skill.cwd, skill.name)
+def probe_json(child):
     if child.returncode != 0:
         try:
             reason = json.loads(child.stdout).get('reason')
@@ -268,7 +279,26 @@ def probe_dsh(skill):
             reason = None
         raise DeliveryError(reason if isinstance(reason, str) and re.fullmatch(r'[a-z]+(?:-[a-z]+)+', reason)
                             else 'dsh-runtime-probe-failed')
-    return json.loads(child.stdout)
+    result = json.loads(child.stdout, object_pairs_hook=unique_menu_fields)
+    require(isinstance(result, dict), 'invalid-dsh-probe-output')
+    return result
+
+
+def probe_dsh(skill):
+    return probe_json(run_dsh_probe(skill.preset, skill.cwd, skill.name))
+
+
+def select_presets(requested, cwd):
+    if requested is None:
+        result = probe_json(run_dsh_probe('--list-presets', cwd))
+        require(result.get('ok') is True, 'invalid-preset-list')
+        ids = result.get('presets')
+    else:
+        ids = [requested] if isinstance(requested, str) else requested
+    require(isinstance(ids, list) and ids
+            and all(isinstance(p, str) and re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', p) for p in ids)
+            and len(ids) == len(set(ids)), 'invalid-preset' if requested is not None else 'invalid-preset-list')
+    return ids
 
 
 def unique_menu_fields(items):
@@ -346,7 +376,7 @@ def menu_result(child, preset, retired, active):
 def menu_cli(argv):
     parser = argparse.ArgumentParser(description='Check fresh Desktop skill discovery without accessing a live session.',
                                      allow_abbrev=False)
-    parser.add_argument('--preset', required=True, action='append', help='Repeat for each target preset')
+    parser.add_argument('--preset', action='append', help='Repeat to select presets; default: all enabled skill providers')
     parser.add_argument('--cwd', required=True, type=Path)
     parser.add_argument('--active', required=True, help='Comma-separated expected user skills, including manual skills')
     source = parser.add_mutually_exclusive_group()
@@ -356,7 +386,7 @@ def menu_cli(argv):
     output = dict(ok=False, scope='fresh-discovery', results=[])
     try:
         require(args.cwd.is_absolute() and args.cwd.is_dir(), 'invalid-menu-workspace')
-        require(all(p.strip() for p in args.preset) and len(set(args.preset)) == len(args.preset), 'invalid-preset')
+        presets = select_presets(args.preset, args.cwd)
         active = args.active.split(',')
         if args.retired is None:
             raw = args.ledger.read_bytes()
@@ -365,7 +395,7 @@ def menu_cli(argv):
         else:
             retired = args.retired.split(',')
         output.update(retired_count=len(retired), active=active)
-        for preset in args.preset:
+        for preset in presets:
             child = run_dsh_probe(preset, args.cwd, '--check-menu', '--retired', ','.join(retired), '--active', args.active)
             output['results'].append(menu_result(child, preset, retired, active))
         if args.retired is None:
@@ -414,7 +444,7 @@ def verify_target(path, skill, library, *, agent=None):
             target = Path(os.path.abspath(path.parent / link))
             require(target == library.absolute(), 'consumer-link-not-owned-by-magpie')
         else:
-            require(path == Path('D:/Codex/.codex/skills') / skill.name, 'unexpected-direct-delivery')
+            require(path == CODEX_SKILLS / skill.name, 'unexpected-direct-delivery')
         return
     marker = path / MAGPIE_MARKER
     require(marker.is_file() and not _is_reparse(marker), 'unmanaged-consumer-copy')
@@ -426,7 +456,7 @@ def consumer_paths(agent, name):
     roots = {
         'dsh': Path(os.environ.get('DSH_HOME') or home / '.dsh'),
         'claude': Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude'),
-        'codex': Path('D:/Codex/.codex'),
+        'codex': CODEX_SKILLS.parent,
         'antigravity': home / '.gemini/config',
     }
     if agent != 'claude-desktop':
@@ -579,7 +609,7 @@ def audit_artifacts(state, kind, name):
     codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
     antigravity = home / '.gemini/config'
     junctions = {
-        Path('D:/Codex/.codex/skills'): ACTIVE,
+        CODEX_SKILLS: ACTIVE,
         antigravity / 'skills': Path('D:/agents/hosts/antigravity/config/skills'),
         local / 'Claude-3p': Path('D:/agents/hosts/claude/AppData/Local/Claude-3p'),
     }
@@ -657,7 +687,65 @@ def magpie_audit_before(state, kind, name, agents):
     return report
 
 
-def magpie_audit_after(state, before, result):
+def verify_passive_link(state, before, after, manifest, reported):
+    # Only the Codex parent junction exposes a full tree to audit_skill_artifact.
+    # Other consumers are either physical copies or individually fingerprinted links.
+    name = before['name']
+    agents = before['intended_agents']
+    require(before['kind'] == 'skill' and 'codex' in agents and 'codex' not in reported
+            and manifest.parent.parent == EVIDENCE / 'skill-install-guarded', 'invalid-activation-scope')
+    skill = GuardedActivation(name, manifest)
+    source, _ = transaction_source(skill)
+    skill.verify()
+    individual_commit(skill, source)
+    receipt = status_record(manifest)
+    require(skill.operation == 'update' and Path(receipt['active_root']) == ACTIVE
+            and len(receipt['directory_records']) == 1 and receipt['magpie_library']['status'] == 'present',
+            'invalid-activation-scope')
+    sync = receipt['magpie_copy_sync']
+    copies = sorted(set(agents) & {'antigravity', 'claude-desktop'})
+    require(sync['status'] == 'synced' and copies and reported <= set(copies)
+            and sync['skills'] == [dict(name=name, copy_agents=copies, changed=sorted(reported), problems=[])],
+            'guarded-copy-report-mismatch')
+
+    record = receipt['directory_records'][0]
+    backup = manifest.parent / 'backups/active-skills' / name
+    require(record['backup_moved'] is True and Path(record['backup']) == backup, 'invalid-activation-backup')
+    audit_parents(backup, {})
+    from install_skill_guarded_base import InstallError
+    from install_skill_guarded_tree import verify_directory_identity, verify_tree_seal
+    try:
+        verify_tree_seal(backup, seal=record['backup_seal'], label=name)
+        verify_directory_identity(skill.source, expected=record['activated_payload_identity'], label=name)
+    except InstallError:
+        raise DeliveryError('guarded-activation-drift') from None
+
+    # Replay the pre-activation fingerprint with the *current* junction identity.
+    # A replaced link (even to the same root), different backup or unrelated baseline cannot match.
+    path = CODEX_SKILLS / name
+    links = audit_parents(path, {CODEX_SKILLS: ACTIVE})
+    require(len(links) == 1 and path.resolve(strict=True) == skill.source, 'activation-junction-mismatch')
+    previous = audit_skill_artifact(backup, backup.lstat())
+    require(before['fingerprints']['codex.skill'] == dict(present=1, missing=0, unknown=0,
+            inventory_sha256=audit_digest([str(path)]), sha256=audit_digest([('present', previous, links)])),
+            'activation-baseline-mismatch')
+    magpie = Magpie(state)
+    require(magpie.selected(skill) == tuple(agents), 'magpie-selection-drift')
+    library = magpie.library_root / name
+    require(library.is_symlink() and Path(os.readlink(library).removeprefix('\\\\?\\')) == skill.source,
+            'activation-library-redirected')
+    magpie.verify_delivery(skill, agents)
+    for host in copies:
+        paths = sorted(set(consumer_paths(host, name)))
+        require(audit_digest([str(p) for p in paths]) == after['fingerprints'][host + '.skill']['inventory_sha256']
+                and all(not audit_reparse(p.lstat()) for p in paths), 'guarded-copy-coverage-mismatch')
+    skill.verify()
+    require(magpie_audit_before(state, 'skill', name, agents) == after, 'activation-readback-drift')
+    return dict(passive_link_hosts=['codex'], activation_transaction_id=skill.transaction,
+                activation_manifest_sha256=skill.manifest_sha256)
+
+
+def magpie_audit_after(state, before, result, *, transaction_manifest=None):
     after = magpie_audit_before(state, before['kind'], before['name'], before['intended_agents'])
     baseline, current = before['fingerprints'], after['fingerprints']
     unavailable = set(before.get('unavailable_artifacts', ())) | set(after.get('unavailable_artifacts', ()))
@@ -687,9 +775,21 @@ def magpie_audit_after(state, before, result):
                             and (key.split('.')[0] not in intended or key.split('.')[1] not in expected_roles)]
     unverified_hosts = reported_hosts - observed_hosts
     unreported_hosts = observed_hosts - reported_hosts
+    activation = {}
+    if transaction_manifest is not None:
+        try:
+            require(unreported_hosts == {'codex'} and 'codex.skill' in changes and 'library.skill' not in changes
+                    and result_complete and not problems and not unknown_reported_count and not unavailable
+                    and not unexpected_hosts and not unexpected_artifacts and not unverified_hosts,
+                    'unverified-activation-scope')
+            activation = verify_passive_link(state, before, after, transaction_manifest, reported_hosts)
+            unreported_hosts -= set(activation['passive_link_hosts'])
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            activation['activation_error'] = (str(error) if isinstance(error, DeliveryError)
+                                              else 'invalid-activation-evidence')
     ok = (before['ok'] and after['ok'] and result_complete and not problems and not unknown_reported_count
           and not unavailable and not unexpected_hosts and not unexpected_artifacts
-          and not unverified_hosts and not unreported_hosts)
+          and not unverified_hosts and not unreported_hosts and 'activation_error' not in activation)
     return dict(schema_version=1, receipt_kind='magpie-write-audit', kind=before['kind'], name=before['name'],
                 intended_agents=before['intended_agents'], limitations=list(AUDIT_EXCLUSIONS), ok=ok,
                 status='observed-within-scope' if ok else 'review-required', result_complete=result_complete,
@@ -700,7 +800,7 @@ def magpie_audit_after(state, before, result):
                 unreported_observed_hosts=sorted(unreported_hosts), unexpected_artifacts=sorted(unexpected_artifacts),
                 changed_artifacts=sorted(changes), unavailable_artifacts=sorted(unavailable),
                 compared_artifacts=sorted(baseline.keys() & current.keys() - unavailable),
-                changed_fingerprints={key: changes[key] for key in sorted(changes)})
+                changed_fingerprints={key: changes[key] for key in sorted(changes)}, **activation)
 
 
 class Magpie:
@@ -957,6 +1057,8 @@ def audit_cli(mode, argv):
                             help='Exact comma-separated Magpie writer IDs; empty for none. Not write authority or '
                                  'impact isolation: antigravity files also serve agy if installed.')
     else:
+        parser.add_argument('--transaction-manifest', type=Path,
+                            help='Prove passive Codex junction changes from one guarded skill update')
         parser.epilog = ('stdin JSON: {"before": <audit-before output>, "result": '
                          '{"changed": [<host ID or null>], "problems": [{"agent": <host ID or empty string>}], '
                          '"backup_reported": <optional boolean>}}. Use result:null for missing action evidence.')
@@ -980,7 +1082,8 @@ def audit_cli(mode, argv):
                 and isinstance(result.get('problems'), list)
                 and all(isinstance(p, dict) and set(p) == {'agent'} and isinstance(p['agent'], str)
                         and (not p['agent'] or p['agent'] in SUPPORTED_AGENTS) for p in result['problems'])))
-            output = magpie_audit_after(MAGPIE_STATE, before, result if safe_projection else None)
+            output = magpie_audit_after(MAGPIE_STATE, before, result if safe_projection else None,
+                                        transaction_manifest=args.transaction_manifest)
             if not safe_projection:
                 output.update(status='input-invalid', reason='invalid-magpie-audit-projection')
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
@@ -1049,6 +1152,7 @@ DELIVERY_STAGES = {'register': 'dsh-verified', 'deliver': 'distributed', 'verify
 
 def delivery_binding(skill, agents):
     return dict(name=skill.name, intended_agents=list(agents), preset=skill.preset, cwd=str(skill.cwd),
+                presets=getattr(skill, 'presets', [skill.preset]),
                 expected_model_invocable=skill.model_invocable, expected_user_invocable=skill.user_invocable,
                 transaction_id=skill.transaction, transaction_manifest=str(skill.manifest),
                 transaction_manifest_sha256=skill.manifest_sha256, guarded_operation=skill.operation)
@@ -1070,7 +1174,10 @@ def transaction_source(skill):
             and file_hash(path) == snapshot['sha256'] and status_record(path) == manifest['decision']
             and manifest['decision']['skills'] == [skill.name], 'decision-snapshot-mismatch')
     source = manifest['decision']['source']
-    require(all(isinstance(source.get(k), str) and source[k].strip() for k in ('id', 'repo', 'upstream_path')),
+    local = ('repo' not in source and 'commit' not in source
+             and source.get('id') in (f'local-candidate-{skill.name}', f'local-retained-{skill.name}'))
+    keys = ('id', 'ref' if local else 'repo', 'upstream_path')
+    require(all(isinstance(source.get(k), str) and source[k].strip() for k in keys),
             'incomplete-transaction-source')
     completed = datetime.fromisoformat(manifest['completed_at'])
     require(completed.tzinfo is not None, 'invalid-transaction-time')
@@ -1082,18 +1189,28 @@ def individual_commit(skill, source):
     from skill_source_record import parse_current_source_record
     record = parse_current_source_record((skill.source / 'SOURCE.md').read_text(encoding='utf-8-sig'))
     fields = record.fields
+    local = 'repo' not in source
+    repository = 'local candidate supplied by the user' if local else source['repo']
+    if local:
+        require(fields['source_type'] == 'local-candidate' and fields['ref'] == source['ref']
+                and not fields.get('commit_or_revision'), 'source-record-mismatch')
     require(not record.conflicts and fields['skill'] == skill.name
             and Path(fields['guarded_transaction_evidence']) == skill.manifest.parent
             and Path(fields['decision_manifest']) == skill.manifest.with_name('decision-manifest.json')
-            and fields['source_repository'] == source['repo'] and fields['upstream_path'] == source['upstream_path'],
+            and fields['source_repository'] == repository and fields['upstream_path'] == source['upstream_path'],
             'source-record-mismatch')
     groups = status_record(ACTIVE / '.downloaded-skills-source-state.json')['sources']
     require(isinstance(groups, list) and all(isinstance(row['skills'], list) for row in groups), 'invalid-source-ledger')
     owners = [row for row in groups if skill.name in row['skills']]
     require(len(owners) == 1 and owners[0]['skills'].count(skill.name) == 1
             and owners[0].get('status') != 'deleted-by-user'
-            and owners[0]['id'] == source['id'] and owners[0]['repo'] == source['repo'],
+            and owners[0]['id'] == source['id']
+            and owners[0]['repo'] == ('local candidate' if local else source['repo']),
             'active-source-mismatch')
+    if local:
+        require(owners[0]['type'] == 'local-candidate' and owners[0]['ref'] == source['ref']
+                and owners[0]['status'] == 'installed-by-guarded-wrapper', 'active-source-mismatch')
+        return None
     # A group checkpoint can predate (or postdate) a single member's installation.
     commit = source.get('commit')
     require(not commit or not fields.get('commit_or_revision') or commit == fields['commit_or_revision'],
@@ -1132,10 +1249,16 @@ def recorded_stages(args, run, skill, agents):
             continue
         row = status_record(path)
         require(skill.new_install or phase == 'verify', 'invalid-update-stage')
+        # Legacy receipts bind one concrete preset. Never infer the others from the first.
+        if 'presets' not in row and 'dsh_results' not in row:
+            row.update(presets=[row['preset']], dsh_results=[row['dsh']])
+        results = row['dsh_results']
         require(all(row.get(k) == v and type(row.get(k)) is type(v) for k, v in binding.items())
                 and type(row['schema_version']) is int and row['schema_version'] == 1
                 and row['receipt_kind'] == 'shared-skill-delivery' and row['phase'] == phase
-                and row['ok'] is True and row['status'] == status and same_dsh_policy(row['dsh'], skill),
+                and row['ok'] is True and row['status'] == status and same_dsh_policy(row['dsh'], skill)
+                and isinstance(results, list) and len(results) == len(skill.presets) and results[0] == row['dsh']
+                and all(same_dsh_policy(r, skill, preset) for r, preset in zip(results, skill.presets)),
                 'delivery-receipt-mismatch')
         targets = ('dsh',) if phase == 'register' else agents
         check_write_audit(row, targets)
@@ -1157,7 +1280,7 @@ def superseding_transaction(skill, source, completed):
     active = GuardedSkill(skill.name, manifest, skill.preset, skill.cwd, skill.model_invocable, skill.user_invocable)
     latest, when = transaction_source(active)
     require(when > completed and active.transaction != skill.transaction
-            and all(source[k] == latest[k] for k in ('id', 'repo', 'upstream_path')), 'replacement-unverified')
+            and all(source.get(k) == latest.get(k) for k in ('id', 'repo', 'upstream_path')), 'replacement-unverified')
     active.verify()
     individual_commit(active, latest)
     return active.transaction
@@ -1229,7 +1352,7 @@ def main():
         parser.add_argument('--receipt', required=True)
     parser.add_argument('--transaction-manifest', required=True, type=Path)
     parser.add_argument('--name', required=True)
-    parser.add_argument('--preset', required=True)
+    parser.add_argument('--preset', action='append', help='Repeat to select presets; default: all enabled skill providers')
     parser.add_argument('--cwd', required=True, type=Path)
     parser.add_argument('--model-invocable', required=True, choices=('yes', 'no'))
     parser.add_argument('--user-invocable', required=True, choices=('yes', 'no'))
@@ -1240,7 +1363,7 @@ def main():
     if inspecting:
         try:
             result = delivery_status(args, Magpie())
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
             result = dict(ok=False, status='review-required', next_phase=None, individual_commit=None,
                           commit_source='unknown', reason=str(error) if isinstance(error, DeliveryError) else 'invalid-evidence')
         output = dict(schema_version=1, receipt_kind='shared-skill-status', **result)

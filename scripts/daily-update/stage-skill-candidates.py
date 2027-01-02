@@ -962,7 +962,25 @@ def materialize(candidate, payload):
                 stream.write(data)
 
 
-def candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal):
+def check_decision(decision, binding, tree_sha256, skill_md_sha256):
+    if decision.get('skills') != [binding['name']]:
+        raise StageError('decision-skill-mismatch')
+    source = decision.get('source')
+    # Git.subtree already resolved the full, immutable commit ID in this binding.
+    if not isinstance(source, dict) or source.get('commit') != binding['new_commit']:
+        raise StageError('decision-source-commit-mismatch')
+    if source.get('upstream_path') != binding['upstream_path']:
+        raise StageError('decision-upstream-path-mismatch')
+    integrity = decision.get('candidate_integrity')
+    if not isinstance(integrity, dict) or integrity.get('tree_sha256') != tree_sha256:
+        raise StageError('decision-tree-mismatch')
+    if integrity.get('skill_md_sha256') != skill_md_sha256:
+        raise StageError('decision-skill-md-mismatch')
+
+
+def candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal, decision=None):
+    if decision is not None:
+        check_decision(decision, binding, candidate_seal['tree_sha256'], hashlib.sha256(payload[SKILL]).hexdigest())
     baseline = active or {}
     changed = [path for path in sorted(payload.keys() | baseline.keys()) if payload.get(path) != baseline.get(path)]
     samples = [path for path in changed[:8] if sample_path(path) == path]
@@ -993,8 +1011,15 @@ def validate_line_endings(payload, incoming, staged=None, unchanged=None):
         raise StageError('candidate-line-ending-crlf', path=sample_path(path))
 
 
-def stage_or_verify(action, config_path, reviewed_path=None):
+def stage_or_verify(action, config_path, reviewed_path=None, decision_path=None):
     config, writer, repo, active_path = config_context(config_path)
+    decision = None
+    if decision_path is not None:
+        manifest = absolute_d(decision_path)
+        if (action != 'verify' or not manifest.is_relative_to(writer.root)
+                or any(overlaps(manifest, root) for root in (repo, active_path.parent))):
+            raise StageError('invalid-decision-manifest-path')
+        decision = read_json(manifest)
     reviewed = None
     if reviewed_path is not None:
         reviewed = absolute_d(reviewed_path)
@@ -1056,7 +1081,7 @@ def stage_or_verify(action, config_path, reviewed_path=None):
             unchanged = {path for path in incoming if before is not None and before.get(path) == incoming[path]}
             validate_line_endings(payload, incoming, active, unchanged)
             if reviewed is None:
-                return candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal)
+                return candidate_result(status, binding, receipt, candidate, active, payload, candidate_seal, decision)
             review_payload = read_disk_tree(reviewed)
             require_file(review_payload, SKILL, 'invalid-reviewed-candidate')
             if review_payload.get(SOURCE) != payload.get(SOURCE):
@@ -1069,7 +1094,8 @@ def stage_or_verify(action, config_path, reviewed_path=None):
                     raise StageError('single-file-review-drift')
             check_references(review_payload, active, targets, footers, staged=payload)
             validate_line_endings(review_payload, incoming, payload, unchanged)
-            result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload, seal(review_payload))
+            result = candidate_result('reviewed', binding, receipt, reviewed, active, review_payload,
+                                      seal(review_payload), decision)
             result['skill_md_sha256'] = hashlib.sha256(review_payload[SKILL]).hexdigest()
             return result
 
@@ -1130,9 +1156,10 @@ def main(argv=None):
     parser.add_argument('action', choices=('stage', 'verify'))
     parser.add_argument('--config', required=True, help='Absolute path to a same-run one-skill JSON config')
     parser.add_argument('--reviewed-candidate', help='Check a separate same-run review copy against the pinned upstream tree')
+    parser.add_argument('--decision-manifest', help='Verify the same-run guarded decision against the pinned source and selected candidate')
     try:
         args = parser.parse_args(argv)
-        result = stage_or_verify(args.action, args.config, args.reviewed_candidate)
+        result = stage_or_verify(args.action, args.config, args.reviewed_candidate, args.decision_manifest)
         code = 0
     except StageError as exc:
         result, code = dict(ok=False, status=str(exc), **exc.details), 2
