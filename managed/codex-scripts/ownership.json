@@ -95,6 +95,7 @@
     { "path": "Test-ManagedRecycle.ps1", "owner": "scripts/Deploy-HostDiagnostics.ps1", "source": "managed/host-diagnostics/Test-ManagedRecycle.ps1" },
     { "path": "Test-NativeUtf8ConsoleEncoding.ps1", "owner": "D:/Codex/.codex/docs/agent-guidance/host-runbook/shell-and-runtime.md" },
     { "path": "Test-RepositoryAudit.ps1", "owner": "D:/Codex/.codex/docs/agent-guidance/host-runbook/shell-and-runtime.md" },
+    { "path": "Test-StagedSkillCandidate.py", "owner": "D:/Codex/.codex/docs/agent-guidance/skill-operations.md" },
     { "path": "uu-bak-align/", "owner": "D:/agents/projects/workstation-ops/docs/environments/zi-xi-shi.md" },
     { "path": "uu-heartbeat/", "owner": "D:/agents/projects/workstation-ops/docs/environments/jia-li.md" },
     { "path": "Watch-ConsoleWindows.ps1", "owner": "scripts/Deploy-HostDiagnostics.ps1", "source": "managed/host-diagnostics/Watch-ConsoleWindows.ps1" },

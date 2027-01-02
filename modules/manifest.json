@@ -740,6 +740,10 @@
         ".codegraph/.gitignore",
         ".gitattributes",
         ".githooks/commit-msg",
+        ".githooks/post-checkout",
+        ".githooks/post-commit",
+        ".githooks/post-merge",
+        ".githooks/post-rewrite",
         ".githooks/pre-commit",
         ".githooks/pre-push",
         ".gitignore",
@@ -761,6 +765,7 @@
         "scripts/Publish-GitHubIssueComment.ps1",
         "scripts/Run-ManifestTests.cjs",
         "scripts/Run-PowerShellTests.cjs",
+        "scripts/Sync-CodexManagedScripts.cjs",
         "scripts/Validate-ModuleBoundaries.cjs",
         "scripts/Wait-CiRun.ps1",
         "scripts/Warn-RedMainCi.cjs",
@@ -790,6 +795,7 @@
         ],
         "node": [
           "tests/Test-ModuleBoundaries.cjs",
+          "tests/Test-SyncCodexManagedScripts.cjs",
           "tests/Test-WarnRedMainCi.cjs"
         ]
       }

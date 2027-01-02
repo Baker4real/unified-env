@@ -131,7 +131,11 @@ Antigravity 的进程与插件检查、快捷方式重启、代理回归、WSL �
 & ./scripts/Deploy-HostDiagnostics.ps1
 & ./scripts/Deploy-HostDiagnostics.ps1 -Mode Apply
 & ./scripts/Deploy-HostDiagnostics.ps1 -Mode Check
+node ./scripts/Sync-CodexManagedScripts.cjs --check
+node ./scripts/Sync-CodexManagedScripts.cjs --apply
 ```
+
+启用仓库 `.githooks/`（`git config core.hooksPath .githooks`）后，主工作树 `main` 分支上的 `post-commit`、`post-merge`、`post-checkout`（仅分支切换）与 `post-rewrite` 会经 `scripts/Sync-CodexManagedScripts.cjs` 按 `managed/codex-scripts/ownership.json` 自动检测并调用对应官方 `Deploy-*.ps1` 修复已提交源码的漂移；CI、非主工作树、非 `main` 分支与未提交工作树改动均自动跳过，临时跳过可设 `UNIFIED_ENV_SKIP_AUTO_SYNC=1`。
 
 Check 只读比较明确 allowlist 内的源码与部署文件：一致退出 0，差异退出 1，不创建证据或缓存。`SourceRoot`、`TargetRoot` 可指定独立的 D 盘测试目录；路径重叠、reparse point 或缺少源码时拒绝部署。`-Only <文件名,…>` 把 Check/Apply 限定到 allowlist 里的这几个文件，名单外的名字直接拒绝；`-Summary` 只输出 `status`、`changedFiles`、`writtenFiles`、`evidenceDirectory` 和失败时的 `error`，不列逐文件明细。
 

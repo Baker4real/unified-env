@@ -1,0 +1,5 @@
+#!/bin/sh
+# 主工作树 main 合并或拉取后自动检测并同步受管 D:\Codex\.codex\scripts 漂移（仅同步已提交源码；非主工作树/CI/无漂移 <30ms 静默跳过）。
+# 临时跳过可设环境变量 UNIFIED_ENV_SKIP_AUTO_SYNC=1。
+node "$(dirname "$0")/../scripts/Sync-CodexManagedScripts.cjs" --hook post-merge "$@"
+exit 0
