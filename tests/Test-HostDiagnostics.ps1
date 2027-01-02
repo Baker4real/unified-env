@@ -352,6 +352,81 @@ if ($runExtended) {
     }
     $parsedHandshake = Read-ExplorerRecoveryHandshake -Path $validHandshake
     Assert-True ($parsedHandshake.OwnerTokenSha256 -ceq 'abc123') 'Read-ExplorerRecoveryHandshake must return valid handshake objects.'
+
+    # Guard against Windows PID reuse on already-exited test children aborting OwnedProcessCleanup and leaking live children.
+    $pidReuseDir = Join-Path $report.evidenceDirectory 'pid-reuse-guard-check'
+    [void][IO.Directory]::CreateDirectory($pidReuseDir)
+    $prevExplorerToken = [Environment]::GetEnvironmentVariable('CODEX_EXPLORER_TEST_TOKEN')
+    try {
+        $guardToken = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+        $guardTokenHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($guardToken)))
+        [Environment]::SetEnvironmentVariable('CODEX_EXPLORER_TEST_TOKEN', $guardToken)
+        $selfIdentity = Get-ExplorerRecoveryIdentity -TargetId $PID
+        $reusedIdentity = [ordered]@{
+            Id = $PID
+            StartTimeUtc = '2000-01-01T00:00:00.0000000Z'
+            StartTimeTicks = '1'
+            ExePath = $selfIdentity.ExePath
+            SessionId = $selfIdentity.SessionId
+            UserSid = $selfIdentity.UserSid
+        }
+        $staleReportPath = Join-Path $pidReuseDir 'reused-handshake.json'
+        Write-ExplorerRecoveryJson -Path $staleReportPath -Value ([ordered]@{
+            OwnerTokenSha256 = $guardTokenHash
+            ParentId = $PID
+            Id = $PID
+            StartTimeTicks = '1'
+            ExePath = $selfIdentity.ExePath
+            Ready = $true
+        })
+        $exitedStopPath = Join-Path $pidReuseDir 'exited-reused.stop'
+        $exitedReusedSession = Join-Path $pidReuseDir 'session-exited-reused.json'
+        Write-ExplorerRecoveryJson -Path $exitedReusedSession -Value ([ordered]@{
+            SchemaVersion = 1; Kind = 'OwnedExplorerRecoveryTest'; IssuedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            OwnerTokenSha256 = $guardTokenHash; TokenChannel = 'child process environment only'; Owner = $selfIdentity
+            CurrentGeneration = 'exited-reused'; Ready = $true; DesktopResponding = $true; FailStartsRemaining = 0
+            FolderWindows = 0; VisibleFileOperations = 0
+            Children = @([ordered]@{
+                Generation = 'exited-reused'; ProcessState = 'exited'; ExitCode = 0
+                ReportPath = $staleReportPath; StopPath = $exitedStopPath; Identity = $reusedIdentity
+            })
+        })
+        Close-ExplorerRecoveryTestSession -SessionPath $exitedReusedSession
+        Assert-True (-not (Test-Path -LiteralPath $exitedStopPath)) 'Close-ExplorerRecoveryTestSession must not signal or stop an unrelated process reusing an exited child PID.'
+
+        $runningStopPath = Join-Path $pidReuseDir 'running-reused.stop'
+        $runningReusedSession = Join-Path $pidReuseDir 'session-running-reused.json'
+        Write-ExplorerRecoveryJson -Path $runningReusedSession -Value ([ordered]@{
+            SchemaVersion = 1; Kind = 'OwnedExplorerRecoveryTest'; IssuedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            OwnerTokenSha256 = $guardTokenHash; TokenChannel = 'child process environment only'; Owner = $selfIdentity
+            CurrentGeneration = 'running-reused'; Ready = $true; DesktopResponding = $true; FailStartsRemaining = 0
+            FolderWindows = 0; VisibleFileOperations = 0
+            Children = @(
+                [ordered]@{
+                    Generation = 'missing-running'; ProcessState = 'running'; ExitCode = $null
+                    ReportPath = $staleReportPath; StopPath = (Join-Path $pidReuseDir 'missing.stop')
+                    Identity = [ordered]@{
+                        Id = 99999999; StartTimeUtc = '2000-01-01T00:00:00.0000000Z'; StartTimeTicks = '1'
+                        ExePath = $selfIdentity.ExePath; SessionId = $selfIdentity.SessionId; UserSid = $selfIdentity.UserSid
+                    }
+                },
+                [ordered]@{
+                    Generation = 'running-reused'; ProcessState = 'running'; ExitCode = $null
+                    ReportPath = $staleReportPath; StopPath = $runningStopPath; Identity = $reusedIdentity
+                }
+            )
+        })
+        $closeError = ''
+        try { Close-ExplorerRecoveryTestSession -SessionPath $runningReusedSession }
+        catch { $closeError = $_.Exception.Message }
+        Assert-True ($closeError.Contains('TestChildExitedWithoutVerifiedExitCode') -and $closeError.Contains('TestChildOwnershipMismatch')) (
+            "Close-ExplorerRecoveryTestSession must process every remaining child and still fail closed on unexited missing/reused PIDs; got: $closeError"
+        )
+        Assert-True (-not (Test-Path -LiteralPath $runningStopPath)) 'Close-ExplorerRecoveryTestSession must not signal a mismatched running PID.'
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('CODEX_EXPLORER_TEST_TOKEN', $prevExplorerToken)
+    }
 }
 if ($runDeploymentAndCore) {
     $powershellSuite = @($report.suites | Where-Object name -eq 'powershell')[0]

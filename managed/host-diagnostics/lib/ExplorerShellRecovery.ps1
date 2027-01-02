@@ -290,12 +290,29 @@ function Close-ExplorerRecoveryTestSession {
     param([Parameter(Mandatory)][string]$SessionPath)
     if (-not (Test-Path -LiteralPath $SessionPath)) { return }
     $session = Read-ExplorerRecoveryTestSession -SessionPath $SessionPath
+    $cleanupErrors = [Collections.Generic.List[string]]::new()
     foreach ($child in $session.Children) {
         if ($null -eq $child.Identity) { continue }
-        $existing = Get-Process -Id $child.Identity.Id -ErrorAction SilentlyContinue
-        if ($existing) { $existing.Dispose(); Stop-ExplorerRecoveryTestChild -SessionPath $SessionPath -ExpectedIdentity $child.Identity }
-        elseif ($child.ProcessState -notin @('exited','stopped')) { throw 'TestChildExitedWithoutVerifiedExitCode' }
+        try {
+            $existing = Get-Process -Id $child.Identity.Id -ErrorAction SilentlyContinue
+            if ($existing) {
+                $existing.Dispose()
+                if ($child.ProcessState -in @('exited','stopped')) {
+                    $sameIdentity = $false
+                    try {
+                        $actual = Get-ExplorerRecoveryIdentity -TargetId $child.Identity.Id
+                        $sameIdentity = Test-ExplorerRecoveryIdentity -Expected $child.Identity -Actual $actual
+                    }
+                    catch { $sameIdentity = $false }
+                    if (-not $sameIdentity) { continue }
+                }
+                Stop-ExplorerRecoveryTestChild -SessionPath $SessionPath -ExpectedIdentity $child.Identity
+            }
+            elseif ($child.ProcessState -notin @('exited','stopped')) { throw 'TestChildExitedWithoutVerifiedExitCode' }
+        }
+        catch { $cleanupErrors.Add($_.Exception.Message) }
     }
+    if ($cleanupErrors.Count -gt 0) { throw ($cleanupErrors -join '; ') }
 }
 
 function Get-ExplorerRecoverySnapshot {
